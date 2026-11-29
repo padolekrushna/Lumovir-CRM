@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="LUMOVIR logo">
+  <rect width="120" height="120" rx="24" fill="#0B3D91"/>
+  <g fill="#ffffff">
+    <path d="M60 22c4 10 4 16 0 24-4-8-4-14 0-24z"/>
+    <path d="M60 98c-4-10-4-16 0-24 4 8 4 14 0 24z"/>
+    <path d="M22 60c10-4 16-4 24 0-8 4-14 4-24 0z"/>
+    <path d="M98 60c-10 4-16 4-24 0 8-4 14-4 24 0z"/>
+    <path d="M33 33c9 2 14 6 17 13-8 1-13-3-17-13z"/>
+    <path d="M87 87c-9-2-14-6-17-13 8-1 13 3 17 13z"/>
+    <path d="M87 33c-2 9-6 14-13 17-1-8 3-13 13-17z"/>
+    <path d="M33 87c2-9 6-14 13-17 1 8-3 13-13 17z"/>
+  </g>
+  <circle cx="60" cy="60" r="9" fill="#F59E0B"/>
+  <circle cx="60" cy="60" r="4" fill="#0B3D91"/>
+</svg>
