@@ -1,0 +1,1091 @@
+i have to create one application CRM below are some feture can you make all feture it working and what it do etc thigs in one pdf so that easy to visualise how each thigs work as per user, owner, servie senter , person etv point of view this is ref "LUMOVIR CRM – Software Requirement Document (SRD)
+
+Document Version: 1.0
+Project: LUMOVIR Warranty & Service Management CRM
+Platform: Web-Based CRM
+Prepared For: LUMOVIR
+Purpose: Software Development Blueprint
+
+---
+
+1. Project Overview
+
+LUMOVIR के लिए एक Centralized Web-Based CRM विकसित करना है, जिसमें Warranty Registration, Serial Number Management, Customer Complaints, Service Centre Management, Technician Management, Spare Parts Inventory, Replacement Approval, Service Centre Payments और Reports एक ही System में उपलब्ध हों।
+
+सभी Customer Registrations Website, WhatsApp और Customer Care Team के माध्यम से एक ही CRM Database में दर्ज होंगे।
+
+2. User Roles & Permissions
+
+2.1 Owner / Super Admin
+
+Owner को पूरे CRM का Full Access होगा।
+
+मुख्य अधिकार:
+
+- सभी Customers और Complaints देखना।
+- Warranty और Serial Number Management।
+- Service Centre और Technician Management।
+- Complaint Reassign, Cancel और Reopen करना।
+- Spare Parts Central Warehouse Management।
+- Replacement Approve / Reject करना।
+- Service Centre Payments Approve और Paid करना।
+- सभी Reports और Activity Logs देखना।
+- सभी User Accounts Block / Reactivate करना।
+
+2.2 Service Centre Admin
+
+- केवल अपने Service Centre की Complaints देख सकेगा।
+- अपने Technicians Create / Edit / Activate / Deactivate कर सकेगा।
+- Complaints पर Technician Assign कर सकेगा।
+- Service Reports और Spare Parts Usage दर्ज कर सकेगा।
+- Spare Parts Request और Return कर सकेगा।
+- Replacement Request भेज सकेगा।
+- अपना Payment Status और Monthly Statement PDF देख सकेगा।
+
+प्रतिबंध:
+
+- दूसरे Service Centre का Data नहीं देख सकेगा।
+- Complaint दूसरे Centre को Transfer नहीं कर सकेगा।
+- Replacement Approve नहीं कर सकेगा।
+- Central Warehouse Stock नहीं बदल सकेगा।
+- Payment Approve या Paid नहीं कर सकेगा।
+- Technician Delete नहीं कर सकेगा।
+
+2.3 Technician
+
+- अपना Login और Dashboard।
+- Assigned Complaints देखना।
+- Service Details दर्ज करना।
+- Spare Parts Usage दर्ज करना।
+- Service Report Submit करना।
+- Happy Code Enter करना।
+
+2.4 Customer
+
+Customer का CRM Staff Login नहीं होगा।
+
+Customer Website और WhatsApp के माध्यम से Warranty Registration, Complaint Registration और Customer Portal इस्तेमाल करेगा।
+
+2.5 Dealer
+
+Dealer का CRM Login नहीं होगा। Dealer Records केवल Owner Manage करेगा।
+
+3. Login & Security
+
+सभी Staff Users के लिए Login Policy:
+
+- User ID: अपना नाम।
+- Password: Registered Mobile Number।
+- हर Login पर Registered Mobile पर OTP।
+- Owner, Service Centre और Technician सभी के लिए OTP Mandatory।
+- First Login पर Forced Password Change नहीं होगा।
+- Password सुरक्षित Hash Format में Store होना चाहिए।
+- Owner किसी भी User को Block / Reactivate कर सकेगा।
+- Owner Password Reset कर सकेगा।
+- Blocked User Login नहीं कर सकेगा।
+
+Owner के लिए Two-Factor Authentication Mandatory होगा।
+
+4. Product & Model Management
+
+Product Categories:
+
+Product| Code
+Ceiling Fan| CF
+Table Fan| TF
+Pedestal Fan| PF
+Wall Fan| WF
+Immersion Rod| IR
+Electric Iron| EI
+Mixer| MX
+Induction| IC
+
+Series:
+
+- PRIME – PR
+- SIGNATURE – SG
+
+Product Model
+LUMOVIR CRM – Software Requirement Document (SRD)
+
+Document Version: 1.0
+Project: LUMOVIR Warranty & Service Management CRM
+Platform: Web-Based CRM
+Prepared For: LUMOVIR
+Purpose: Software Development Blueprint
+
+---
+
+1. Project Overview
+
+LUMOVIR के लिए एक Centralized Web-Based CRM विकसित करना है, जिसमें Warranty Registration, Serial Number Management, Customer Complaints, Service Centre Management, Technician Management, Spare Parts Inventory, Replacement Approval, Service Centre Payments और Reports एक ही System में उपलब्ध हों।
+
+सभी Customer Registrations Website, WhatsApp और Customer Care Team के माध्यम से एक ही CRM Database में दर्ज होंगे।
+
+2. User Roles & Permissions
+
+2.1 Owner / Super Admin
+
+Owner को पूरे CRM का Full Access होगा।
+
+मुख्य अधिकार:
+
+- सभी Customers और Complaints देखना।
+- Warranty और Serial Number Management।
+- Service Centre और Technician Management।
+- Complaint Reassign, Cancel और Reopen करना।
+- Spare Parts Central Warehouse Management।
+- Replacement Approve / Reject करना।
+- Service Centre Payments Approve और Paid करना।
+- सभी Reports और Activity Logs देखना।
+- सभी User Accounts Block / Reactivate करना।
+
+2.2 Service Centre Admin
+
+- केवल अपने Service Centre की Complaints देख सकेगा।
+- अपने Technicians Create / Edit / Activate / Deactivate कर सकेगा।
+- Complaints पर Technician Assign कर सकेगा।
+- Service Reports और Spare Parts Usage दर्ज कर सकेगा।
+- Spare Parts Request और Return कर सकेगा।
+- Replacement Request भेज सकेगा।
+- अपना Payment Status और Monthly Statement PDF देख सकेगा।
+
+प्रतिबंध:
+
+- दूसरे Service Centre का Data नहीं देख सकेगा।
+- Complaint दूसरे Centre को Transfer नहीं कर सकेगा।
+- Replacement Approve नहीं कर सकेगा।
+- Central Warehouse Stock नहीं बदल सकेगा।
+- Payment Approve या Paid नहीं कर सकेगा।
+- Technician Delete नहीं कर सकेगा।
+
+2.3 Technician
+
+- अपना Login और Dashboard।
+- Assigned Complaints देखना।
+- Service Details दर्ज करना।
+- Spare Parts Usage दर्ज करना।
+- Service Report Submit करना।
+- Happy Code Enter करना।
+
+2.4 Customer
+
+Customer का CRM Staff Login नहीं होगा।
+
+Customer Website और WhatsApp के माध्यम से Warranty Registration, Complaint Registration और Customer Portal इस्तेमाल करेगा।
+
+2.5 Dealer
+
+Dealer का CRM Login नहीं होगा। Dealer Records केवल Owner Manage करेगा।
+
+3. Login & Security
+
+सभी Staff Users के लिए Login Policy:
+
+- User ID: अपना नाम।
+- Password: Registered Mobile Number।
+- हर Login पर Registered Mobile पर OTP।
+- Owner, Service Centre और Technician सभी के लिए OTP Mandatory।
+- First Login पर Forced Password Change नहीं होगा।
+- Password सुरक्षित Hash Format में Store होना चाहिए।
+- Owner किसी भी User को Block / Reactivate कर सकेगा।
+- Owner Password Reset कर सकेगा।
+- Blocked User Login नहीं कर सकेगा।
+
+Owner के लिए Two-Factor Authentication Mandatory होगा।
+
+4. Product & Model Management
+
+Product Categories:
+
+Product| Code
+Ceiling Fan| CF
+Table Fan| TF
+Pedestal Fan| PF
+Wall Fan| WF
+Immersion Rod| IR
+Electric Iron| EI
+Mixer| MX
+Induction| IC
+
+Series:
+
+- PRIME – PR
+- SIGNATURE – SG
+
+Product Model में निम्न Fields होंगे:
+
+1. Model Name
+2. Series Name
+3. Size
+4. Colour
+5. Warranty
+
+Owner Product और Model Add / Edit / Activate / Deactivate कर सकेगा।
+
+Inactive Model से नए Serial Numbers Generate नहीं होंगे। पुराने Records सुरक्षित रहेंगे।
+
+5. Serial Number Management
+
+5.1 Serial Number Format
+
+Example:
+
+"LUM-PR-BCF-2611160001"
+
+इसका अर्थ:
+
+- LUM = Brand
+- PR = PRIME Series
+- BCF = Product / Model Code
+- 261116 = Manufacturing Date (YYMMDD)
+- 0001 = Running Sequence
+
+SIGNATURE के लिए SG Prefix इस्तेमाल होगा।
+
+5.2 Serial Number Generation
+
+- Serial Number OEM Factory में Generate होगा।
+- Dispatch से पहले Serial Number तैयार होगा।
+- Owner Bulk में हजारों Serial Numbers Generate कर सकेगा।
+- हर Batch का अलग Batch Number होगा।
+- प्रत्येक Model + Series की अलग Running Sequence होगी।
+- एक ही Model + Series की Sequence अगले Batch में Continue होगी।
+- Serial Number दोबारा Generate या Reuse नहीं होगा।
+
+5.3 OEM Export
+
+OEM को केवल Plain Serial Number Excel List भेजी जाएगी।
+
+Barcode / QR / Printable Label File CRM से नहीं बनानी है।
+
+OEM अपने Process से Serial Number Product और Warranty Card / Box पर Print करेगा।
+
+5.4 Serial Cancellation
+
+- केवल Owner Serial Cancel कर सकेगा।
+- Cancellation Reason Mandatory।
+- Cancelled Number दोबारा इस्तेमाल नहीं होगा।
+- अगर Serial पर Warranty या Complaint Record मौजूद है तो Direct Cancellation Block होगी।
+- Cancellation History और Activity Log सुरक्षित रहेंगे।
+
+5.5 Batch Management
+
+Owner देख सकेगा:
+
+- Batch Number
+- Product / Model
+- Series
+- Manufacturing Date
+- Generated Quantity
+- Active Serial Numbers
+- Cancelled Serial Numbers
+- Registered Serial Numbers
+- Unregistered Serial Numbers
+
+Database में Serial Number Unique Constraint होना अनिवार्य है।
+
+6. Warranty Management
+
+6.1 Warranty Policy
+
+Product| Warranty
+Ceiling Fan| 2 Years
+Table Fan| 2 Years
+Pedestal Fan| 2 Years
+Wall Fan| 2 Years
+Immersion Rod| 2 Years
+Electric Iron| 2 Years
+Mixer Motor| 5 Years
+Mixer Electrical Parts| 2 Years
+Induction| 1 Year
+
+Warranty Product-wise और Model-wise Configurable होगी।
+
+Model-specific Warranty उपलब्ध होने पर वही लागू होगी। अन्यथा Product Default Warranty लागू होगी।
+
+Mixer Motor और Electrical Parts की Warranty अलग-अलग Track होगी।
+
+पुराने Warranty Records पर नई Warranty Policy अपने आप लागू नहीं होगी।
+
+6.2 Warranty Registration
+
+Registration Serial Number से होगा।
+
+Customer Details:
+
+- Customer Name
+- Mobile Number
+- Address
+- PIN Code
+
+Product Details:
+
+- Serial Number
+- Product / Model (Automatic Fetch)
+- Purchase Date
+- Invoice Number (Optional)
+
+Dealer Details:
+
+- Dealer Name (Mandatory)
+- Dealer Location (Mandatory)
+
+Dealer CRM में मौजूद हो तो Customer Search करके Select कर सकेगा। नहीं मिलने पर नया Dealer Name और Location दर्ज कर सकेगा।
+
+6.3 Mandatory Documents
+
+1. Product की Full Photo।
+2. Serial Number Label की Photo।
+3. निम्न में से कोई एक:
+   - Warranty Card Photo जिसमें Serial Number, Dealer Stamp, Warranty Stamp और Purchase Date दिखे।
+   - Dealer Purchase Invoice Photo।
+
+Invoice में Dealer Name, Purchase Date, Product Details और उपलब्ध होने पर Serial Number दिखना चाहिए।
+
+Invoice में Serial Number न होने पर Owner Manual Verification कर सकेगा।
+
+Required Documents के बिना Registration Submit नहीं होगा।
+
+6.4 Warranty Activation
+
+- Warranty Customer Purchase Date से शुरू होगी।
+- Registration Date से नहीं।
+- Invoice Number Optional होगा।
+- Duplicate Serial Registration Block होगी।
+- एक Serial पर केवल एक Active Warranty Registration होगी।
+- Successful Validation के बाद Digital Warranty Certificate तुरंत Generate होगा।
+- Owner की Pre-Approval जरूरी नहीं होगी।
+
+6.5 Digital Warranty Certificate
+
+केवल PDF Certificate।
+
+इसमें:
+
+- LUMOVIR Logo
+- Customer Name / Mobile
+- Product / Model
+- Serial Number
+- Dealer Name
+- Purchase Date
+- Warranty Duration
+- Expiry Date
+- Warranty Terms
+- QR Code
+
+Certificate ID = Product Serial Number।
+
+Customer Website से Mobile Number और Serial Number के माध्यम से Certificate दोबारा Download कर सकेगा।
+
+QR Scan करने पर Online Warranty Verification Page खुलेगा।
+
+6.6 Warranty Ownership Transfer
+
+केवल Owner Transfer कर सकेगा।
+
+- New Customer Details और Proof Verify होंगे।
+- Original Purchase Date और Expiry Date नहीं बदलेंगे।
+- पुराना Customer Record सुरक्षित रहेगा।
+- नया Customer Active Owner बनेगा।
+- Transfer Date, Reason और Owner Details History में रहेंगी।
+
+6.7 Warranty Expiry
+
+- Expired Serial पर नया Complaint Register नहीं होगा।
+- Customer पुराने Certificate और History देख सकेगा।
+- Paid Service Module नहीं बनाना है।
+- Warranty Expiry Reminder SMS / WhatsApp नहीं भेजना है।
+
+7. Customer Portal
+
+Customer Registered Mobile Number और OTP से Login करेगा।
+
+Customer देख सकेगा:
+
+- Warranty Details
+- Digital Warranty Certificate
+- Complaint Status
+- Complaint History
+- Assigned Service Centre
+- Assigned Technician Details
+- Complaint Timeline
+
+Timeline:
+
+Registered → Service Centre Assigned → Technician Assigned → Service In Progress → Service Completed → Closed
+
+Internal Admin Remarks Customer को नहीं दिखेंगे।
+
+Customer Portal View-Only होगा।
+
+Complaint Submit होने के बाद Customer Photo / Video Upload या Details Edit नहीं कर सकेगा।
+
+Customer Feedback WhatsApp से लिया जाएगा, Portal पर अलग Rating UI नहीं होगा।
+
+8. Complaint Management
+
+8.1 Complaint Registration Channels
+
+1. LUMOVIR Website
+2. WhatsApp Business API
+3. Customer Care Phone Call
+
+Phone Call पर Team Member Customer से बात करके CRM में Manually Complaint दर्ज करेगा। IVR नहीं चाहिए।
+
+8.2 Complaint Registration
+
+- Serial Number Verification।
+- Product / Model Automatic Fetch।
+- Warranty Validation।
+- Customer Details।
+- Address और PIN Code।
+- Problem Details।
+- Required Photos / Documents।
+
+अगर Warranty Registered है तो Dealer Details Warranty Record से Automatic आएंगी।
+
+Warranty Registered नहीं है तो Dealer Name, Dealer Location और Purchase Date Mandatory होंगे।
+
+Invalid Serial पर Complaint Registration Block होगी।
+
+8.3 Problem Details
+
+Customer के पास तीन विकल्प होंगे:
+
+1. Predefined Problem List।
+2. Other Problem – Free Text।
+3. Photo / Video Upload।
+
+Product-wise Problem List Owner Manage करेगा।
+
+Complaint Priority High / Medium / Low नहीं रखनी है।
+
+8.4 Complaint ID
+
+Example:
+
+"LUM-CMP-2026-00001"
+
+हर Complaint का Unique ID होगा।
+
+8.5 Duplicate Complaint Prevention
+
+- एक Serial Number पर एक समय में केवल एक Open Complaint।
+- Open Complaint होने पर नई Complaint Block होगी।
+- Customer को Existing Complaint ID और Status SMS + WhatsApp से मिलेगा।
+- Previous Complaint Closed होने पर नई Complaint Register हो सकती है।
+
+9. Service Centre Management
+
+9.1 PIN Code Mapping
+
+- Service Centre District और PIN Code के आधार पर Assign होगा।
+- एक PIN Code केवल एक Active Service Centre को Assign होगा।
+- Owner PIN Code Add / Remove / Reassign कर सकेगा।
+- Centre Active / Inactive कर सकेगा।
+- Customer स्वयं Service Centre Select नहीं करेगा।
+
+PIN Code Mapping उपलब्ध न होने पर Complaint Owner Dashboard पर आएगी:
+
+Status: Unassigned – Service Centre Pending
+
+Owner Manually Assign करेगा।
+
+9.2 Complaint Reassignment
+
+केवल Owner कर सकेगा।
+
+- Reassignment Reason Mandatory।
+- New Centre को Notification।
+- Old Centre का Access बंद।
+- Assignment History सुरक्षित।
+- SLA Timer Reset नहीं होगा।
+- Customer को SMS + WhatsApp Update मिलेगा।
+Service Centre दूसरे Centre को Transfer Request नहीं भेज सकेगा।
+
+9.3 Customer Address
+
+Required Fields:
+
+- House / Building
+- Area / Locality
+- City / Taluka
+- District
+- State
+- PIN Code
+
+Service Centre और Assigned Technician पूरा Address, Mobile Number और Google Maps Directions देख सकेंगे।
+
+Customer से GPS Pin Select करवाना जरूरी नहीं है।
+
+10. SLA Management
+
+Distance| Standard SLA| Extra Time| Final SLA
+Local City (0–25 km)| 48 Hours| 24 Hours| 72 Hours
+Outside City (25–120 km)| 72 Hours| 24 Hours| 96 Hours
+Above 120 km| 72 Hours| 24 Hours| 96 Hours
+
+हर Complaint में Automatic 24 Hours Adjustment होगा।
+
+Timer Complaint Registration से शुरू होगा।
+
+Resolution तभी Complete माना जाएगा जब:
+
+1. Service पूरी हो।
+2. Service Report Submit हो।
+3. Happy Code Verify हो।
+4. Complaint Closed हो।
+
+Delay होने पर Reason दर्ज करना होगा।
+
+SLA Overrun पर Owner को Alert और Reminder मिलेगा।
+
+11. Technician Management
+
+Service Centre अपने Technicians Create कर सकेगा।
+
+Fields:
+
+- Technician Name
+- Mobile Number
+
+Account Automatically Create होगा।
+
+Service Centre:
+
+- Create
+- Edit
+- Activate
+- Deactivate
+- Complaint Assign / Reassign
+
+कर सकेगा।
+
+Delete केवल Owner कर सकेगा।
+
+Technician को Complaint Assignment SMS / WhatsApp भेजना जरूरी नहीं है। Assigned Complaints उसके Dashboard पर दिखाई देंगी।
+
+Technician Service नहीं कर पा रहा हो तो Service Centre अपने Login से Service Details दर्ज कर सकता है।
+
+हर Update में किसने और कब Update किया, Audit Log रहेगा।
+
+Visit Started Button या Visit Tracking नहीं चाहिए।
+
+Customer Visit Date / Time Scheduling नहीं चाहिए।
+
+12. Service Report
+
+Service Completed करने से पहले Mandatory Service Report Submit होगी।
+
+Required Fields:
+
+- Problem Found
+- Work Done
+- Spare Parts Used (If Any)
+- Service Remarks
+- Service Completion Date & Time
+
+Service Centre और Owner Report देख सकेंगे।
+
+Technician और Service Centre दोनों Report दर्ज कर सकेंगे। Audit Trail में User और Timestamp दर्ज होगा।
+
+13. Happy Code System
+
+Service Completed होने पर 6-Digit Happy Code Generate होगा।
+
+- Customer के Registered Mobile पर SMS + WhatsApp।
+- Technician को Code पहले से नहीं दिखना चाहिए।
+- Customer Technician को Code बताएगा।
+- Technician या Service Centre Code Enter कर सकेगा।
+
+Correct Code → Complaint Closed।
+
+Wrong Code:
+
+- Maximum 3 Attempts।
+- उसके बाद Temporary Block।
+- Owner Verification / Reset।
+
+Owner Emergency Manual Override कर सकेगा। Reason Mandatory और Audit Log जरूरी।
+
+Alternate Mobile
+
+यदि Registered Customer Mobile उपलब्ध नहीं है तो Technician / Service Centre किसी उपलब्ध व्यक्ति का Mobile Number दर्ज कर सकता है।
+
+- OTP उसी Alternate Number पर जाएगा।
+- यह केवल उस Complaint के लिए होगा।
+- Original Customer Mobile Number नहीं बदलेगा।
+- Alternate Number और OTP History Complaint में सुरक्षित रहेगी।
+- Maximum 3 Attempts लागू होंगे।
+
+14. Customer Notifications
+
+WhatsApp Business API और SMS Gateway Connect होंगे।
+
+हर Status Change पर Customer को SMS + WhatsApp:
+
+- Complaint Registered
+- Service Centre Assigned
+- Technician Assigned
+- Service In Progress
+- Parts Required
+- Service Completed / Happy Code
+- Complaint Closed
+
+WhatsApp Fail होने पर SMS Automatically भेजा जाएगा।
+Notification Log:
+
+- WhatsApp Delivered / Failed
+- SMS Sent / Failed
+
+Failed Notifications Owner Dashboard पर दिखाई देंगी।
+
+Complaint Closed होने के बाद WhatsApp पर Customer Feedback भेजा जाएगा।
+
+Customer 1–5 Star Rating और Optional Comment दे सकेगा।
+
+Feedback Optional है। Feedback न देने पर Complaint Reopen नहीं होगी।
+
+15. Spare Parts Inventory
+
+15.1 Inventory Structure
+
+दो अलग Stock Locations:
+
+1. Central Warehouse
+2. Individual Service Centre Stock
+
+Central Warehouse और हर Service Centre का Stock अलग Track होगा।
+
+Spare Parts Supply केवल LUMOVIR Owner / Warehouse से होगी।
+
+Service Centre CRM Inventory के लिए खुद Purchase नहीं कर सकेगा।
+
+15.2 Stock Categories
+
+हर Location में:
+
+- Good Stock
+- Defective Stock
+
+दो Categories रहेंगी।
+
+Repairable Category नहीं रखनी है।
+
+15.3 Purchase Entry
+
+Owner Spare Parts Purchase Entry करेगा।
+
+उदाहरण:
+
+- Purchased: 100
+- Good Stock: 90
+- Defective Stock: 10
+
+Owner Good और Defective Quantity अलग दर्ज या Adjust कर सकेगा।
+
+केवल Good Stock Service Centre को Issue हो सकेगा।
+
+15.4 Stock Transfer
+
+Service Centre Spare Parts Request भेजेगा।
+
+Owner:
+
+- Approve / Reject करेगा।
+- Stock Transfer Challan बनाएगा।
+
+यह Stock Transfer Challan होगा, GST Sales Invoice नहीं।
+
+Challan में Owner के Changes Service Centre Dashboard पर Automatically Update होंगे।
+
+Cancelled / Revised Challan की History सुरक्षित रहेगी।
+
+Central Warehouse Stock Dispatch पर कम होगा।
+
+Service Centre Stock Receipt Confirm करने के बाद बढ़ेगा।
+
+Quantity Mismatch होने पर Service Centre Discrepancy Report कर सकेगा और Owner को Alert मिलेगा।
+
+15.5 Spare Parts Usage
+
+Technician या Service Centre Complaint से Link करके Parts Usage दर्ज करेगा।
+
+Stock Automatically Deduct होगा।
+
+हर Usage में:
+
+- Complaint ID
+- Part Code
+- Part Name
+- Quantity
+- User
+- Date / Time
+
+दर्ज होगा।
+
+15.6 Spare Parts Return
+
+Service Centre Return Entry में:
+
+- Good Stock Return Quantity
+- Defective Stock Return Quantity
+
+अलग-अलग दर्ज होंगी।
+
+Return Challan Generate होगा।
+
+Owner Warehouse में Goods Receive और Inspect करके Confirm करेगा।
+
+Confirmation के बाद:
+
+- Good Stock → Central Available Stock
+- Defective Stock → Central Defective Stock
+
+में Update होगा।
+
+16. Replacement Management
+
+Replacement Approval केवल Owner करेगा।
+
+Service Centre / Technician Request में:
+
+- Complaint ID
+- Old Product Serial Number
+- Reason
+- Photos
+- Inspection Details
+
+दर्ज करेंगे।
+
+Owner Approve / Reject करेगा।
+
+Old Serial Number Delete नहीं होगा।
+
+New Serial Number Old Serial से Link होगा।
+
+Replacement Warranty:
+
+- केवल Original Product की Remaining Warranty।
+- Fresh Warranty नहीं मिलेगी।
+- Mixer Motor और Electrical Parts की अलग-अलग Remaining Expiry Dates रहेंगी।
+
+Replacement Module का Spare Parts Stock Issue या Warehouse Management से कोई संबंध नहीं होगा।
+
+17. Service Centre Payment Management
+
+LUMOVIR केवल In-Warranty Eligible Complaints के लिए Service Centre को Payment करेगा।
+
+Payment Policy
+
+Service Location| LUMOVIR Payment
+Ahilyanagar Local (0–25 km)| ₹180
+Outside City (Above 25–120 km)| ₹300
+Above 120 km| ₹300
+Out of Warranty| No Payment
+
+Out-of-Warranty Customer Charges या Call Charge Module नहीं चाहिए।
+"Payment Workflow
+
+1. Service Complete।
+2. Happy Code Verified।
+3. Payment Pending।
+4. Owner Approval।
+5. Owner Marks Paid।
+
+एक Complaint ID पर केवल एक Payment होगा।
+
+Complaint Reopen होने पर दोबारा Payment नहीं मिलेगा।
+
+Payment Modes:
+
+- UPI
+- Bank Transfer / NEFT / IMPS
+- Cash
+
+Payment Fields:
+
+- Service Centre
+- Complaint ID
+- Amount
+- Date
+- Payment Mode
+- Transaction / Reference ID
+- Owner Confirmation
+
+Payment Status:
+
+- Pending
+- Approved
+- Paid
+
+Service Centre केवल अपना Payment Status देख सकेगा।
+
+Monthly Payment Statement
+
+हर Service Centre अपना Monthly Payment Statement PDF Download कर सकेगा।
+
+इसमें Pending, Approved, Paid Amount और Transaction Details दिखाई देंगी।
+
+Combined Monthly Payment Report की जरूरत नहीं है।
+
+18. Service Centre Performance Rating
+
+Monthly Performance Rating:
+
+Parameter| Weightage
+Customer Feedback| 40%
+Complaint Resolution Time| 25%
+Pending Complaints| 20%
+Spare Parts Return Compliance| 15%
+Total| 100%
+
+Grades:
+
+- A: 90–100 – Excellent
+- B: 75–89 – Good
+- C: Below 75 – Needs Improvement
+
+Owner Dashboard पर Monthly Centre-wise Rating दिखाई जाएगी।
+
+अलग Technician Performance Rating नहीं रखनी है।
+
+19. Dealer Management
+
+Dealer का CRM Login नहीं होगा।
+
+Owner Dealer Records Manage करेगा।
+
+Dealer Fields:
+
+- Dealer Name
+- Mobile
+- Shop Name
+- District
+- City / Taluka
+- PIN Code
+- Address
+
+Customer Warranty Registration में Existing Dealer Search / Select कर सकेगा।
+
+Dealer नहीं मिलने पर Customer नया Dealer Name और Location दर्ज कर सकेगा।
+
+Duplicate Check Name और Location से होगा।
+
+Owner Dealer-wise Warranty और Complaint Reports देख सकेगा।
+
+20. Owner Dashboard
+
+Login के बाद Owner को दिखाई देगा:
+
+- Today's Warranty Registrations
+- New Complaints
+- Pending Complaints
+- Closed Complaints
+- District-wise Complaints
+- Service Centre Performance
+- Warranty Reports
+- Replacement Requests
+- Central Warehouse Stock
+- Service Centre Stock
+- Service Centre Payments
+- Customer Feedback
+- Failed SMS / WhatsApp
+- Unassigned Complaints
+
+Filters:
+
+- Today
+- Weekly
+- Monthly
+- Yearly
+- Date Range
+- District
+- Service Centre
+- Product
+
+Dashboard Counts पर Click करने से Detailed List खुलेगी।
+
+20.1 Alert & Notification Panel
+
+Owner को निम्न Alerts दिखाई देंगे:
+
+- SLA Overrun
+- Happy Code Failure
+- Stock Discrepancy
+- Pending Service Centre Requests
+- Replacement Approval Pending
+- Failed Notifications
+- Unassigned Complaints
+
+Features:
+
+- Newest First
+- Read / Unread
+- Pending Alert Count
+- Click करके Related Record Open
+- Alert History सुरक्षित
+
+21. Reports & Export
+
+Owner निम्न Reports देख और Download कर सकेगा:
+
+1. Total Warranty Registrations
+2. Total Complaints
+3. Pending / Closed Complaints
+4. District-wise Complaints
+5. Service Centre Performance
+6. Replacement Requests
+7. Central Warehouse Stock
+8. Service Centre Stock
+9. Service Centre Payments
+10. Customer Feedback
+11. Dealer-wise Reports
+12. Technician Activity / Complaint History
+
+सभी Reports में आवश्यक Date, District, Service Centre और Product Filters होंगे।
+
+Export Formats:
+
+- Excel
+- PDF
+
+Service Centre और Technician को Bulk Customer Database Export की Permission नहीं होगी।
+"22. Activity Logs
+
+Owner सभी महत्वपूर्ण Activities देख सकेगा।
+
+Activities:
+
+- Login / Logout
+- Complaint Create / Update
+- Technician Assignment
+- Stock Entry
+- Stock Transfer / Return
+- Replacement Approval / Rejection
+- Payment Approved / Paid
+- Warranty Registration
+- Serial Generated / Cancelled
+- User Created / Deactivated
+
+Log Fields:
+
+- Username
+- Action
+- Date
+- Time
+- Related Record
+- Previous Value / New Value (जहाँ लागू हो)
+
+Activity Logs को कोई भी User Edit / Delete नहीं कर सकेगा।
+
+केवल Owner इन्हें देख सकेगा।
+"[5:43 pm, 19/11/2026] Chetan Lodha Client 1: 23. Complaint Reopen / Cancel
+Reopen
+केवल Owner Complaint Reopen कर सकेगा।
+Reason Mandatory।
+Same Complaint ID रहेगा।
+पुरानी History सुरक्षित रहेगी।
+Customer को SMS + WhatsApp।
+जरूरत पड़ने पर Owner Reassign कर सकेगा।
+Service Centre को Second Payment नहीं मिलेगा।
+Cancel
+केवल Owner Complaint Cancel कर सकेगा।
+Reason Mandatory।
+Complaint ID Delete नहीं होगा।
+History और Audit Log सुरक्षित।
+Customer को SMS + WhatsApp Notification।
+[5:44 pm, 19/11/2026] Chetan Lodha Client 1: 24. Website Requirements
+Website English Language में होगी।
+Pages:
+Home
+Warranty Registration
+Complaint Registration
+Customer Portal
+Contact Us
+FAQ Page नहीं चाहिए।
+Product Catalogue का काम बाद में किया जाएगा।
+Contact Us में:
+Customer Care Mobile Number
+WhatsApp Number
+Email
+Office Address
+Google Maps Location
+WhatsApp Chat Button
+Call Now Button
+Owner Contact Update कर सकेगा।
+Website Design और Product Catalogue वर्तमान CRM Planning का हिस्सा नहीं हैं।
+[5:45 pm, 19/11/2026] Chetan Lodha Client 1: 25. Customer Care Management
+Customer Care Calls Manually Handle होंगी।
+Team Member Customer की Complaint या Warranty Details CRM में दर्ज करेगा।
+IVR System नहीं चाहिए।
+[5:45 pm, 19/11/2026] Chetan Lodha Client 1: 26. Data Backup & Security
+Automatic Daily Backup।
+Secure Cloud Storage।
+Backup Failure पर Owner Alert।
+Owner को Backup Restore Permission।
+Restore Activity Log।
+Off-site Backup और Restore Testing की व्यवस्था।
+Customer का पूरा Database केवल Owner Download कर सकेगा।
+Service Centre केवल अपने Assigned Customers का जरूरी Data देख सकेगा।
+Technician केवल Assigned Complaints का Data देख सकेगा।
+Bulk Excel / PDF Customer Database Export Staff Users को उपलब्ध नहीं होगा।
+[5:47 pm, 19/11/2026] Chetan Lodha Client 1: 27. Important Development Rules
+Software Engineer को निम्न Technical Requirements अनिवार्य रूप से Implement करनी होंगी:
+Centralized Database।
+Role-Based Access Control (RBAC)।
+Serial Number Unique Database Constraint।
+Complaint Duplicate Prevention।
+Transaction-Level Validation।
+Secure Password Hashing।
+OTP Authentication।
+Audit Logs।
+Automatic Notification Engine।
+PDF Certificate Generation।
+Excel / PDF Report Export।
+Automatic Daily Backup।
+Responsive Web Interface।
+Secure Customer Data Access।
+Complaint और Stock Transaction History।
+किसी भी User को अपने अधिकार से बाहर का Data या Action Access नहीं होना चाहिए।"[5:49 pm, 19/11/2026] Chetan Lodha Client 1: 28. Development Phases – Suggested
+Phase 1 – Foundation
+Login & Roles
+Product / Model Master
+Serial Number Generation
+Batch Management
+Phase 2 – Customer & Warranty
+Customer Database
+Warranty Registration
+Digital Certificate
+Customer Portal
+Dealer Management
+Phase 3 – Complaint & Service
+Complaint Registration
+PIN Code Mapping
+Service Centre Management
+Technician Management
+SLA
+Happy Code
+Service Reports
+[5:50 pm, 19/11/2026] Chetan Lodha Client 1: Phase 4 – Inventory & Replacement
+Central Warehouse
+Service Centre Stock
+Stock Transfer / Return
+Spare Parts Usage
+Replacement Approval
+Phase 5 – Payment & Reports
+Service Centre Payments
+Monthly Statements
+Performance Rating
+Owner Dashboard
+Reports / Export
+Activity Logs
+[5:50 pm, 19/11/2026] Chetan Lodha Client 1: Phase 6 – Security & Launch
+Notifications
+Backup
+Security Testing
+User Acceptance Testing
+Production Deployment
+[5:51 pm, 19/11/2026] Chetan Lodha Client 1: Is this requirement contains services centre or just application currently.
+Service centre related crm"

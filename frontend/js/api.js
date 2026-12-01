@@ -1,23 +1,22 @@
-// LUMOVIR CRM — API layer. Single place for all HTTP calls.
-// JWT is kept in localStorage; a 401 sends the user back to login.
+// LUMOVIR CRM — Authenticated API client (in-memory JWT session)
 (function () {
   'use strict';
-  var TOKEN_KEY = 'lumovir_token';
-  var USER_KEY = 'lumovir_user';
+  var MEM_TOKEN = null;
+  var MEM_USER = null;
 
   function base() { return (window.LUMOVIR_API_URL || window.location.origin || '').replace(/\/$/, ''); }
 
-  function getToken() { try { return localStorage.getItem(TOKEN_KEY); } catch (e) { return null; } }
-  function getUser() { try { return JSON.parse(localStorage.getItem(USER_KEY) || 'null'); } catch (e) { return null; } }
+  function getToken() { return MEM_TOKEN; }
+  function getUser() { return MEM_USER; }
   function setSession(token, user) {
-    try {
-      if (token) localStorage.setItem(TOKEN_KEY, token); else localStorage.removeItem(TOKEN_KEY);
-      if (user) localStorage.setItem(USER_KEY, JSON.stringify(user)); else localStorage.removeItem(USER_KEY);
-    } catch (e) {}
+    MEM_TOKEN = token || null;
+    MEM_USER = user || null;
   }
-  function clearSession() { setSession(null, null); }
+  function clearSession() {
+    MEM_TOKEN = null;
+    MEM_USER = null;
+  }
 
-  // ApiError carries the HTTP status and the server's detail message.
   function ApiError(status, detail, extra) {
     var err = new Error(detail || ('Request failed (HTTP ' + status + ')'));
     err.status = status; err.detail = detail; err.extra = extra || null;
@@ -42,22 +41,27 @@
     var token = getToken();
     if (token) headers['Authorization'] = 'Bearer ' + token;
     if (opts.headers) Object.assign(headers, opts.headers);
+
     var res;
     try {
       res = await fetch(base() + path, Object.assign({}, opts, { headers: headers }));
     } catch (e) {
-      throw new ApiError(0, 'Cannot reach the server at ' + base() + '. Check that the backend is running and the API URL is correct.');
-    }
-    if (res.status === 401) {
-      clearSession();
-      if (window.LumovirApp && window.LumovirApp.onUnauthorized) window.LumovirApp.onUnauthorized();
-      throw new ApiError(401, 'Your session has expired. Please log in again.');
+      throw new ApiError(0, 'Unable to connect to the LUMOVIR server. Please retry.');
     }
     var ct = res.headers.get('content-type') || '';
     var data = null;
     if (ct.indexOf('application/json') !== -1) { try { data = await res.json(); } catch (e) { data = null; } }
     else if (opts.expectBlob) { data = await res.blob(); }
     else { try { data = await res.text(); } catch (e) { data = null; } }
+
+    var isAuthCall = path.indexOf('/api/v1/auth/') === 0;
+    if (res.status === 401 && !isAuthCall) {
+      clearSession();
+      if (window.LumovirApp && window.LumovirApp.onUnauthorized) {
+        window.LumovirApp.onUnauthorized(path);
+      }
+      throw new ApiError(401, parseDetail(data) || 'Please sign in to continue.', data);
+    }
     if (!res.ok) throw new ApiError(res.status, parseDetail(data) || ('Request failed (HTTP ' + res.status + ')'), data);
     return data;
   }
@@ -77,7 +81,6 @@
   function put(path, body) { return request(path, { method: 'PUT', body: body }); }
   function del(path) { return request(path, { method: 'DELETE' }); }
 
-  // Download a file (PDF / Excel) returned by the API.
   async function download(path, params, filename) {
     if (params) {
       var q = new URLSearchParams();
@@ -92,10 +95,13 @@
     if (token) headers['Authorization'] = 'Bearer ' + token;
     var res;
     try { res = await fetch(base() + path, { headers: headers }); }
-    catch (e) { throw new ApiError(0, 'Cannot reach the server at ' + base() + '.'); }
-    if (res.status === 401) { clearSession(); if (window.LumovirApp) window.LumovirApp.onUnauthorized(); throw new ApiError(401, 'Your session has expired. Please log in again.'); }
+    catch (e) { throw new ApiError(0, 'Unable to connect to the LUMOVIR server.'); }
     if (!res.ok) {
       var d = null; try { d = await res.json(); } catch (e) {}
+      if (res.status === 401) {
+        clearSession();
+        if (window.LumovirApp && window.LumovirApp.onUnauthorized) window.LumovirApp.onUnauthorized(path);
+      }
       throw new ApiError(res.status, parseDetail(d) || ('Download failed (HTTP ' + res.status + ')'), d);
     }
     var blob = await res.blob();
@@ -109,7 +115,6 @@
     return name;
   }
 
-  // Normalise list responses: {items, total, page, page_size} or a bare array.
   function itemsOf(data) {
     if (Array.isArray(data)) return { items: data, total: data.length };
     if (data && Array.isArray(data.items)) return { items: data.items, total: data.total != null ? data.total : data.items.length };

@@ -2,13 +2,17 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import type { NextFunction, Request, Response } from 'express';
-import { db, type Complaint } from './store.js';
+import { db, type Complaint, type StaffUser } from './store.js';
 
-export const JWT_SECRET = process.env.JWT_SECRET || 'demo-secret-local-only';
-export const DEMO_MODE = (process.env.DEMO_MODE || 'true').toLowerCase() === 'true';
+export const JWT_SECRET =
+  String(process.env.JWT_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+export const AUTH_BYPASS = (process.env.AUTH_BYPASS || 'false').toLowerCase() === 'true';
+export const SHOW_OTP_ON_SCREEN =
+  (process.env.SHOW_OTP_ON_SCREEN || 'true').toLowerCase() === 'true';
 
 export interface CurrentUser {
   id: number | null;
+  user_code?: string | null;
   name: string;
   email: string | null;
   role: string;
@@ -24,12 +28,53 @@ export function hashPassword(password: string): string {
   return bcrypt.hashSync(password, 10);
 }
 
-export function verifyPassword(password: string, passwordHash: string): boolean {
+export function verifyPassword(password: string, passwordHash: string | null): boolean {
+  if (!passwordHash || !password) return false;
   try {
     return bcrypt.compareSync(password, passwordHash);
   } catch {
     return false;
   }
+}
+
+export function verifyEnvAccessCode(input: string): boolean {
+  const configured = String(process.env.OWNER_ACCESS_CODE || '').trim();
+  if (!configured || !input) return false;
+  const a = Buffer.from(crypto.createHash('sha256').update(configured).digest('hex'), 'hex');
+  const b = Buffer.from(crypto.createHash('sha256').update(input).digest('hex'), 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export function verifyDemoAccessCode(input: string): boolean {
+  const configured = String(process.env.DEMO_ACCESS_CODE || '').trim();
+  if (!configured || !input) return false;
+  const a = Buffer.from(crypto.createHash('sha256').update(configured).digest('hex'), 'hex');
+  const b = Buffer.from(crypto.createHash('sha256').update(input).digest('hex'), 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export function isOwnerClaimed(): boolean {
+  if (String(process.env.OWNER_ACCESS_CODE || '').trim()) return true;
+  const owner = db.staffUsers.find((u) => u.role === 'owner');
+  return Boolean(owner?.password_hash);
+}
+
+export function isDemoProvisioned(): boolean {
+  if (String(process.env.DEMO_ACCESS_CODE || '').trim()) return true;
+  return db.staffUsers.some((u) => u.role !== 'owner' && Boolean(u.password_hash));
+}
+
+export function verifyStaffPassword(user: StaffUser, password: string): boolean {
+  if (user.role === 'owner' && String(process.env.OWNER_ACCESS_CODE || '').trim()) {
+    return verifyEnvAccessCode(password);
+  }
+  if (user.password_hash) {
+    return verifyPassword(password, user.password_hash);
+  }
+  if (String(process.env.DEMO_ACCESS_CODE || '').trim()) {
+    return verifyDemoAccessCode(password);
+  }
+  return false;
 }
 
 export function generateOtp(): string {
@@ -49,7 +94,7 @@ export function verifyOtpHash(code: string, otpHash: string | null): boolean {
 }
 
 export function createAccessToken(payload: Record<string, unknown>): string {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: '8h' });
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: '24h' });
 }
 
 export function decodeToken(token: string): Record<string, unknown> {
@@ -102,63 +147,67 @@ export function totpUri(secret: string, email: string): string {
 
 export function requireAuth(req: AuthRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ detail: 'Not authenticated' });
-    return;
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    try {
+      const payload = decodeToken(token);
+      const role = String(payload.role || '');
+      const sub = String(payload.sub || '');
+      if (role === 'customer') {
+        const mobile = String(payload.mobile || sub.replace(/^cust:/, ''));
+        req.user = {
+          id: null,
+          name: mobile,
+          email: null,
+          role: 'customer',
+          centre_id: null,
+          mobile,
+        };
+        next();
+        return;
+      }
+      const staffId = parseInt(sub, 10);
+      const staff = !Number.isNaN(staffId)
+        ? db.staffUsers.find((u) => u.id === staffId)
+        : undefined;
+      if (staff && !staff.is_blocked) {
+        if (staff.centre_id) {
+          const centre = db.centres.find((c) => c.id === staff.centre_id);
+          if (centre && !centre.active) {
+            res.status(403).json({ detail: 'Assigned service centre is inactive' });
+            return;
+          }
+        }
+        req.user = {
+          id: staff.id,
+          user_code: staff.user_code,
+          name: staff.name,
+          email: staff.email,
+          role: staff.role,
+          centre_id: staff.centre_id,
+          mobile: staff.mobile,
+        };
+        next();
+        return;
+      }
+    } catch {
+      res.status(401).json({ detail: 'Invalid or expired session token. Please sign in again.' });
+      return;
+    }
   }
-  const token = authHeader.slice(7).trim();
-  let payload: Record<string, unknown>;
-  try {
-    payload = decodeToken(token);
-  } catch {
-    res.status(401).json({ detail: 'Invalid or expired token' });
-    return;
-  }
-  const role = String(payload.role || '');
-  const sub = String(payload.sub || '');
-  if (role === 'customer') {
-    const mobile = String(payload.mobile || sub.replace(/^cust:/, ''));
-    req.user = {
-      id: null,
-      name: mobile,
-      email: null,
-      role: 'customer',
-      centre_id: null,
-      mobile,
-    };
-    next();
-    return;
-  }
-  const staffId = parseInt(sub, 10);
-  if (Number.isNaN(staffId)) {
-    res.status(401).json({ detail: 'Invalid token subject' });
-    return;
-  }
-  const staff = db.staffUsers.find((u) => u.id === staffId);
-  if (!staff) {
-    res.status(401).json({ detail: 'User not found' });
-    return;
-  }
-  if (staff.is_blocked) {
-    res.status(403).json({ detail: 'User is blocked' });
-    return;
-  }
-  req.user = {
-    id: staff.id,
-    name: staff.name,
-    email: staff.email,
-    role: staff.role,
-    centre_id: staff.centre_id,
-    mobile: staff.mobile,
-  };
-  next();
+
+  res.status(401).json({ detail: 'Authentication required. Please sign in.' });
 }
 
 export function requireRole(...roles: string[]) {
   return (req: AuthRequest, res: Response, next: NextFunction): void => {
     requireAuth(req, res, () => {
-      if (!req.user || !roles.includes(req.user.role)) {
-        res.status(403).json({ detail: `Role '${req.user?.role}' is not allowed here` });
+      if (!req.user) {
+        res.status(401).json({ detail: 'Authentication required' });
+        return;
+      }
+      if (!roles.includes(req.user.role)) {
+        res.status(403).json({ detail: `Role '${req.user.role}' is not allowed here` });
         return;
       }
       next();

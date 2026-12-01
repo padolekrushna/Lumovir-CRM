@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
-import { requireRole, type AuthRequest } from '../auth.js';
-import { certificatePdfBuffer } from '../exports.js';
+import { AUTH_BYPASS, requireRole, type AuthRequest } from '../auth.js';
+import { certificatePdfBuffer, crmBlueprintPdfBuffer } from '../exports.js';
 import { doWarrantyRegister, HttpError, registerComplaint } from '../logic.js';
 import {
   db,
@@ -35,7 +35,36 @@ function extractFiles(req: AuthRequest): Record<string, string> {
   return files;
 }
 
+function extractMediaList(req: AuthRequest): string[] {
+  const list: string[] = [];
+  const raw = req.files;
+  if (Array.isArray(raw)) {
+    for (const f of raw) {
+      list.push(`uploads/${f.originalname || 'attachment.jpg'}`);
+    }
+  }
+  if (Array.isArray(req.body?.media_urls)) {
+    for (const u of req.body.media_urls) {
+      if (u) list.push(String(u));
+    }
+  } else if (typeof req.body?.media_urls === 'string' && req.body.media_urls.trim()) {
+    list.push(req.body.media_urls.trim());
+  }
+  return list;
+}
+
 // ---------- Public endpoints ----------
+publicRouter.get('/crm-guide.pdf', async (_req, res, next) => {
+  try {
+    const pdf = await crmBlueprintPdfBuffer();
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename=LUMOVIR-CRM-System-Guide.pdf');
+    res.send(pdf);
+  } catch (err) {
+    next(err);
+  }
+});
+
 publicRouter.post('/warranty/register', upload.any(), (req, res, next) => {
   try {
     const files = extractFiles(req as AuthRequest);
@@ -60,15 +89,17 @@ publicRouter.get('/warranty/verify', (req, res) => {
     return;
   }
   const cust = db.customers.find((c) => c.id === w.customer_id);
-  if (cust && cust.mobile !== mobile) {
+  if (cust && mobile && cust.mobile !== mobile) {
     res.status(403).json({ detail: 'Mobile does not match this warranty' });
     return;
   }
   const model = db.models.find((m) => m.id === s.model_id) || null;
+  const product = model ? db.products.find((p) => p.id === model.product_id) || null : null;
   res.json({
     serial_no: serialNo,
     warranty: enrichWarranty(w),
     model,
+    product,
     customer_name: cust?.name || null,
     valid: w.status === 'active' && w.expiry_date >= todayIso(),
   });
@@ -104,9 +135,10 @@ publicRouter.get('/warranty/certificate/:serialFile', async (req, res, next) => 
   }
 });
 
-publicRouter.post('/complaint/register', (req, res, next) => {
+publicRouter.post('/complaint/register', upload.any(), (req, res, next) => {
   try {
     const b = req.body || {};
+    const media_urls = extractMediaList(req as AuthRequest);
     const c = registerComplaint({
       serial_no: b.serial || b.serial_no,
       customer_name: b.customer_name,
@@ -119,6 +151,10 @@ publicRouter.post('/complaint/register', (req, res, next) => {
       pin_code: b.pin_code,
       problem_id: b.problem_id,
       problem_text: b.problem_text,
+      dealer_name: b.dealer_name,
+      dealer_location: b.dealer_location,
+      purchase_date: b.purchase_date,
+      media_urls,
       created_via: b.created_via || 'website',
     });
     const centre = c.centre_id ? db.centres.find((ce) => ce.id === c.centre_id) : null;
@@ -145,7 +181,7 @@ publicRouter.get('/complaint/track', (req, res) => {
     return;
   }
   const cust = db.customers.find((cu) => cu.id === c.customer_id);
-  if (cust && cust.mobile !== mobile) {
+  if (cust && mobile && cust.mobile !== mobile) {
     res.status(403).json({ detail: 'Mobile does not match this complaint' });
     return;
   }
@@ -170,6 +206,7 @@ publicRouter.get('/serial/check', (req, res) => {
     product_name: product?.name || null,
     model_name: model?.name || null,
     model,
+    product,
     registered: Boolean(w),
     warranty_status: w ? w.status : null,
     warranty: w
@@ -221,6 +258,14 @@ function myCustomer(mobile: string | null) {
   if (!cust) throw new HttpError(404, 'No customer record for this mobile');
   return cust;
 }
+
+portalRouter.get('/customers', (_req, res) => {
+  if (!AUTH_BYPASS) {
+    res.status(403).json({ detail: 'Forbidden' });
+    return;
+  }
+  res.json({ items: db.customers });
+});
 
 portalRouter.get('/warranties', custOnly, (req: AuthRequest, res, next) => {
   try {
@@ -279,7 +324,7 @@ portalRouter.get('/happy-code/:complaint_id', custOnly, (req: AuthRequest, res, 
     res.json({
       complaint_no: c.complaint_no,
       happy_code: code,
-      note: 'Demo — shown here because SMS/WhatsApp is not connected. Share this code with the technician only after service is complete.',
+      note: 'Share this code with your technician only after service is completed to your satisfaction.',
     });
   } catch (err) {
     next(err);
@@ -350,27 +395,44 @@ portalRouter.get('/certificate/:serialFile', custOnly, async (req: AuthRequest, 
 const careOnly = requireRole('customer_care', 'owner');
 
 careRouter.get('/search', careOnly, (req, res) => {
-  const serialNo = String(req.query.serial || '').trim().toUpperCase();
-  const s = db.serials.find((x) => x.serial_no === serialNo);
-  if (!s) {
-    res.status(404).json({ detail: 'Serial not found' });
+  const q = String(req.query.serial || req.query.q || '').trim();
+  const qUpper = q.toUpperCase();
+  const s = db.serials.find((x) => x.serial_no === qUpper);
+  if (s) {
+    const model = db.models.find((m) => m.id === s.model_id);
+    const product = model ? db.products.find((p) => p.id === model.product_id) : undefined;
+    const w = db.warranties.find((x) => x.serial_id === s.id) || null;
+    const complaints = db.complaints.filter((c) => c.serial_id === s.id).map(enrichComplaint);
+    const cust = w ? db.customers.find((c) => c.id === w.customer_id) || null : null;
+    res.json({
+      serial: {
+        ...s,
+        model_name: model?.name || null,
+        product_name: product?.name || null,
+      },
+      warranty: w ? enrichWarranty(w) : null,
+      customer: cust,
+      complaints,
+    });
     return;
   }
-  const model = db.models.find((m) => m.id === s.model_id);
-  const product = model ? db.products.find((p) => p.id === model.product_id) : undefined;
-  const w = db.warranties.find((x) => x.serial_id === s.id) || null;
-  const complaints = db.complaints.filter((c) => c.serial_id === s.id).map(enrichComplaint);
-  const cust = w ? db.customers.find((c) => c.id === w.customer_id) || null : null;
-  res.json({
-    serial: {
-      ...s,
-      model_name: model?.name || null,
-      product_name: product?.name || null,
-    },
-    warranty: w ? enrichWarranty(w) : null,
-    customer: cust,
-    complaints,
-  });
+
+  // Fallback: allow Customer Care to look up by customer mobile or complaint number too
+  const cust = db.customers.find((c) => c.mobile === q);
+  if (cust) {
+    const warranties = db.warranties.filter((w) => w.customer_id === cust.id).map(enrichWarranty);
+    const complaints = db.complaints.filter((c) => c.customer_id === cust.id).map(enrichComplaint);
+    res.json({
+      serial: null,
+      warranty: warranties[0] || null,
+      warranties,
+      customer: cust,
+      complaints,
+    });
+    return;
+  }
+
+  res.status(404).json({ detail: 'No serial or customer mobile found matching query' });
 });
 
 careRouter.post('/warranty', careOnly, upload.any(), (req, res, next) => {
@@ -383,9 +445,10 @@ careRouter.post('/warranty', careOnly, upload.any(), (req, res, next) => {
   }
 });
 
-careRouter.post('/complaint', careOnly, (req: AuthRequest, res, next) => {
+careRouter.post('/complaint', careOnly, upload.any(), (req: AuthRequest, res, next) => {
   try {
     const b = req.body || {};
+    const media_urls = extractMediaList(req as AuthRequest);
     const c = registerComplaint({
       serial_no: b.serial || b.serial_no,
       customer_name: b.customer_name,
@@ -398,6 +461,10 @@ careRouter.post('/complaint', careOnly, (req: AuthRequest, res, next) => {
       pin_code: b.pin_code,
       problem_id: b.problem_id,
       problem_text: b.problem_text,
+      dealer_name: b.dealer_name,
+      dealer_location: b.dealer_location,
+      purchase_date: b.purchase_date,
+      media_urls,
       created_via: 'phone',
       actor_name: req.user!.name,
     });

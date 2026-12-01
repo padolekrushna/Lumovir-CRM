@@ -9,12 +9,36 @@ import {
 } from '../auth.js';
 import { toXlsxBuffer } from '../exports.js';
 import {
+  adjustWarehouseStock,
+  assignPinsToCentre,
+  buildOemSerialsRows,
+  centreRating,
+  computeCentrePaymentSummaries,
+  createBackupSnapshot,
+  createCatalogModel,
+  createCatalogProduct,
+  createCatalogRange,
+  createModelSparePart,
   createPaymentOnClosure,
+  deletePinFromCentre,
   generateHappyCodeFor,
+  generateSerialBatchAtomic,
+  getCentreStock,
+  getWarehouseStock,
+  issueGoodToCentre,
+  movePinToCentre,
+  normalizePinCode,
   OPEN_STATUSES,
+  rateForBand,
+  restoreBackupSnapshot,
   runSlaCheck,
+  simulateBackupFailure,
+  slaHoursForBand,
+  syncComplaintsByPinRouting,
+  verifyBackupSnapshot,
   verifyHappyCodeAndClose,
 } from '../logic.js';
+import { getEmailProviderStatus } from '../emailOtp.js';
 import {
   db,
   enrichComplaint,
@@ -23,6 +47,7 @@ import {
   nextBatchNo,
   nextId,
   nextSerial,
+  nextStaffUserCode,
   notifyCustomer,
   nowIso,
   paginate,
@@ -43,40 +68,92 @@ function requireReason(reason: unknown, field = 'reason'): string | null {
 // ---------- Dashboard / Alerts / SLA ----------
 ownerRouter.get('/dashboard/owner', ownerOnly, (req, res) => {
   runSlaCheck();
-  const period = String(req.query.period || 'today');
+  const period = String(req.query.period || 'monthly');
   const centreId = req.query.centre_id ? Number(req.query.centre_id) : null;
   const district = req.query.district ? String(req.query.district) : null;
+  const productId = req.query.product_id ? Number(req.query.product_id) : null;
+  const dateFrom = req.query.date_from ? String(req.query.date_from) : null;
+  const dateTo = req.query.date_to ? String(req.query.date_to) : null;
 
   const now = new Date();
   const startDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
   if (period === 'weekly') startDate.setUTCDate(startDate.getUTCDate() - 7);
   else if (period === 'monthly') startDate.setUTCDate(startDate.getUTCDate() - 30);
   else if (period === 'yearly') startDate.setUTCDate(startDate.getUTCDate() - 365);
-  const startIso = startDate.toISOString();
+  const periodStartIso = startDate.toISOString();
+
+  const matchingSerialsByProduct = productId
+    ? new Set(
+        db.serials
+          .filter((s) => {
+            const m = db.models.find((mod) => mod.id === s.model_id);
+            return m?.product_id === productId;
+          })
+          .map((s) => s.id)
+      )
+    : null;
 
   let filtered = db.complaints;
   if (centreId) filtered = filtered.filter((c) => c.centre_id === centreId);
-  if (district) filtered = filtered.filter((c) => c.district === district);
+  if (district) filtered = filtered.filter((c) => (c.district || '').toLowerCase() === district.toLowerCase());
+  if (matchingSerialsByProduct) filtered = filtered.filter((c) => matchingSerialsByProduct.has(c.serial_id));
+  if (dateFrom) {
+    const fIso = new Date(dateFrom).toISOString();
+    filtered = filtered.filter((c) => c.created_at >= fIso);
+  }
+  if (dateTo) {
+    const tIso = new Date(dateTo + 'T23:59:59.999Z').toISOString();
+    filtered = filtered.filter((c) => c.created_at <= tIso);
+  }
+
+  let filteredWarranties = db.warranties;
+  if (matchingSerialsByProduct) {
+    filteredWarranties = filteredWarranties.filter((w) => matchingSerialsByProduct.has(w.serial_id));
+  }
+  if (dateFrom) filteredWarranties = filteredWarranties.filter((w) => w.purchase_date >= dateFrom);
+  if (dateTo) filteredWarranties = filteredWarranties.filter((w) => w.purchase_date <= dateTo);
 
   const districtCounts: Record<string, number> = {};
-  for (const c of db.complaints) {
+  for (const c of filtered) {
     const d = c.district || 'Unknown';
     districtCounts[d] = (districtCounts[d] || 0) + 1;
   }
 
-  const centrePerf = db.centres.map((ce) => ({
-    centre_id: ce.id,
-    centre_name: ce.name,
-    total: db.complaints.filter((c) => c.centre_id === ce.id).length,
-    closed: db.complaints.filter((c) => c.centre_id === ce.id && c.status === 'closed').length,
-  }));
+  const statusBreakdown: Record<string, number> = {};
+  for (const c of filtered) {
+    statusBreakdown[c.status] = (statusBreakdown[c.status] || 0) + 1;
+  }
+
+  const centrePerf = db.centres.map((ce) => {
+    const r = centreRating(ce.id);
+    const ceComps = filtered.filter((c) => c.centre_id === ce.id);
+    return {
+      centre_id: ce.id,
+      centre_name: ce.name,
+      city: ce.city,
+      total: ceComps.length,
+      closed: ceComps.filter((c) => c.status === 'closed').length,
+      pending: ceComps.filter((c) => OPEN_STATUSES.includes(c.status)).length,
+      rating_score: r.score,
+      rating_grade: r.grade,
+      rating_breakdown: r,
+    };
+  });
+
+  const filteredIds = new Set(filtered.map((c) => c.id));
+  const filteredPayments = db.payments.filter(
+    (p) => (!centreId || p.centre_id === centreId) && filteredIds.has(p.complaint_id)
+  );
 
   res.json({
-    todays_warranty_registrations: db.warranties.filter((w) => w.created_at >= startIso).length,
-    new_complaints: db.complaints.filter((c) => c.created_at >= startIso).length,
+    todays_warranty_registrations: filteredWarranties.filter((w) => w.created_at >= periodStartIso).length,
+    total_warranties: filteredWarranties.length,
+    warranty_reports_count: filteredWarranties.length,
+    new_complaints: filtered.filter((c) => c.created_at >= periodStartIso).length,
     pending_complaints: filtered.filter((c) => OPEN_STATUSES.includes(c.status)).length,
     closed_complaints: filtered.filter((c) => c.status === 'closed').length,
     district_wise_complaints: districtCounts,
+    status_breakdown: statusBreakdown,
     centre_performance: centrePerf,
     replacement_requests: db.replacements.filter((r) => r.status === 'requested').length,
     warehouse_stock: {
@@ -84,17 +161,31 @@ ownerRouter.get('/dashboard/owner', ownerOnly, (req, res) => {
       defective: db.warehouseStock.reduce((s, r) => s + r.defective_qty, 0),
     },
     centre_stock: {
-      good: db.centreStock.reduce((s, r) => s + r.good_qty, 0),
-      defective: db.centreStock.reduce((s, r) => s + r.defective_qty, 0),
+      good: db.centreStock
+        .filter((s) => !centreId || s.centre_id === centreId)
+        .reduce((s, r) => s + r.good_qty, 0),
+      defective: db.centreStock
+        .filter((s) => !centreId || s.centre_id === centreId)
+        .reduce((s, r) => s + r.defective_qty, 0),
     },
     centre_payments: {
-      pending: db.payments.filter((p) => p.status === 'pending').length,
-      approved: db.payments.filter((p) => p.status === 'approved').length,
-      paid: db.payments.filter((p) => p.status === 'paid').length,
+      pending: filteredPayments.filter((p) => p.status === 'pending').length,
+      approved: filteredPayments.filter((p) => p.status === 'approved').length,
+      paid: filteredPayments.filter((p) => p.status === 'paid').length,
+      pending_amount: filteredPayments
+        .filter((p) => p.status === 'pending')
+        .reduce((s, p) => s + p.amount, 0),
+      approved_amount: filteredPayments
+        .filter((p) => p.status === 'approved')
+        .reduce((s, p) => s + p.amount, 0),
+      paid_amount: filteredPayments
+        .filter((p) => p.status === 'paid')
+        .reduce((s, p) => s + p.amount, 0),
+      by_centre: computeCentrePaymentSummaries(centreId).by_centre,
     },
-    customer_feedback: db.feedback.length,
+    customer_feedback: db.feedback.filter((f) => !centreId || f.centre_id === centreId).length,
     failed_notifications: db.notifications.filter((n) => n.status === 'failed').length,
-    unassigned_complaints: db.complaints.filter(
+    unassigned_complaints: filtered.filter(
       (c) => c.centre_id === null && OPEN_STATUSES.includes(c.status)
     ).length,
     total_complaints: filtered.length,
@@ -126,26 +217,30 @@ ownerRouter.post('/admin/sla-check', ownerOnly, (_req, res) => {
   res.json({ overdue_alerts_created: runSlaCheck() });
 });
 
-// ---------- Products / Models ----------
+// ---------- Products / Ranges / Models / Problem Master / Unified Inventory ----------
 ownerRouter.get('/products', staffRole, (_req, res) => {
   res.json({ items: db.products });
 });
 
-ownerRouter.post('/products', ownerOnly, (req, res) => {
-  const b = req.body || {};
-  const p = {
-    id: nextId('products'),
-    code: String(b.code || '').toUpperCase(),
-    name: String(b.name || ''),
-    default_warranty_months: Number(b.default_warranty_months ?? 24),
-    motor_warranty_months: b.motor_warranty_months ? Number(b.motor_warranty_months) : null,
-    electrical_warranty_months: b.electrical_warranty_months
-      ? Number(b.electrical_warranty_months)
-      : null,
-    active: b.active !== false,
-  };
-  db.products.push(p);
-  res.json(p);
+ownerRouter.post('/products', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const b = req.body || {};
+    const p = createCatalogProduct(
+      {
+        code: b.code,
+        name: b.name,
+        default_warranty_months: b.default_warranty_months,
+        motor_warranty_months: b.motor_warranty_months,
+        electrical_warranty_months: b.electrical_warranty_months,
+        active: b.active,
+      },
+      req.user!.name,
+      req.user!.role
+    );
+    res.json(p);
+  } catch (err) {
+    next(err);
+  }
 });
 
 ownerRouter.get('/products/:pid', staffRole, (req, res) => {
@@ -164,8 +259,19 @@ ownerRouter.put('/products/:pid', ownerOnly, (req, res) => {
     return;
   }
   const b = req.body || {};
+  if ('code' in b && b.code !== undefined) {
+    const nextCode = String(b.code).trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(nextCode)) {
+      res.status(400).json({ detail: 'Product code must be exactly 2 uppercase letters' });
+      return;
+    }
+    if (db.products.some((x) => x.id !== p.id && x.code.toUpperCase() === nextCode)) {
+      res.status(409).json({ detail: `Product code ${nextCode} already exists` });
+      return;
+    }
+    p.code = nextCode;
+  }
   for (const k of [
-    'code',
     'name',
     'default_warranty_months',
     'motor_warranty_months',
@@ -177,36 +283,98 @@ ownerRouter.put('/products/:pid', ownerOnly, (req, res) => {
   res.json(p);
 });
 
+ownerRouter.get('/ranges', staffRole, (req, res) => {
+  const pid = req.query.product_id ? Number(req.query.product_id) : null;
+  const items = db.ranges
+    .filter((r) => !pid || r.product_id === pid)
+    .map((r) => {
+      const prod = db.products.find((p) => p.id === r.product_id);
+      return {
+        ...r,
+        product_name: prod?.name || null,
+        product_code: prod?.code || null,
+        models_count: db.models.filter((m) => m.range_id === r.id).length,
+      };
+    });
+  res.json({ items });
+});
+
+ownerRouter.post('/ranges', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const b = req.body || {};
+    const r = createCatalogRange(
+      {
+        product_id: Number(b.product_id),
+        code: b.code,
+        name: b.name,
+        active: b.active,
+      },
+      req.user!.name,
+      req.user!.role
+    );
+    res.json(r);
+  } catch (err) {
+    next(err);
+  }
+});
+
+ownerRouter.put('/ranges/:rid', ownerOnly, (req, res) => {
+  const r = db.ranges.find((x) => x.id === Number(req.params.rid));
+  if (!r) {
+    res.status(404).json({ detail: 'Range not found' });
+    return;
+  }
+  const b = req.body || {};
+  if ('name' in b && b.name) r.name = String(b.name).trim();
+  if ('active' in b) r.active = Boolean(b.active);
+  res.json(r);
+});
+
 ownerRouter.get('/models', staffRole, (req, res) => {
   const pid = req.query.product_id ? Number(req.query.product_id) : null;
+  const rid = req.query.range_id ? Number(req.query.range_id) : null;
   const rows = db.models
-    .filter((m) => !pid || m.product_id === pid)
+    .filter((m) => (!pid || m.product_id === pid) && (!rid || m.range_id === rid))
     .map((m) => {
       const prod = db.products.find((p) => p.id === m.product_id);
-      return { ...m, product_name: prod?.name || null };
+      const range = m.range_id ? db.ranges.find((r) => r.id === m.range_id) : null;
+      const seq = db.serialSequences.find((s) => s.model_id === m.id && s.series === m.series);
+      return {
+        ...m,
+        product_name: prod?.name || null,
+        product_code: prod?.code || null,
+        range_name: range?.name || null,
+        range_code: range?.code || m.series,
+        last_seq: seq?.last_seq || 0,
+      };
     });
   res.json({ items: rows });
 });
 
-ownerRouter.post('/models', ownerOnly, (req, res) => {
-  const b = req.body || {};
-  const m = {
-    id: nextId('models'),
-    product_id: Number(b.product_id),
-    code: String(b.code || '').toUpperCase(),
-    name: String(b.name || ''),
-    series: String(b.series || 'PR'),
-    size: b.size || null,
-    colour: b.colour || null,
-    warranty_months: b.warranty_months ? Number(b.warranty_months) : null,
-    motor_warranty_months: b.motor_warranty_months ? Number(b.motor_warranty_months) : null,
-    electrical_warranty_months: b.electrical_warranty_months
-      ? Number(b.electrical_warranty_months)
-      : null,
-    active: b.active !== false,
-  };
-  db.models.push(m);
-  res.json(m);
+ownerRouter.post('/models', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const b = req.body || {};
+    const m = createCatalogModel(
+      {
+        product_id: Number(b.product_id),
+        range_id: b.range_id ? Number(b.range_id) : null,
+        series: b.series,
+        code: b.code,
+        name: b.name,
+        size: b.size,
+        colour: b.colour,
+        warranty_months: b.warranty_months,
+        motor_warranty_months: b.motor_warranty_months,
+        electrical_warranty_months: b.electrical_warranty_months,
+        active: b.active,
+      },
+      req.user!.name,
+      req.user!.role
+    );
+    res.json(m);
+  } catch (err) {
+    next(err);
+  }
 });
 
 ownerRouter.get('/models/:mid', staffRole, (req, res) => {
@@ -227,6 +395,7 @@ ownerRouter.put('/models/:mid', ownerOnly, (req, res) => {
   const b = req.body || {};
   for (const k of [
     'product_id',
+    'range_id',
     'code',
     'name',
     'series',
@@ -242,78 +411,245 @@ ownerRouter.put('/models/:mid', ownerOnly, (req, res) => {
   res.json(m);
 });
 
-// ---------- Serials ----------
-ownerRouter.post('/serials/generate', ownerOnly, (req: AuthRequest, res) => {
-  const b = req.body || {};
-  const quantity = Number(b.quantity);
-  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 10000) {
-    res.status(400).json({ detail: 'quantity must be 1..10000' });
-    return;
-  }
-  const model = db.models.find((m) => m.id === Number(b.model_id));
-  if (!model) {
-    res.status(404).json({ detail: 'Model not found' });
-    return;
-  }
-  const series = String(b.series || model.series || 'PR');
-  const mfgDate = b.mfg_date ? String(b.mfg_date) : todayIso();
-  const batchNo = nextBatchNo();
-  const batch = {
-    id: nextId('serial_batches'),
-    batch_no: batchNo,
-    model_id: model.id,
-    series,
-    mfg_date: mfgDate,
-    quantity,
-    created_by: req.user!.name,
-    created_at: nowIso(),
-  };
-  db.serialBatches.push(batch);
-  const serials: string[] = [];
-  for (let i = 0; i < quantity; i++) {
-    const no = nextSerial(model, series, mfgDate);
-    db.serials.push({
-      id: nextId('serials'),
-      serial_no: no,
-      model_id: model.id,
-      series,
-      batch_id: batch.id,
-      mfg_date: mfgDate,
-      status: 'active',
-      cancel_reason: null,
-      created_at: nowIso(),
+ownerRouter.get('/problems', staffRole, (req, res) => {
+  const pid = req.query.product_id ? Number(req.query.product_id) : null;
+  const items = db.problems
+    .filter((p) => !pid || p.product_id === pid)
+    .map((p) => {
+      const prod = db.products.find((pr) => pr.id === p.product_id);
+      return { ...p, product_name: prod?.name || null };
     });
-    serials.push(no);
-  }
-  logActivity(
-    req.user!.name,
-    req.user!.role,
-    `Generated ${quantity} serials batch ${batchNo}`,
-    'serial_batch',
-    batch.id
-  );
-  res.json({ batch_no: batchNo, batch_id: batch.id, batch, serials, count: serials.length });
+  res.json({ items });
 });
 
-ownerRouter.get('/serials/batches', staffRole, (_req, res) => {
+ownerRouter.post('/problems', ownerOnly, (req, res) => {
+  const b = req.body || {};
+  const pid = Number(b.product_id);
+  if (!pid || !String(b.label || '').trim()) {
+    res.status(400).json({ detail: 'product_id and problem label are required' });
+    return;
+  }
+  const p = {
+    id: nextId('problems'),
+    product_id: pid,
+    label: String(b.label).trim(),
+    active: b.active !== false,
+  };
+  db.problems.push(p);
+  res.json(p);
+});
+
+ownerRouter.put('/problems/:pid', ownerOnly, (req, res) => {
+  const p = db.problems.find((x) => x.id === Number(req.params.pid));
+  if (!p) {
+    res.status(404).json({ detail: 'Problem not found' });
+    return;
+  }
+  const b = req.body || {};
+  if ('label' in b && b.label !== undefined) p.label = String(b.label).trim();
+  if ('product_id' in b && b.product_id !== undefined) p.product_id = Number(b.product_id);
+  if ('active' in b && b.active !== undefined) p.active = Boolean(b.active);
+  res.json(p);
+});
+
+// Unified Single-Page Inventory & Serials Overview (Owner Only)
+ownerRouter.get('/inventory/overview', ownerOnly, (_req, res) => {
+  const products = db.products.map((p) => ({
+    ...p,
+    ranges_count: db.ranges.filter((r) => r.product_id === p.id).length,
+    models_count: db.models.filter((m) => m.product_id === p.id).length,
+    problems_count: db.problems.filter((pr) => pr.product_id === p.id && pr.active).length,
+  }));
+  const ranges = db.ranges.map((r) => {
+    const prod = db.products.find((p) => p.id === r.product_id);
+    return {
+      ...r,
+      product_name: prod?.name || null,
+      product_code: prod?.code || null,
+      models_count: db.models.filter((m) => m.range_id === r.id).length,
+    };
+  });
+  const models = db.models.map((m) => {
+    const prod = db.products.find((p) => p.id === m.product_id);
+    const range = m.range_id ? db.ranges.find((r) => r.id === m.range_id) : null;
+    const seq = db.serialSequences.find((s) => s.model_id === m.id && s.series === m.series);
+    return {
+      ...m,
+      product_name: prod?.name || null,
+      product_code: prod?.code || null,
+      range_name: range?.name || null,
+      range_code: range?.code || m.series,
+      last_seq: seq?.last_seq || 0,
+      parts_count: db.parts.filter((pt) => pt.model_id === m.id).length,
+      batches_count: db.serialBatches.filter((b) => b.model_id === m.id).length,
+    };
+  });
+  const spare_parts = db.parts.map((pt) => {
+    const model = pt.model_id ? db.models.find((m) => m.id === pt.model_id) : null;
+    const wh = getWarehouseStock(pt.id);
+    const by_centre = db.centres.map((ce) => {
+      const cs = getCentreStock(ce.id, pt.id);
+      return {
+        centre_id: ce.id,
+        centre_name: ce.name,
+        good_qty: cs.good_qty,
+        good_received: cs.good_received,
+        good_issued_tech: cs.good_issued_tech,
+        defective_qty: cs.defective_qty,
+        defective_returned_owner: cs.defective_returned_owner,
+      };
+    });
+    return {
+      ...pt,
+      model_name: model?.name || null,
+      model_code: model?.code || null,
+      warehouse_good: wh.good_qty,
+      warehouse_defective: wh.defective_qty,
+      good_given_total: by_centre.reduce((s, c) => s + c.good_received, 0),
+      defective_received_total: by_centre.reduce((s, c) => s + c.defective_returned_owner, 0),
+      by_centre,
+    };
+  });
+  const centre_sync = db.centres.map((ce) => {
+    const rows = db.centreStock.filter((cs) => cs.centre_id === ce.id);
+    return {
+      centre_id: ce.id,
+      centre_name: ce.name,
+      city: ce.city,
+      good_given_total: rows.reduce((s, r) => s + r.good_received, 0),
+      centre_good_on_hand: rows.reduce((s, r) => s + r.good_qty, 0),
+      good_issued_tech_total: rows.reduce((s, r) => s + r.good_issued_tech, 0),
+      centre_defective_pending_return: rows.reduce((s, r) => s + r.defective_qty, 0),
+      defective_received_from_centre: rows.reduce((s, r) => s + r.defective_returned_owner, 0),
+    };
+  });
+  res.json({
+    products,
+    ranges,
+    models,
+    spare_parts,
+    centre_sync,
+    centres: db.centres,
+  });
+});
+
+ownerRouter.post('/inventory/models/:mid/parts', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const b = req.body || {};
+    const part = createModelSparePart(
+      {
+        model_id: Number(req.params.mid),
+        name: b.name,
+        initial_good_qty: b.initial_good_qty !== undefined ? Number(b.initial_good_qty) : 0,
+      },
+      req.user!.name,
+      req.user!.role
+    );
+    res.json(part);
+  } catch (err) {
+    next(err);
+  }
+});
+
+ownerRouter.post('/inventory/parts/:pid/restock', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const qty = Number(req.body?.qty || 0);
+    if (!Number.isInteger(qty) || qty <= 0) {
+      res.status(400).json({ detail: 'qty must be a positive whole number' });
+      return;
+    }
+    const stock = adjustWarehouseStock({
+      part_id: Number(req.params.pid),
+      good_delta: qty,
+      reason: req.body?.reason || 'Warehouse Good Stock Added',
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+    res.json(stock);
+  } catch (err) {
+    next(err);
+  }
+});
+
+ownerRouter.post('/inventory/parts/:pid/issue-centre', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const b = req.body || {};
+    const out = issueGoodToCentre({
+      part_id: Number(req.params.pid),
+      centre_id: Number(b.centre_id),
+      qty: Number(b.qty),
+      request_id: b.request_id ? Number(b.request_id) : null,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+    res.json(out);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---------- Serials ----------
+ownerRouter.post('/serials/generate', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const b = req.body || {};
+    const { batch, serials, seq_start, seq_end } = generateSerialBatchAtomic(
+      {
+        model_id: Number(b.model_id),
+        quantity: Number(b.quantity),
+        mfg_date: b.mfg_date || null,
+        series: b.series || null,
+      },
+      req.user!.name,
+      req.user!.role
+    );
+    res.json({
+      batch_no: batch.batch_no,
+      batch_id: batch.id,
+      batch,
+      serials,
+      count: serials.length,
+      seq_start,
+      seq_end,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+ownerRouter.get('/serials/batches', staffRole, (req, res) => {
+  const modelId = req.query.model_id ? Number(req.query.model_id) : null;
   const items = [...db.serialBatches]
+    .filter((b) => !modelId || b.model_id === modelId)
     .sort((a, b) => b.id - a.id)
     .map((b) => {
       const model = db.models.find((m) => m.id === b.model_id);
+      const product = model ? db.products.find((p) => p.id === model.product_id) : null;
+      const range = model?.range_id
+        ? db.ranges.find((r) => r.id === model.range_id)
+        : db.ranges.find((r) => r.product_id === model?.product_id && r.code === b.series);
       const list = db.serials.filter((s) => s.batch_id === b.id);
       const active = list.filter((s) => s.status === 'active').length;
       const registered = list.filter((s) => s.status === 'registered').length;
       const cancelled = list.filter((s) => s.status === 'cancelled').length;
       return {
         ...b,
+        product_name: product?.name || null,
+        range_name: range?.name || null,
+        range_code: range?.code || b.series,
         model_name: model?.name || null,
         model_code: model?.code || null,
+        serial_range:
+          b.seq_start && b.seq_end
+            ? `${String(b.seq_start).padStart(6, '0')} - ${String(b.seq_end).padStart(6, '0')}`
+            : null,
         total: list.length,
         active,
         registered,
+        unregistered: active,
         cancelled,
         active_count: active,
         registered_count: registered,
+        unregistered_count: active,
         cancelled_count: cancelled,
       };
     });
@@ -322,15 +658,16 @@ ownerRouter.get('/serials/batches', staffRole, (_req, res) => {
 
 ownerRouter.get('/serials/export', ownerOnly, (req, res) => {
   const batchId = req.query.batch_id ? Number(req.query.batch_id) : null;
-  const rows = db.serials
-    .filter((s) => !batchId || s.batch_id === batchId)
-    .map((s) => [s.serial_no, s.series, s.status, s.mfg_date || '']);
-  const buf = toXlsxBuffer('Serials', ['serial_no', 'series', 'status', 'mfg_date'], rows);
+  const { headers, rows } = buildOemSerialsRows(batchId);
+  const buf = toXlsxBuffer('OEM_Serials', headers, rows);
   res.setHeader(
     'Content-Type',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
   );
-  res.setHeader('Content-Disposition', 'attachment; filename=serials.xlsx');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename=${batchId ? `oem-serials-batch-${batchId}.xlsx` : 'oem-serials.xlsx'}`
+  );
   res.send(buf);
 });
 
@@ -398,49 +735,139 @@ ownerRouter.post('/serials/:serial_no/cancel', ownerOnly, (req: AuthRequest, res
 ownerRouter.get('/users', ownerOnly, (_req, res) => {
   const items = db.staffUsers.map((u) => {
     const centre = u.centre_id ? db.centres.find((c) => c.id === u.centre_id) : null;
-    return { ...u, password_hash: '***', centre_name: centre?.name || null };
+    return {
+      ...u,
+      password_hash: '***',
+      has_password: Boolean(u.password_hash) || (u.role === 'owner' && Boolean(process.env.OWNER_ACCESS_CODE)),
+      centre_name: centre?.name || null,
+    };
   });
   res.json({ items });
 });
 
 ownerRouter.post('/users', ownerOnly, (req: AuthRequest, res) => {
   const b = req.body || {};
-  if (db.staffUsers.some((u) => u.email === b.email)) {
-    res.status(409).json({ detail: 'Email already exists' });
+  const name = String(b.name || '').trim();
+  const email = String(b.email || '').trim().toLowerCase();
+  const role = String(b.role || '') as 'centre_admin' | 'technician' | 'customer_care';
+  const password = String(b.password || '');
+  if (!name || !email || !email.includes('@')) {
+    res.status(400).json({ detail: 'Valid Name and Email ID are required' });
     return;
   }
-  if (b.role === 'customer') {
-    res.status(400).json({ detail: 'Dealer/customer have no login — no such role exists' });
+  if (role !== 'centre_admin' && role !== 'technician' && role !== 'customer_care') {
+    res.status(400).json({ detail: 'Role must be centre_admin, technician, or customer_care' });
+    return;
+  }
+  if (password.length < 6) {
+    res.status(400).json({ detail: 'Password must be at least 6 characters' });
+    return;
+  }
+  if (db.staffUsers.some((u) => u.email.toLowerCase() === email)) {
+    res.status(409).json({ detail: 'Email ID already exists' });
+    return;
+  }
+  const userCode = String(b.user_code || nextStaffUserCode(role)).trim().toUpperCase();
+  if (db.staffUsers.some((u) => u.user_code.toLowerCase() === userCode.toLowerCase())) {
+    res.status(409).json({ detail: 'User ID already exists' });
+    return;
+  }
+  const centreId = b.centre_id ? Number(b.centre_id) : null;
+  if ((role === 'centre_admin' || role === 'technician') && (!centreId || !db.centres.some((c) => c.id === centreId))) {
+    res.status(400).json({ detail: 'Please select an assigned Service Centre for this role' });
     return;
   }
   const u = {
     id: nextId('staff_users'),
-    name: String(b.name || ''),
-    email: String(b.email || ''),
-    mobile: b.mobile || null,
-    password_hash: hashPassword(String(b.password || 'Demo@1234')),
-    role: b.role,
-    centre_id: b.centre_id ? Number(b.centre_id) : null,
+    user_code: userCode,
+    name,
+    email,
+    mobile: b.mobile ? String(b.mobile).trim() : null,
+    password_hash: hashPassword(password),
+    role,
+    centre_id: centreId,
     is_blocked: false,
     totp_secret: null,
     created_at: nowIso(),
   };
   db.staffUsers.push(u);
-  logActivity(req.user!.name, req.user!.role, `User ${u.email} created`, 'staff_user', u.id);
-  res.json({ ...u, password_hash: '***' });
+  logActivity(
+    req.user!.name,
+    req.user!.role,
+    `Created ${u.role} ${u.user_code} (${u.email})`,
+    'staff_user',
+    u.id
+  );
+  res.json({ ...u, password_hash: '***', has_password: true });
 });
 
-ownerRouter.put('/users/:uid', ownerOnly, (req, res) => {
+ownerRouter.put('/users/:uid', ownerOnly, (req: AuthRequest, res) => {
   const u = db.staffUsers.find((x) => x.id === Number(req.params.uid));
   if (!u) {
     res.status(404).json({ detail: 'User not found' });
     return;
   }
   const b = req.body || {};
-  for (const k of ['name', 'email', 'mobile', 'role', 'centre_id'] as const) {
-    if (k in b) (u as any)[k] = k === 'centre_id' && b[k] ? Number(b[k]) : b[k];
+  if ('email' in b && b.email) {
+    const nextEmail = String(b.email).trim().toLowerCase();
+    if (!nextEmail.includes('@')) {
+      res.status(400).json({ detail: 'Valid email is required' });
+      return;
+    }
+    if (db.staffUsers.some((x) => x.id !== u.id && x.email.toLowerCase() === nextEmail)) {
+      res.status(409).json({ detail: 'Email ID is already in use by another user' });
+      return;
+    }
+    u.email = nextEmail;
   }
-  res.json({ ...u, password_hash: '***' });
+  if ('user_code' in b && b.user_code) {
+    const nextCode = String(b.user_code).trim().toUpperCase();
+    if (db.staffUsers.some((x) => x.id !== u.id && x.user_code.toLowerCase() === nextCode.toLowerCase())) {
+      res.status(409).json({ detail: 'User ID is already in use' });
+      return;
+    }
+    u.user_code = nextCode;
+  }
+  if ('name' in b && b.name) u.name = String(b.name).trim();
+  if ('mobile' in b) u.mobile = b.mobile ? String(b.mobile).trim() : null;
+  if ('role' in b && b.role && u.role !== 'owner') {
+    u.role = b.role;
+  }
+  if ('centre_id' in b && u.role !== 'owner') {
+    u.centre_id = b.centre_id ? Number(b.centre_id) : null;
+  }
+  if (b.password && String(b.password).length > 0) {
+    if (String(b.password).length < 6) {
+      res.status(400).json({ detail: 'Password must be at least 6 characters' });
+      return;
+    }
+    u.password_hash = hashPassword(String(b.password));
+  }
+  logActivity(req.user!.name, req.user!.role, `Updated credentials for ${u.user_code} (${u.email})`, 'staff_user', u.id);
+  res.json({ ...u, password_hash: '***', has_password: Boolean(u.password_hash) });
+});
+
+ownerRouter.delete('/users/:uid', ownerOnly, (req: AuthRequest, res) => {
+  const idx = db.staffUsers.findIndex((x) => x.id === Number(req.params.uid));
+  if (idx === -1) {
+    res.status(404).json({ detail: 'User not found' });
+    return;
+  }
+  const u = db.staffUsers[idx];
+  if (u.role === 'owner') {
+    res.status(400).json({ detail: 'Owner account cannot be deleted' });
+    return;
+  }
+  const hasOpenJobs = db.complaints.some(
+    (c) => c.technician_id === u.id && OPEN_STATUSES.includes(c.status)
+  );
+  if (hasOpenJobs) {
+    res.status(409).json({ detail: 'Cannot delete user while active complaints are assigned to them' });
+    return;
+  }
+  db.staffUsers.splice(idx, 1);
+  logActivity(req.user!.name, req.user!.role, `Deleted staff user ${u.name} (${u.role})`, 'staff_user', u.id);
+  res.json({ ok: true });
 });
 
 ownerRouter.post('/users/:uid/block', ownerOnly, (req, res) => {
@@ -469,11 +896,16 @@ ownerRouter.post('/users/:uid/reset-password', ownerOnly, (req: AuthRequest, res
     res.status(404).json({ detail: 'User not found' });
     return;
   }
-  u.password_hash = hashPassword(String(req.body?.new_password || 'Demo@1234'));
+  const nextPw = String(req.body?.new_password || '');
+  if (nextPw.length < 6) {
+    res.status(400).json({ detail: 'New password must be at least 6 characters' });
+    return;
+  }
+  u.password_hash = hashPassword(nextPw);
   logActivity(
     req.user!.name,
     req.user!.role,
-    `Password reset for ${u.email}`,
+    `Password assigned/reset for ${u.email}`,
     'staff_user',
     u.id
   );
@@ -481,28 +913,199 @@ ownerRouter.post('/users/:uid/reset-password', ownerOnly, (req: AuthRequest, res
 });
 
 ownerRouter.get('/centres', staffRole, (_req, res) => {
-  res.json({ items: db.centres });
+  const payByCentre = new Map(
+    computeCentrePaymentSummaries().by_centre.map((row) => [row.centre_id, row])
+  );
+  const items = db.centres.map((ce) => {
+    const accounts = db.staffUsers
+      .filter((u) => u.centre_id === ce.id)
+      .map((u) => ({
+        id: u.id,
+        user_code: u.user_code,
+        name: u.name,
+        email: u.email,
+        mobile: u.mobile,
+        role: u.role,
+        has_password: Boolean(u.password_hash),
+        is_blocked: u.is_blocked,
+      }));
+    const pin_mappings = db.pinMappings
+      .filter((m) => m.centre_id === ce.id)
+      .map((m) => ({
+        ...m,
+        centre_name: ce.name,
+        open_complaints_count: db.complaints.filter(
+          (c) =>
+            c.centre_id === ce.id &&
+            String(c.pin_code || '').trim() === m.pin_code &&
+            OPEN_STATUSES.includes(c.status)
+        ).length,
+      }));
+    const paySummary = payByCentre.get(ce.id) || {
+      pending_count: 0,
+      pending_amount: 0,
+      approved_count: 0,
+      approved_amount: 0,
+      paid_count: 0,
+      paid_amount: 0,
+      total_amount: 0,
+      open_complaints: 0,
+      closed_complaints: 0,
+    };
+    return {
+      ...ce,
+      accounts,
+      pin_mappings,
+      pins_count: pin_mappings.length,
+      open_complaints_count: paySummary.open_complaints,
+      closed_complaints_count: paySummary.closed_complaints,
+      payments_summary: paySummary,
+    };
+  });
+  res.json({ items });
 });
 
-ownerRouter.post('/centres', ownerOnly, (req, res) => {
-  const b = req.body || {};
-  const c = {
-    id: nextId('centres'),
-    name: String(b.name || ''),
-    city: b.city || null,
-    district: b.district || null,
-    state: b.state || null,
-    pin_code: b.pin_code || null,
-    address: b.address || null,
-    mobile: b.mobile || null,
-    email: b.email || null,
-    active: b.active !== false,
-  };
-  db.centres.push(c);
-  res.json(c);
+ownerRouter.post('/centres', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const b = req.body || {};
+    const name = String(b.name || '').trim();
+    if (!name) {
+      res.status(400).json({ detail: 'Service Centre name is required' });
+      return;
+    }
+
+    // Optional initial PIN codes to assign atomically with the new centre
+    const rawPins = b.pin_codes
+      ? String(b.pin_codes)
+      : b.pin_code && /^\d{6}$/.test(String(b.pin_code).trim())
+        ? String(b.pin_code).trim()
+        : '';
+    const parsedPins = rawPins
+      ? Array.from(
+          new Set(
+            rawPins
+              .split(/[\s,;]+/)
+              .filter(Boolean)
+              .map(normalizePinCode)
+          )
+        )
+      : [];
+    if (parsedPins.length && !b.allow_move) {
+      for (const pin of parsedPins) {
+        const dup = db.pinMappings.find((m) => m.pin_code === pin);
+        if (dup) {
+          const other = db.centres.find((ce) => ce.id === dup.centre_id);
+          res.status(409).json({
+            detail: `PIN ${pin} is already assigned to ${other?.name || 'another centre'}`,
+          });
+          return;
+        }
+      }
+    }
+
+    // Optional atomic Centre Admin login provisioning when expanding Service Centres
+    const adminEmail = b.admin_email ? String(b.admin_email).trim().toLowerCase() : '';
+    const adminPassword = b.admin_password ? String(b.admin_password) : '';
+    const adminName = b.admin_name ? String(b.admin_name).trim() : `${name} Admin`;
+    const adminMobile = b.admin_mobile ? String(b.admin_mobile).trim() : (b.mobile ? String(b.mobile).trim() : null);
+    const adminUserCode = b.admin_user_code
+      ? String(b.admin_user_code).trim().toUpperCase()
+      : nextStaffUserCode('centre_admin');
+
+    if (adminEmail) {
+      if (!adminEmail.includes('@')) {
+        res.status(400).json({ detail: 'Valid Centre Admin email is required' });
+        return;
+      }
+      if (adminPassword.length < 6) {
+        res.status(400).json({ detail: 'Centre Admin password must be at least 6 characters' });
+        return;
+      }
+      if (db.staffUsers.some((u) => u.email.toLowerCase() === adminEmail)) {
+        res.status(409).json({ detail: 'That Centre Admin email is already assigned to another user' });
+        return;
+      }
+      if (db.staffUsers.some((u) => u.user_code.toLowerCase() === adminUserCode.toLowerCase())) {
+        res.status(409).json({ detail: 'That Centre Admin User ID already exists' });
+        return;
+      }
+    }
+
+    const c = {
+      id: nextId('centres'),
+      name,
+      city: b.city || null,
+      district: b.district || null,
+      state: b.state || null,
+      pin_code: b.pin_code ? String(b.pin_code).trim() : (parsedPins[0] || null),
+      address: b.address || null,
+      mobile: b.mobile || null,
+      email: b.email || (adminEmail || null),
+      active: b.active !== false,
+    };
+    db.centres.push(c);
+
+    let pinSyncResult = { added: [] as any[], moved: [] as any[], updated: [] as any[], synced_complaints: 0 };
+    if (parsedPins.length) {
+      pinSyncResult = assignPinsToCentre({
+        centre_id: c.id,
+        pin_codes: parsedPins,
+        distance_band: b.distance_band || 'local',
+        allow_move: Boolean(b.allow_move),
+        actor_name: req.user!.name,
+        actor_role: req.user!.role,
+      });
+    }
+
+    let createdAdmin: Record<string, unknown> | null = null;
+    if (adminEmail) {
+      const adminUser = {
+        id: nextId('staff_users'),
+        user_code: adminUserCode,
+        name: adminName,
+        email: adminEmail,
+        mobile: adminMobile,
+        password_hash: hashPassword(adminPassword),
+        role: 'centre_admin' as const,
+        centre_id: c.id,
+        is_blocked: false,
+        totp_secret: null,
+        created_at: nowIso(),
+      };
+      db.staffUsers.push(adminUser);
+      createdAdmin = {
+        id: adminUser.id,
+        user_code: adminUser.user_code,
+        name: adminUser.name,
+        email: adminUser.email,
+        mobile: adminUser.mobile,
+        role: adminUser.role,
+        has_password: true,
+      };
+      logActivity(
+        req.user!.name,
+        req.user!.role,
+        `Created centre ${c.name} & assigned login ${adminUser.user_code} (${adminUser.email})`,
+        'centre',
+        c.id
+      );
+    } else {
+      logActivity(req.user!.name, req.user!.role, `Created service centre ${c.name}`, 'centre', c.id);
+    }
+
+    res.json({
+      ...c,
+      created_admin: createdAdmin,
+      accounts: createdAdmin ? [createdAdmin] : [],
+      pin_mappings: db.pinMappings.filter((m) => m.centre_id === c.id),
+      synced_complaints: pinSyncResult.synced_complaints,
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
-ownerRouter.put('/centres/:cid', ownerOnly, (req, res) => {
+ownerRouter.put('/centres/:cid', ownerOnly, (req: AuthRequest, res) => {
   const c = db.centres.find((x) => x.id === Number(req.params.cid));
   if (!c) {
     res.status(404).json({ detail: 'Centre not found' });
@@ -522,7 +1125,31 @@ ownerRouter.put('/centres/:cid', ownerOnly, (req, res) => {
   ] as const) {
     if (k in b) (c as any)[k] = b[k];
   }
+  if (c.active) {
+    syncComplaintsByPinRouting({ actorName: req.user!.name, actorRole: req.user!.role });
+  }
+  logActivity(req.user!.name, req.user!.role, `Updated service centre ${c.name}`, 'centre', c.id);
   res.json(c);
+});
+
+ownerRouter.post('/centres/:cid/pins', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const b = req.body || {};
+    const result = assignPinsToCentre({
+      centre_id: Number(req.params.cid),
+      pin_codes: b.pin_codes ?? b.pin_code,
+      distance_band: b.distance_band || 'local',
+      allow_move: Boolean(b.allow_move),
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+    res.json({
+      ...result,
+      pin_mappings: db.pinMappings.filter((m) => m.centre_id === Number(req.params.cid)),
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 ownerRouter.get('/pin-mappings', staffRole, (_req, res) => {
@@ -533,44 +1160,89 @@ ownerRouter.get('/pin-mappings', staffRole, (_req, res) => {
   res.json({ items });
 });
 
-ownerRouter.post('/pin-mappings', ownerOnly, (req, res) => {
-  const b = req.body || {};
-  if (db.pinMappings.some((p) => p.pin_code === b.pin_code)) {
-    res.status(409).json({ detail: 'PIN mapping already exists' });
-    return;
+ownerRouter.post('/pin-mappings', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const b = req.body || {};
+    const result = assignPinsToCentre({
+      centre_id: Number(b.centre_id),
+      pin_codes: b.pin_codes ?? b.pin_code,
+      distance_band: b.distance_band || 'local',
+      allow_move: Boolean(b.allow_move),
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+    const first = result.added[0] || result.moved[0] || result.updated[0];
+    res.json({ ...first, ...result });
+  } catch (err) {
+    next(err);
   }
-  const p = {
-    id: nextId('pin_mappings'),
-    pin_code: String(b.pin_code || ''),
-    centre_id: Number(b.centre_id),
-    distance_band: (b.distance_band || 'local') as 'local' | 'outside' | 'far',
-    active: b.active !== false,
-  };
-  db.pinMappings.push(p);
-  res.json(p);
 });
 
-ownerRouter.put('/pin-mappings/:pid', ownerOnly, (req, res) => {
-  const p = db.pinMappings.find((x) => x.id === Number(req.params.pid));
-  if (!p) {
-    res.status(404).json({ detail: 'PIN mapping not found' });
-    return;
+ownerRouter.put('/pin-mappings/:pid', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const p = db.pinMappings.find((x) => x.id === Number(req.params.pid));
+    if (!p) {
+      res.status(404).json({ detail: 'PIN mapping not found' });
+      return;
+    }
+    const b = req.body || {};
+    if ('pin_code' in b) {
+      const nextPin = normalizePinCode(b.pin_code);
+      if (db.pinMappings.some((x) => x.id !== p.id && x.pin_code === nextPin)) {
+        res.status(409).json({ detail: `PIN ${nextPin} is already mapped` });
+        return;
+      }
+      p.pin_code = nextPin;
+    }
+    if ('centre_id' in b) {
+      const nextCid = Number(b.centre_id);
+      if (!db.centres.some((c) => c.id === nextCid)) {
+        res.status(404).json({ detail: 'Target service centre not found' });
+        return;
+      }
+      p.centre_id = nextCid;
+    }
+    if ('distance_band' in b) p.distance_band = b.distance_band;
+    if ('active' in b) p.active = Boolean(b.active);
+    const sync = syncComplaintsByPinRouting({
+      targetPin: p.pin_code,
+      unassignIfUnmapped: !p.active,
+      actorName: req.user!.name,
+      actorRole: req.user!.role,
+    });
+    res.json({ ...p, synced_complaints: sync.synced });
+  } catch (err) {
+    next(err);
   }
-  const b = req.body || {};
-  for (const k of ['pin_code', 'centre_id', 'distance_band', 'active'] as const) {
-    if (k in b) (p as any)[k] = k === 'centre_id' ? Number(b[k]) : b[k];
-  }
-  res.json(p);
 });
 
-ownerRouter.delete('/pin-mappings/:pid', ownerOnly, (req, res) => {
-  const p = db.pinMappings.find((x) => x.id === Number(req.params.pid));
-  if (!p) {
-    res.status(404).json({ detail: 'PIN mapping not found' });
-    return;
+ownerRouter.post('/pin-mappings/:pid/move', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const b = req.body || {};
+    const resMove = movePinToCentre({
+      pin_id: Number(req.params.pid),
+      target_centre_id: Number(b.target_centre_id ?? b.centre_id),
+      distance_band: b.distance_band,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+    res.json(resMove);
+  } catch (err) {
+    next(err);
   }
-  p.active = false;
-  res.json({ ok: true, deactivated: true });
+});
+
+ownerRouter.delete('/pin-mappings/:pid', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const resDel = deletePinFromCentre({
+      pin_id: Number(req.params.pid),
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+    res.json({ ok: true, ...resDel });
+  } catch (err) {
+    next(err);
+  }
 });
 
 ownerRouter.get('/dealers', staffRole, (_req, res) => {
@@ -640,7 +1312,8 @@ ownerRouter.get('/warranties', staffRole, (req: AuthRequest, res) => {
       (w) =>
         (w.serial_no || '').toLowerCase().includes(search) ||
         (w.customer_name || '').toLowerCase().includes(search) ||
-        (w.customer_mobile || '').toLowerCase().includes(search)
+        (w.customer_mobile || '').toLowerCase().includes(search) ||
+        (w.dealer_name || '').toLowerCase().includes(search)
     );
   }
   res.json(paginate(enriched, Number(req.query.page || 1), Number(req.query.page_size || 20)));
@@ -652,6 +1325,25 @@ ownerRouter.get('/warranties/:wid', staffRole, (req, res) => {
     res.status(404).json({ detail: 'Warranty not found' });
     return;
   }
+  res.json(enrichWarranty(w));
+});
+
+ownerRouter.post('/warranties/:wid/verify', ownerOnly, (req: AuthRequest, res) => {
+  const w = db.warranties.find((x) => x.id === Number(req.params.wid));
+  if (!w) {
+    res.status(404).json({ detail: 'Warranty not found' });
+    return;
+  }
+  w.manual_verified = true;
+  w.manual_verified_by = req.user!.name;
+  w.manual_verified_at = nowIso();
+  logActivity(
+    req.user!.name,
+    req.user!.role,
+    `Manually verified warranty #${w.id}`,
+    'warranty',
+    w.id
+  );
   res.json(enrichWarranty(w));
 });
 
@@ -668,7 +1360,12 @@ ownerRouter.post('/warranties/:wid/transfer', ownerOnly, (req: AuthRequest, res)
     res.status(404).json({ detail: 'Warranty not found' });
     return;
   }
+  const oldCust = db.customers.find((c) => c.id === w.customer_id);
   const newMobile = String(b.new_mobile || '').trim();
+  if (!newMobile) {
+    res.status(400).json({ detail: 'new_mobile is required' });
+    return;
+  }
   const newName = String(b.new_name || b.new_customer_name || 'Customer').trim();
   let newCust = db.customers.find((c) => c.mobile === newMobile);
   if (!newCust) {
@@ -690,14 +1387,25 @@ ownerRouter.post('/warranties/:wid/transfer', ownerOnly, (req: AuthRequest, res)
   w.customer_id = newCust.id;
   w.transfer_reason = String(reason);
   w.transfer_date = todayIso();
+  if (!Array.isArray(w.transfer_history)) w.transfer_history = [];
+  w.transfer_history.push({
+    from_customer_name: oldCust?.name || 'Previous Owner',
+    from_customer_mobile: oldCust?.mobile || '—',
+    to_customer_name: newCust.name,
+    to_customer_mobile: newCust.mobile,
+    reason: w.transfer_reason,
+    proof_note: b.proof_note ? String(b.proof_note) : null,
+    transferred_by: req.user!.name,
+    transfer_date: w.transfer_date,
+  });
   logActivity(
     req.user!.name,
     req.user!.role,
-    `Warranty ${w.id} transferred`,
+    `Warranty ${w.id} transferred to ${newCust.name}`,
     'warranty',
     w.id,
-    null,
-    w.transfer_reason
+    oldCust?.mobile || null,
+    newCust.mobile
   );
   res.json(enrichWarranty(w));
 });
@@ -711,6 +1419,14 @@ ownerRouter.get('/complaints/unassigned', ownerOnly, (_req, res) => {
   res.json({ items: rows, total: rows.length });
 });
 
+ownerRouter.post('/complaints/sync-pins', ownerOnly, (req: AuthRequest, res) => {
+  const result = syncComplaintsByPinRouting({
+    actorName: req.user!.name,
+    actorRole: req.user!.role,
+  });
+  res.json(result);
+});
+
 ownerRouter.get('/complaints', staffRole, (req: AuthRequest, res) => {
   const { status, centre_id, district, product_id, search, date_from, date_to } = req.query;
   let rows = [...db.complaints];
@@ -722,6 +1438,8 @@ ownerRouter.get('/complaints', staffRole, (req: AuthRequest, res) => {
   if (status) {
     if (status === 'pending') {
       rows = rows.filter((c) => OPEN_STATUSES.includes(c.status));
+    } else if (status === 'unassigned') {
+      rows = rows.filter((c) => c.centre_id === null && OPEN_STATUSES.includes(c.status));
     } else {
       rows = rows.filter((c) => c.status === String(status));
     }
@@ -747,7 +1465,8 @@ ownerRouter.get('/complaints', staffRole, (req: AuthRequest, res) => {
       return (
         c.complaint_no.toLowerCase().includes(q) ||
         (serial?.serial_no || '').toLowerCase().includes(q) ||
-        (cust?.mobile || '').toLowerCase().includes(q)
+        (cust?.mobile || '').toLowerCase().includes(q) ||
+        (cust?.name || '').toLowerCase().includes(q)
       );
     });
   }
@@ -817,6 +1536,7 @@ ownerRouter.post('/complaints/:cid/assign-technician', staffRole, (req: AuthRequ
     return;
   }
   c.technician_id = tech.id;
+  if (!c.centre_id && tech.centre_id) c.centre_id = tech.centre_id;
   c.status = 'technician_assigned';
   db.complaintEvents.push({
     id: nextId('complaint_events'),
@@ -827,6 +1547,31 @@ ownerRouter.post('/complaints/:cid/assign-technician', staffRole, (req: AuthRequ
     created_at: nowIso(),
   });
   notifyCustomer(c, 'Technician Assigned', `Technician ${tech.name} assigned to ${c.complaint_no}.`);
+  res.json(enrichComplaint(c));
+});
+
+ownerRouter.post('/complaints/:cid/start', staffPlusTech, (req: AuthRequest, res) => {
+  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+  if (!c) {
+    res.status(404).json({ detail: 'Complaint not found' });
+    return;
+  }
+  if (req.user!.role === 'centre_admin' || req.user!.role === 'technician') {
+    const err = assertComplaintAccess(req.user!, c);
+    if (err) {
+      res.status(403).json({ detail: err });
+      return;
+    }
+  }
+  c.status = 'in_progress';
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: c.id,
+    step: 'In Progress',
+    note: req.body?.note || 'Technician started service visit',
+    actor_name: req.user!.name,
+    created_at: nowIso(),
+  });
   res.json(enrichComplaint(c));
 });
 
@@ -843,13 +1588,37 @@ ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res)
   }
   const old = c.centre_id;
   if (req.body?.centre_id !== undefined && req.body?.centre_id !== null && req.body?.centre_id !== '') {
-    c.centre_id = Number(req.body.centre_id);
+    const nextCid = Number(req.body.centre_id);
+    const centre = db.centres.find((ce) => ce.id === nextCid);
+    if (!centre) {
+      res.status(404).json({ detail: 'Target service centre not found' });
+      return;
+    }
+    c.centre_id = nextCid;
+    if (old !== nextCid) c.technician_id = null;
+    if (c.status === 'registered') c.status = 'centre_assigned';
+    if (req.body?.distance_band) {
+      c.distance_band = req.body.distance_band;
+      c.sla_hours = slaHoursForBand(c.distance_band);
+      const createdMs = new Date(c.created_at).getTime() || Date.now();
+      c.sla_deadline = new Date(createdMs + c.sla_hours * 3600 * 1000).toISOString();
+    }
+    for (const al of db.alerts) {
+      if (al.type === 'unassigned' && al.related_id === c.id) {
+        al.is_read = true;
+      }
+    }
+    const pendingPay = db.payments.find((p) => p.complaint_id === c.id && p.status === 'pending');
+    if (pendingPay) {
+      pendingPay.centre_id = nextCid;
+      pendingPay.amount = rateForBand(c.distance_band);
+    }
   }
   db.complaintEvents.push({
     id: nextId('complaint_events'),
     complaint_id: c.id,
     step: 'Centre Assigned',
-    note: `Reassigned (reason: ${req.body.reason})`,
+    note: `Reassigned to ${db.centres.find((ce) => ce.id === c.centre_id)?.name || c.centre_id} (reason: ${req.body.reason})`,
     actor_name: req.user!.name,
     created_at: nowIso(),
   });
@@ -859,7 +1628,7 @@ ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res)
     `Complaint ${c.complaint_no} reassigned`,
     'complaint',
     c.id,
-    String(old),
+    String(old ?? 'unassigned'),
     String(c.centre_id)
   );
   res.json(enrichComplaint(c));
@@ -935,6 +1704,14 @@ ownerRouter.post('/complaints/:cid/delay-reason', staffRole, (req: AuthRequest, 
     }
   }
   c.delay_reason = String(reason);
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: c.id,
+    step: 'Delay Note',
+    note: c.delay_reason,
+    actor_name: req.user!.name,
+    created_at: nowIso(),
+  });
   res.json(enrichComplaint(c));
 });
 
@@ -983,7 +1760,7 @@ ownerRouter.post('/complaints/:cid/happy-code/reset', ownerOnly, (req: AuthReque
     'complaint',
     c.id
   );
-  res.json({ ok: true, message: 'Happy Code reset — new code sent to customer (demo: see portal)' });
+  res.json({ ok: true, message: 'Happy Code reset — new code sent to customer portal' });
 });
 
 ownerRouter.post('/complaints/:cid/happy-code/override', ownerOnly, (req: AuthRequest, res) => {
@@ -1067,6 +1844,7 @@ ownerRouter.post('/replacements/:rid/approve', ownerOnly, (req: AuthRequest, res
     id: nextId('serial_batches'),
     batch_no: 'REPLACEMENT-' + nextBatchNo(),
     model_id: model.id,
+    range_id: model.range_id ?? null,
     series: oldSerial.series,
     mfg_date: todayIso(),
     quantity: 1,
@@ -1102,9 +1880,13 @@ ownerRouter.post('/replacements/:rid/approve', ownerOnly, (req: AuthRequest, res
       photo_serial_url: oldWarranty.photo_serial_url,
       photo_card_url: oldWarranty.photo_card_url,
       status: 'active',
+      manual_verified: true,
+      manual_verified_by: req.user!.name,
+      manual_verified_at: nowIso(),
       transferred_from_customer_id: null,
       transfer_reason: null,
       transfer_date: null,
+      transfer_history: [],
       created_at: nowIso(),
     });
   }
@@ -1141,17 +1923,88 @@ ownerRouter.post('/replacements/:rid/reject', ownerOnly, (req: AuthRequest, res)
   res.json(r);
 });
 
+// ---------- Data Backup & Restore (SRD §26) ----------
+ownerRouter.get('/backups', ownerOnly, (_req, res) => {
+  const items = [...db.backups]
+    .sort((a, b) => b.id - a.id)
+    .map(({ snapshot_json: _raw, ...meta }) => meta);
+  res.json({ items });
+});
+
+ownerRouter.post('/backups/run', ownerOnly, (req: AuthRequest, res) => {
+  const snap = createBackupSnapshot(req.user!.name, req.body?.type === 'daily_auto' ? 'daily_auto' : 'manual');
+  const { snapshot_json: _raw, ...meta } = snap;
+  res.json(meta);
+});
+
+ownerRouter.post('/backups/simulate-failure', ownerOnly, (req: AuthRequest, res) => {
+  const snap = simulateBackupFailure(req.user!.name);
+  const { snapshot_json: _raw, ...meta } = snap;
+  res.json(meta);
+});
+
+ownerRouter.post('/backups/:bid/verify', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const snap = verifyBackupSnapshot(Number(req.params.bid), req.user!.name);
+    const { snapshot_json: _raw, ...meta } = snap;
+    res.json(meta);
+  } catch (err) {
+    next(err);
+  }
+});
+
+ownerRouter.post('/backups/:bid/restore', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const snap = restoreBackupSnapshot(Number(req.params.bid), String(req.body?.reason || ''), req.user!.name);
+    const { snapshot_json: _raw, ...meta } = snap;
+    res.json(meta);
+  } catch (err) {
+    next(err);
+  }
+});
+
+ownerRouter.get('/backups/:bid/download', ownerOnly, (req, res) => {
+  const snap = db.backups.find((b) => b.id === Number(req.params.bid));
+  if (!snap) {
+    res.status(404).json({ detail: 'Backup snapshot not found' });
+    return;
+  }
+  const content =
+    snap.snapshot_json ||
+    JSON.stringify({
+      backup_no: snap.backup_no,
+      checksum: snap.checksum,
+      record_counts: snap.record_counts,
+      created_at: snap.created_at,
+    }, null, 2);
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Content-Disposition', `attachment; filename=${snap.backup_no}.json`);
+  res.send(content);
+});
+
 // ---------- Activity Log / Settings / Notifications ----------
 ownerRouter.get('/activity-log', ownerOnly, (req, res) => {
-  const rows = [...db.activityLog].sort((a, b) => b.id - a.id);
+  let rows = [...db.activityLog].sort((a, b) => b.id - a.id);
+  const search = req.query.search ? String(req.query.search).toLowerCase() : null;
+  const role = req.query.actor_role ? String(req.query.actor_role) : null;
+  if (role) rows = rows.filter((a) => a.actor_role === role);
+  if (search) {
+    rows = rows.filter(
+      (a) =>
+        (a.action || '').toLowerCase().includes(search) ||
+        (a.actor_name || '').toLowerCase().includes(search) ||
+        (a.related_type || '').toLowerCase().includes(search)
+    );
+  }
   res.json(paginate(rows, Number(req.query.page || 1), Number(req.query.page_size || 20)));
 });
 
 ownerRouter.get('/settings', ownerOnly, (_req, res) => {
-  const out: Record<string, string | null> = {};
+  const out: Record<string, unknown> = {};
   for (const [k, v] of db.settings.entries()) {
     out[k] = v.value;
   }
+  out.email_provider = getEmailProviderStatus();
   res.json(out);
 });
 
