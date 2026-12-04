@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
 
 export interface Product {
   id: number;
@@ -88,6 +89,8 @@ export interface Centre {
   address: string | null;
   mobile: string | null;
   email: string | null;
+  tech_fee_local?: number;
+  tech_fee_outside?: number;
   active: boolean;
 }
 
@@ -339,6 +342,14 @@ export interface Payment {
   complaint_id: number;
   centre_id: number;
   amount: number;
+  gross_amount: number;
+  technician_id: number | null;
+  technician_deduction: number;
+  net_centre_amount: number;
+  tech_payout_status: 'pending' | 'paid' | 'na';
+  tech_payment_mode: string | null;
+  tech_reference_id: string | null;
+  tech_paid_at: string | null;
   status: 'pending' | 'approved' | 'paid';
   mode: string | null;
   reference_id: string | null;
@@ -762,6 +773,8 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
       address: `Shop 4, Main Road, ${city}, Maharashtra`,
       mobile: mob,
       email: `${city.toLowerCase()}@lumovir.demo`,
+      tech_fee_local: 100,
+      tech_fee_outside: 180,
       active: true,
     };
     db.centres.push(c);
@@ -812,14 +825,18 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     dealersMap.set(name, d);
   }
 
-  // Staff Users (6) — passwords are set cleanly via First-Run Owner Setup or Owner assignment (no hardcoded defaults)
+  const hashDemoPw = (raw: string) => bcrypt.hashSync(raw, 10);
+
+  // Staff Users (6) — distinct bcrypt-hashed credentials for each role
+  const ownerPassword =
+    String(process.env.OWNER_ACCESS_CODE || '').trim() || 'Owner@Lumovir2026';
   const owner: StaffUser = {
     id: nextId('staff_users'),
     user_code: 'LUM-OWN-001',
     name: 'Owner',
     email: String(process.env.OWNER_EMAIL || 'owner@lumovir.demo').trim(),
     mobile: '9876500000',
-    password_hash: null,
+    password_hash: hashDemoPw(ownerPassword),
     role: 'owner',
     centre_id: null,
     is_blocked: false,
@@ -830,12 +847,12 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
 
   const staffMap = new Map<string, StaffUser>();
   staffMap.set(owner.email, owner);
-  for (const [user_code, name, email, mobile, role, centreCity] of [
-    ['LUM-SC-001', 'Ahilyanagar Centre Admin', 'centre.ahilyanagar@lumovir.demo', '9876500021', 'centre_admin', 'Ahilyanagar'],
-    ['LUM-SC-002', 'Pune Centre Admin', 'centre.pune@lumovir.demo', '9876500022', 'centre_admin', 'Pune'],
-    ['LUM-TECH-001', 'Suresh Jadhav', 'tech.suresh@lumovir.demo', '9876500031', 'technician', 'Ahilyanagar'],
-    ['LUM-TECH-002', 'Amol Shinde', 'tech.amol@lumovir.demo', '9876500032', 'technician', 'Pune'],
-    ['LUM-CARE-001', 'Customer Care', 'care@lumovir.demo', '9876500041', 'customer_care', null],
+  for (const [user_code, name, email, mobile, role, centreCity, rawPw] of [
+    ['LUM-SC-001', 'Ahilyanagar Centre Admin', 'centre.ahilyanagar@lumovir.demo', '9876500021', 'centre_admin', 'Ahilyanagar', 'AhilyaSC@2026'],
+    ['LUM-SC-002', 'Pune Centre Admin', 'centre.pune@lumovir.demo', '9876500022', 'centre_admin', 'Pune', 'PuneSC@2026'],
+    ['LUM-TECH-001', 'Suresh Jadhav', 'tech.suresh@lumovir.demo', '9876500031', 'technician', 'Ahilyanagar', 'TechSuresh@2026'],
+    ['LUM-TECH-002', 'Amol Shinde', 'tech.amol@lumovir.demo', '9876500032', 'technician', 'Pune', 'TechAmol@2026'],
+    ['LUM-CARE-001', 'Customer Care', 'care@lumovir.demo', '9876500041', 'customer_care', null, 'CareDesk@2026'],
   ] as const) {
     const u: StaffUser = {
       id: nextId('staff_users'),
@@ -843,7 +860,7 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
       name,
       email,
       mobile,
-      password_hash: null,
+      password_hash: hashDemoPw(rawPw),
       role,
       centre_id: centreCity ? centreObjs.get(centreCity)!.id : null,
       is_blocked: false,
@@ -1603,13 +1620,21 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
   };
   db.replacements.push(rep1);
 
-  // Payments (Pending ₹180 on c1 + Paid ₹300 on c5)
+  // Payments (Gross centre payout with technician address-visit fee deducted -> Net Centre retained)
   db.payments.push(
     {
       id: nextId('payments'),
       complaint_id: c1.id,
       centre_id: ahilyaId,
       amount: 180,
+      gross_amount: 180,
+      technician_id: sureshId,
+      technician_deduction: 100,
+      net_centre_amount: 80,
+      tech_payout_status: 'pending',
+      tech_payment_mode: null,
+      tech_reference_id: null,
+      tech_paid_at: null,
       status: 'pending',
       mode: null,
       reference_id: null,
@@ -1623,6 +1648,14 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
       complaint_id: c5.id,
       centre_id: puneId,
       amount: 300,
+      gross_amount: 300,
+      technician_id: amolId,
+      technician_deduction: 180,
+      net_centre_amount: 120,
+      tech_payout_status: 'paid',
+      tech_payment_mode: 'UPI',
+      tech_reference_id: 'TECH-UPI-2026-01',
+      tech_paid_at: nowIso(),
       status: 'paid',
       mode: 'UPI',
       reference_id: 'UTR432198765432',

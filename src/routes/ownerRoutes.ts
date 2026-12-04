@@ -29,7 +29,7 @@ import {
   movePinToCentre,
   normalizePinCode,
   OPEN_STATUSES,
-  rateForBand,
+  recomputePendingPaymentForComplaint,
   restoreBackupSnapshot,
   runSlaCheck,
   simulateBackupFailure,
@@ -127,10 +127,12 @@ ownerRouter.get('/dashboard/owner', ownerOnly, (req, res) => {
   const centrePerf = db.centres.map((ce) => {
     const r = centreRating(ce.id);
     const ceComps = filtered.filter((c) => c.centre_id === ce.id);
+    const pinsCount = db.pinMappings.filter((m) => m.centre_id === ce.id && m.active).length;
     return {
       centre_id: ce.id,
       centre_name: ce.name,
       city: ce.city,
+      pins_count: pinsCount,
       total: ceComps.length,
       closed: ceComps.filter((c) => c.status === 'closed').length,
       pending: ceComps.filter((c) => OPEN_STATUSES.includes(c.status)).length,
@@ -181,6 +183,21 @@ ownerRouter.get('/dashboard/owner', ownerOnly, (req, res) => {
       paid_amount: filteredPayments
         .filter((p) => p.status === 'paid')
         .reduce((s, p) => s + p.amount, 0),
+      gross_total: filteredPayments.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+      technician_deduction_total: filteredPayments.reduce(
+        (s, p) => s + (p.technician_deduction ?? 0),
+        0
+      ),
+      net_centre_total: filteredPayments.reduce(
+        (s, p) => s + (p.net_centre_amount ?? p.amount - (p.technician_deduction ?? 0)),
+        0
+      ),
+      tech_pending_amount: filteredPayments
+        .filter((p) => p.tech_payout_status === 'pending')
+        .reduce((s, p) => s + (p.technician_deduction ?? 0), 0),
+      tech_paid_amount: filteredPayments
+        .filter((p) => p.tech_payout_status === 'paid')
+        .reduce((s, p) => s + (p.technician_deduction ?? 0), 0),
       by_centre: computeCentrePaymentSummaries(centreId).by_centre,
     },
     customer_feedback: db.feedback.filter((f) => !centreId || f.centre_id === centreId).length,
@@ -1031,6 +1048,19 @@ ownerRouter.post('/centres', ownerOnly, (req: AuthRequest, res, next) => {
       }
     }
 
+    const techFeeLocal =
+      b.tech_fee_local !== undefined && b.tech_fee_local !== '' ? Number(b.tech_fee_local) : 100;
+    const techFeeOutside =
+      b.tech_fee_outside !== undefined && b.tech_fee_outside !== '' ? Number(b.tech_fee_outside) : 180;
+    if (!Number.isFinite(techFeeLocal) || techFeeLocal < 0 || techFeeLocal > 180) {
+      res.status(400).json({ detail: 'tech_fee_local must be between 0 and 180' });
+      return;
+    }
+    if (!Number.isFinite(techFeeOutside) || techFeeOutside < 0 || techFeeOutside > 300) {
+      res.status(400).json({ detail: 'tech_fee_outside must be between 0 and 300' });
+      return;
+    }
+
     const c = {
       id: nextId('centres'),
       name,
@@ -1042,6 +1072,8 @@ ownerRouter.post('/centres', ownerOnly, (req: AuthRequest, res, next) => {
       mobile: b.mobile || null,
       email: b.email || (adminEmail || null),
       active: b.active !== false,
+      tech_fee_local: Math.round(techFeeLocal),
+      tech_fee_outside: Math.round(techFeeOutside),
     };
     db.centres.push(c);
 
@@ -1112,6 +1144,22 @@ ownerRouter.put('/centres/:cid', ownerOnly, (req: AuthRequest, res) => {
     return;
   }
   const b = req.body || {};
+  if ('tech_fee_local' in b) {
+    const val = Number(b.tech_fee_local);
+    if (!Number.isFinite(val) || val < 0 || val > 180) {
+      res.status(400).json({ detail: 'tech_fee_local must be between 0 and 180' });
+      return;
+    }
+    c.tech_fee_local = Math.round(val);
+  }
+  if ('tech_fee_outside' in b) {
+    const val = Number(b.tech_fee_outside);
+    if (!Number.isFinite(val) || val < 0 || val > 300) {
+      res.status(400).json({ detail: 'tech_fee_outside must be between 0 and 300' });
+      return;
+    }
+    c.tech_fee_outside = Math.round(val);
+  }
   for (const k of [
     'name',
     'city',
@@ -1125,8 +1173,17 @@ ownerRouter.put('/centres/:cid', ownerOnly, (req: AuthRequest, res) => {
   ] as const) {
     if (k in b) (c as any)[k] = b[k];
   }
-  if (c.active) {
-    syncComplaintsByPinRouting({ actorName: req.user!.name, actorRole: req.user!.role });
+  if ('tech_fee_local' in b || 'tech_fee_outside' in b) {
+    for (const comp of db.complaints) {
+      if (comp.centre_id === c.id) recomputePendingPaymentForComplaint(comp);
+    }
+  }
+  if (c.active || 'active' in b) {
+    syncComplaintsByPinRouting({
+      unassignIfUnmapped: !c.active,
+      actorName: req.user!.name,
+      actorRole: req.user!.role,
+    });
   }
   logActivity(req.user!.name, req.user!.role, `Updated service centre ${c.name}`, 'centre', c.id);
   res.json(c);
@@ -1531,6 +1588,10 @@ ownerRouter.post('/complaints/:cid/assign-technician', staffRole, (req: AuthRequ
     res.status(404).json({ detail: 'Technician not found' });
     return;
   }
+  if (tech.is_blocked) {
+    res.status(409).json({ detail: 'Cannot assign job to a deactivated technician' });
+    return;
+  }
   if (req.user!.role === 'centre_admin' && tech.centre_id !== req.user!.centre_id) {
     res.status(403).json({ detail: 'Technician belongs to another centre' });
     return;
@@ -1538,6 +1599,7 @@ ownerRouter.post('/complaints/:cid/assign-technician', staffRole, (req: AuthRequ
   c.technician_id = tech.id;
   if (!c.centre_id && tech.centre_id) c.centre_id = tech.centre_id;
   c.status = 'technician_assigned';
+  recomputePendingPaymentForComplaint(c);
   db.complaintEvents.push({
     id: nextId('complaint_events'),
     complaint_id: c.id,
@@ -1608,11 +1670,7 @@ ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res)
         al.is_read = true;
       }
     }
-    const pendingPay = db.payments.find((p) => p.complaint_id === c.id && p.status === 'pending');
-    if (pendingPay) {
-      pendingPay.centre_id = nextCid;
-      pendingPay.amount = rateForBand(c.distance_band);
-    }
+    recomputePendingPaymentForComplaint(c);
   }
   db.complaintEvents.push({
     id: nextId('complaint_events'),
@@ -1752,7 +1810,12 @@ ownerRouter.post('/complaints/:cid/happy-code/reset', ownerOnly, (req: AuthReque
     res.status(404).json({ detail: 'Complaint not found' });
     return;
   }
-  generateHappyCodeFor(c);
+  const nextCode = generateHappyCodeFor(c);
+  notifyCustomer(
+    c,
+    'Happy Code Reset',
+    `New 6-digit Happy Code for ${c.complaint_no}: ${nextCode}. Share only after satisfactory service.`
+  );
   logActivity(
     req.user!.name,
     req.user!.role,
@@ -1760,7 +1823,7 @@ ownerRouter.post('/complaints/:cid/happy-code/reset', ownerOnly, (req: AuthReque
     'complaint',
     c.id
   );
-  res.json({ ok: true, message: 'Happy Code reset — new code sent to customer portal' });
+  res.json({ ok: true, message: 'Happy Code reset — new code sent to customer SMS/WhatsApp' });
 });
 
 ownerRouter.post('/complaints/:cid/happy-code/override', ownerOnly, (req: AuthRequest, res) => {
@@ -1893,6 +1956,27 @@ ownerRouter.post('/replacements/:rid/approve', ownerOnly, (req: AuthRequest, res
   r.new_serial_id = newSerial.id;
   r.status = 'issued';
   r.decided_by = req.user!.name;
+  const comp = db.complaints.find((c) => c.id === r.complaint_id);
+  if (comp) {
+    db.complaintEvents.push({
+      id: nextId('complaint_events'),
+      complaint_id: comp.id,
+      step: 'Replacement Issued',
+      note: `Unit replacement approved by ${req.user!.name} — new serial ${newNo} issued`,
+      actor_name: req.user!.name,
+      created_at: nowIso(),
+    });
+    notifyCustomer(
+      comp,
+      'Replacement Issued',
+      `Your unit replacement for ${comp.complaint_no} is approved. New serial: ${newNo}.`
+    );
+  }
+  for (const al of db.alerts) {
+    if (al.type === 'replacement_pending' && al.related_id === r.id) {
+      al.is_read = true;
+    }
+  }
   logActivity(
     req.user!.name,
     req.user!.role,
@@ -1911,6 +1995,22 @@ ownerRouter.post('/replacements/:rid/reject', ownerOnly, (req: AuthRequest, res)
   }
   r.status = 'rejected';
   r.decided_by = req.user!.name;
+  for (const al of db.alerts) {
+    if (al.type === 'replacement_pending' && al.related_id === r.id) {
+      al.is_read = true;
+    }
+  }
+  const comp = db.complaints.find((c) => c.id === r.complaint_id);
+  if (comp) {
+    db.complaintEvents.push({
+      id: nextId('complaint_events'),
+      complaint_id: comp.id,
+      step: 'Replacement Rejected',
+      note: req.body?.reason ? String(req.body.reason) : 'Owner declined unit replacement',
+      actor_name: req.user!.name,
+      created_at: nowIso(),
+    });
+  }
   logActivity(
     req.user!.name,
     req.user!.role,

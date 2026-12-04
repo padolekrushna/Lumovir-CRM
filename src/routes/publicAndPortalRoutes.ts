@@ -1,21 +1,18 @@
 import { Router } from 'express';
 import multer from 'multer';
-import { AUTH_BYPASS, requireRole, type AuthRequest } from '../auth.js';
+import { requireRole, type AuthRequest } from '../auth.js';
 import { certificatePdfBuffer, crmBlueprintPdfBuffer } from '../exports.js';
-import { doWarrantyRegister, HttpError, registerComplaint } from '../logic.js';
+import { doWarrantyRegister, registerComplaint } from '../logic.js';
 import {
   db,
   enrichComplaint,
   enrichWarranty,
-  nextId,
-  nowIso,
   todayIso,
 } from '../store.js';
 
 const upload = multer({ storage: multer.memoryStorage() });
 
 export const publicRouter = Router();
-export const portalRouter = Router();
 export const careRouter = Router();
 
 function extractFiles(req: AuthRequest): Record<string, string> {
@@ -250,147 +247,6 @@ publicRouter.get('/settings/contact', (_req, res) => {
   res.json(out);
 });
 
-// ---------- Customer Portal ----------
-const custOnly = requireRole('customer');
-
-function myCustomer(mobile: string | null) {
-  const cust = db.customers.find((c) => c.mobile === mobile);
-  if (!cust) throw new HttpError(404, 'No customer record for this mobile');
-  return cust;
-}
-
-portalRouter.get('/customers', (_req, res) => {
-  if (!AUTH_BYPASS) {
-    res.status(403).json({ detail: 'Forbidden' });
-    return;
-  }
-  res.json({ items: db.customers });
-});
-
-portalRouter.get('/warranties', custOnly, (req: AuthRequest, res, next) => {
-  try {
-    const cust = myCustomer(req.user!.mobile);
-    const items = db.warranties.filter((w) => w.customer_id === cust.id).map(enrichWarranty);
-    res.json({ items });
-  } catch (err) {
-    next(err);
-  }
-});
-
-portalRouter.get('/complaints', custOnly, (req: AuthRequest, res, next) => {
-  try {
-    const cust = myCustomer(req.user!.mobile);
-    const items = db.complaints
-      .filter((c) => c.customer_id === cust.id)
-      .sort((a, b) => b.created_at.localeCompare(a.created_at))
-      .map(enrichComplaint);
-    res.json({ items });
-  } catch (err) {
-    next(err);
-  }
-});
-
-portalRouter.get('/complaints/:cid', custOnly, (req: AuthRequest, res, next) => {
-  try {
-    const cust = myCustomer(req.user!.mobile);
-    const c = db.complaints.find(
-      (x) => x.id === Number(req.params.cid) && x.customer_id === cust.id
-    );
-    if (!c) {
-      res.status(404).json({ detail: 'Complaint not found' });
-      return;
-    }
-    res.json(enrichComplaint(c));
-  } catch (err) {
-    next(err);
-  }
-});
-
-portalRouter.get('/happy-code/:complaint_id', custOnly, (req: AuthRequest, res, next) => {
-  try {
-    const cust = myCustomer(req.user!.mobile);
-    const c = db.complaints.find(
-      (x) => x.id === Number(req.params.complaint_id) && x.customer_id === cust.id
-    );
-    if (!c) {
-      res.status(404).json({ detail: 'Complaint not found' });
-      return;
-    }
-    const code = db.plainHappyCodes.get(c.id);
-    if (!code) {
-      res.status(404).json({ detail: 'No Happy Code generated yet for this complaint' });
-      return;
-    }
-    res.json({
-      complaint_no: c.complaint_no,
-      happy_code: code,
-      note: 'Share this code with your technician only after service is completed to your satisfaction.',
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
-portalRouter.post('/feedback', custOnly, (req: AuthRequest, res, next) => {
-  try {
-    const cust = myCustomer(req.user!.mobile);
-    const stars = Number(req.body?.stars);
-    if (!Number.isInteger(stars) || stars < 1 || stars > 5) {
-      res.status(400).json({ detail: 'stars must be 1–5' });
-      return;
-    }
-    const cid = Number(req.body?.complaint_id);
-    const c = db.complaints.find((x) => x.id === cid && x.customer_id === cust.id);
-    if (!c) {
-      res.status(404).json({ detail: 'Complaint not found' });
-      return;
-    }
-    const fb = {
-      id: nextId('feedback'),
-      complaint_id: c.id,
-      centre_id: c.centre_id || 0,
-      stars,
-      comment: req.body?.comment || null,
-      source: 'portal',
-      created_at: nowIso(),
-    };
-    db.feedback.push(fb);
-    res.json(fb);
-  } catch (err) {
-    next(err);
-  }
-});
-
-portalRouter.get('/certificate/:serialFile', custOnly, async (req: AuthRequest, res, next) => {
-  try {
-    const cust = myCustomer(req.user!.mobile);
-    const serialNo = String(req.params.serialFile || '')
-      .replace(/\.pdf$/i, '')
-      .trim()
-      .toUpperCase();
-    const s = db.serials.find((x) => x.serial_no === serialNo);
-    if (!s) {
-      res.status(404).json({ detail: 'Serial not found' });
-      return;
-    }
-    const w = db.warranties.find((x) => x.serial_id === s.id && x.customer_id === cust.id);
-    if (!w) {
-      res.status(404).json({ detail: 'No warranty for this serial under your mobile' });
-      return;
-    }
-    const model = db.models.find((m) => m.id === s.model_id);
-    const product = model ? db.products.find((p) => p.id === model.product_id) : undefined;
-    const dealer = w.dealer_id ? db.dealers.find((d) => d.id === w.dealer_id) : null;
-    const origin = `${req.protocol}://${req.get('host')}`;
-    const pdf = await certificatePdfBuffer(w, s, model, product, cust, dealer, origin);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename=warranty-${serialNo}.pdf`);
-    res.send(pdf);
-  } catch (err) {
-    next(err);
-  }
-});
-
 // ---------- Customer Care ----------
 const careOnly = requireRole('customer_care', 'owner');
 
@@ -417,7 +273,32 @@ careRouter.get('/search', careOnly, (req, res) => {
     return;
   }
 
-  // Fallback: allow Customer Care to look up by customer mobile or complaint number too
+  // Fallback 1: allow Customer Care to look up by complaint number
+  const compMatch = db.complaints.find((c) => c.complaint_no.toUpperCase() === qUpper);
+  if (compMatch) {
+    const ser = db.serials.find((x) => x.id === compMatch.serial_id) || null;
+    const model = ser ? db.models.find((m) => m.id === ser.model_id) : null;
+    const product = model ? db.products.find((p) => p.id === model.product_id) : null;
+    const w = compMatch.warranty_id
+      ? db.warranties.find((x) => x.id === compMatch.warranty_id) || null
+      : null;
+    const cust = db.customers.find((c) => c.id === compMatch.customer_id) || null;
+    res.json({
+      serial: ser
+        ? {
+            ...ser,
+            model_name: model?.name || null,
+            product_name: product?.name || null,
+          }
+        : null,
+      warranty: w ? enrichWarranty(w) : null,
+      customer: cust,
+      complaints: [enrichComplaint(compMatch)],
+    });
+    return;
+  }
+
+  // Fallback 2: allow Customer Care to look up by customer mobile
   const cust = db.customers.find((c) => c.mobile === q);
   if (cust) {
     const warranties = db.warranties.filter((w) => w.customer_id === cust.id).map(enrichWarranty);
@@ -432,7 +313,7 @@ careRouter.get('/search', careOnly, (req, res) => {
     return;
   }
 
-  res.status(404).json({ detail: 'No serial or customer mobile found matching query' });
+  res.status(404).json({ detail: 'No serial, complaint number, or customer mobile found matching query' });
 });
 
 careRouter.post('/warranty', careOnly, upload.any(), (req, res, next) => {

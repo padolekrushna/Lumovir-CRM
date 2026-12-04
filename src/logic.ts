@@ -12,6 +12,7 @@ import {
   nowIso,
   todayIso,
   type BackupSnapshot,
+  type Centre,
   type CentreStock,
   type Complaint,
   type Dealer,
@@ -232,6 +233,32 @@ export function slaHoursForBand(band: string | null): number {
 export function rateForBand(band: string | null): number {
   if (band === 'outside' || band === 'far') return 300;
   return 180;
+}
+
+export function techRateForBand(centre: Centre | undefined | null, band: string | null): number {
+  const gross = rateForBand(band);
+  const raw =
+    band === 'outside' || band === 'far'
+      ? (centre?.tech_fee_outside ?? 180)
+      : (centre?.tech_fee_local ?? 100);
+  return Math.max(0, Math.min(gross, Math.round(Number(raw) || 0)));
+}
+
+export function computePaymentSplit(
+  centreId: number,
+  band: string | null,
+  technicianId: number | null
+) {
+  const centre = db.centres.find((c) => c.id === centreId);
+  const gross_amount = rateForBand(band);
+  const technician_deduction = technicianId ? techRateForBand(centre, band) : 0;
+  const net_centre_amount = gross_amount - technician_deduction;
+  return {
+    gross_amount,
+    technician_id: technicianId,
+    technician_deduction,
+    net_centre_amount,
+  };
 }
 
 export function registerComplaint(params: {
@@ -556,7 +583,8 @@ export function usePartOnJob(
   complaint: Complaint,
   partId: number,
   qty: number,
-  usedBy: string
+  usedBy: string,
+  technicianId?: number | null
 ): void {
   if (!partId || !qty) return;
   if (complaint.centre_id === null) {
@@ -565,11 +593,17 @@ export function usePartOnJob(
       'Complaint has no service centre assigned — parts cannot be used yet'
     );
   }
-  const stock = getCentreStock(complaint.centre_id, partId);
-  if (stock.good_qty < qty) {
-    throw new HttpError(400, `Insufficient Good stock for part ${partId} at centre`);
+  const techId = technicianId ?? null;
+  const techRow = techId ? getTechnicianStock(techId, complaint.centre_id, partId) : null;
+  if (techRow && techRow.good_qty >= qty) {
+    techRow.good_qty -= qty;
+  } else {
+    const stock = getCentreStock(complaint.centre_id, partId);
+    if (stock.good_qty < qty) {
+      throw new HttpError(400, `Insufficient Good stock for part ${partId} at centre`);
+    }
+    stock.good_qty -= qty;
   }
-  stock.good_qty -= qty;
   db.partUsages.push({
     id: nextId('part_usages'),
     complaint_id: complaint.id,
@@ -622,6 +656,7 @@ export function submitServiceReport(
     completion_datetime?: string | null;
     entered_by: string;
     entered_by_role: string;
+    technician_id?: number | null;
     parts?: Array<{ part_id: number; qty?: number }> | null;
   }
 ): { complaint: Complaint; code: string } {
@@ -652,7 +687,13 @@ export function submitServiceReport(
   }
   if (params.parts && Array.isArray(params.parts)) {
     for (const item of params.parts) {
-      usePartOnJob(complaint, Number(item.part_id), Number(item.qty || 1), params.entered_by);
+      usePartOnJob(
+        complaint,
+        Number(item.part_id),
+        Number(item.qty || 1),
+        params.entered_by,
+        params.technician_id ?? null
+      );
     }
   }
   complaint.status = 'service_completed';
@@ -668,7 +709,7 @@ export function submitServiceReport(
   notifyCustomer(
     complaint,
     'Service Completed',
-    `Service completed for ${complaint.complaint_no}. Your Happy Code has been sent to your mobile.`
+    `Service completed for ${complaint.complaint_no}. Your 6-digit Happy Code is ${code}. Share only after satisfactory service.`
   );
   logActivity(
     params.entered_by,
@@ -680,6 +721,23 @@ export function submitServiceReport(
   return { complaint, code };
 }
 
+export function recomputePendingPaymentForComplaint(complaint: Complaint): Payment | null {
+  const pay = db.payments.find((p) => p.complaint_id === complaint.id && p.status === 'pending');
+  if (!pay || !complaint.centre_id) return null;
+  const split = computePaymentSplit(complaint.centre_id, complaint.distance_band, complaint.technician_id);
+  pay.centre_id = complaint.centre_id;
+  pay.amount = split.gross_amount;
+  pay.gross_amount = split.gross_amount;
+  pay.technician_id = split.technician_id;
+  pay.technician_deduction = split.technician_deduction;
+  pay.net_centre_amount = split.net_centre_amount;
+  if (pay.tech_payout_status !== 'paid') {
+    pay.tech_payout_status =
+      split.technician_id && split.technician_deduction > 0 ? 'pending' : 'na';
+  }
+  return pay;
+}
+
 export function createPaymentOnClosure(complaint: Complaint): Payment | null {
   const existing = db.payments.find((p) => p.complaint_id === complaint.id);
   if (existing) return existing;
@@ -688,11 +746,25 @@ export function createPaymentOnClosure(complaint: Complaint): Payment | null {
     ? db.warranties.find((w) => w.id === complaint.warranty_id)
     : null;
   if (!warranty || warranty.status !== 'active') return null;
+  const split = computePaymentSplit(
+    complaint.centre_id,
+    complaint.distance_band,
+    complaint.technician_id
+  );
   const payment: Payment = {
     id: nextId('payments'),
     complaint_id: complaint.id,
     centre_id: complaint.centre_id,
-    amount: rateForBand(complaint.distance_band),
+    amount: split.gross_amount,
+    gross_amount: split.gross_amount,
+    technician_id: split.technician_id,
+    technician_deduction: split.technician_deduction,
+    net_centre_amount: split.net_centre_amount,
+    tech_payout_status:
+      split.technician_id && split.technician_deduction > 0 ? 'pending' : 'na',
+    tech_payment_mode: null,
+    tech_reference_id: null,
+    tech_paid_at: null,
     status: 'pending',
     mode: null,
     reference_id: null,
@@ -1610,21 +1682,14 @@ export function syncComplaintsByPinRouting(params?: {
             al.is_read = true;
           }
         }
-        // Keep any still-pending payout in sync with updated centre & distance rate
-        const pay = db.payments.find((p) => p.complaint_id === c.id && p.status === 'pending');
-        if (pay) {
-          pay.centre_id = mapping.centre_id;
-          pay.amount = rateForBand(band);
-        }
+        // Keep any still-pending payout in sync with updated centre, technician & distance rate
+        recomputePendingPaymentForComplaint(c);
         updatedIds.push(c.id);
       } else if (changedBand) {
         c.distance_band = band;
         c.sla_hours = hours;
         c.sla_deadline = new Date(createdMs + hours * 3600 * 1000).toISOString();
-        const pay = db.payments.find((p) => p.complaint_id === c.id && p.status === 'pending');
-        if (pay) {
-          pay.amount = rateForBand(band);
-        }
+        recomputePendingPaymentForComplaint(c);
         updatedIds.push(c.id);
       }
     } else if (
@@ -1855,6 +1920,18 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
     const pending_amount = pending.reduce((s, p) => s + p.amount, 0);
     const approved_amount = approved.reduce((s, p) => s + p.amount, 0);
     const paid_amount = paid.reduce((s, p) => s + p.amount, 0);
+    const gross_total = pending_amount + approved_amount + paid_amount;
+    const technician_deduction_total = pays.reduce((s, p) => s + (p.technician_deduction ?? 0), 0);
+    const net_centre_total = pays.reduce(
+      (s, p) => s + (p.net_centre_amount ?? p.amount - (p.technician_deduction ?? 0)),
+      0
+    );
+    const tech_pending_amount = pays
+      .filter((p) => p.tech_payout_status === 'pending')
+      .reduce((s, p) => s + (p.technician_deduction ?? 0), 0);
+    const tech_paid_amount = pays
+      .filter((p) => p.tech_payout_status === 'paid')
+      .reduce((s, p) => s + (p.technician_deduction ?? 0), 0);
     const pins_count = db.pinMappings.filter((m) => m.centre_id === ce.id && m.active).length;
     const open_complaints = db.complaints.filter(
       (c) => c.centre_id === ce.id && OPEN_STATUSES.includes(c.status)
@@ -1876,7 +1953,14 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
       approved_amount,
       paid_count: paid.length,
       paid_amount,
-      total_amount: pending_amount + approved_amount + paid_amount,
+      total_amount: gross_total,
+      gross_total,
+      technician_deduction_total,
+      net_centre_total,
+      tech_pending_amount,
+      tech_paid_amount,
+      tech_fee_local: ce.tech_fee_local ?? 100,
+      tech_fee_outside: ce.tech_fee_outside ?? 180,
     };
   });
 
@@ -1885,6 +1969,11 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
     approved_amount: by_centre.reduce((s, c) => s + c.approved_amount, 0),
     paid_amount: by_centre.reduce((s, c) => s + c.paid_amount, 0),
     total_amount: by_centre.reduce((s, c) => s + c.total_amount, 0),
+    gross_total: by_centre.reduce((s, c) => s + c.gross_total, 0),
+    technician_deduction_total: by_centre.reduce((s, c) => s + c.technician_deduction_total, 0),
+    net_centre_total: by_centre.reduce((s, c) => s + c.net_centre_total, 0),
+    tech_pending_amount: by_centre.reduce((s, c) => s + c.tech_pending_amount, 0),
+    tech_paid_amount: by_centre.reduce((s, c) => s + c.tech_paid_amount, 0),
     by_centre,
   };
 }

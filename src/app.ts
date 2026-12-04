@@ -12,7 +12,7 @@ import {
   technicianRouter,
 } from './routes/centreTechStockPayReportRoutes.js';
 import { ownerRouter } from './routes/ownerRoutes.js';
-import { careRouter, portalRouter, publicRouter } from './routes/publicAndPortalRoutes.js';
+import { careRouter, publicRouter } from './routes/publicAndPortalRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,7 +40,6 @@ export function createApp() {
 
   app.use('/api/v1/auth', authRouter);
   app.use('/api/v1/public', publicRouter);
-  app.use('/api/v1/portal', portalRouter);
   app.use('/api/v1/care', careRouter);
   app.use('/api/v1/centre', centreRouter);
   app.use('/api/v1/technician', technicianRouter);
