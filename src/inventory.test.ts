@@ -120,10 +120,10 @@ test('Brief Test Case 1 (500-repeat): two batches of 500 yield 000001-000500 the
   assert.equal(combined.size, 1000, 'Must have 1000 unique serials with zero duplicates');
 });
 
-test('Brief Test Case 2 (New Range): adding DELUXE (DL) and new Model never resets existing serial sequences', () => {
+test('Brief Test Case 2 (New Range & Daily Sequence): adding DELUXE (DL) and new Model never resets existing same-date sequences, while new Mfg Date starts at 000001', () => {
   const cf = db.products.find((p) => p.code === 'CF')!;
   const bcf = db.models.find((m) => m.code === 'BCF')!;
-  const bcfSeqBefore = db.serialSequences.find((s) => s.model_id === bcf.id)!.last_seq;
+  const bcfSeqBefore = db.serialSequences.find((s) => s.model_id === bcf.id && s.mfg_yymmdd === '261116')!.last_seq;
 
   const dlRange = createCatalogRange({ product_id: cf.id, code: 'DL', name: 'DELUXE' });
   const dlModel = createCatalogModel({
@@ -133,12 +133,20 @@ test('Brief Test Case 2 (New Range): adding DELUXE (DL) and new Model never rese
     name: 'Deluxe Aero Fan',
   });
 
-  const bcfSeqAfterRange = db.serialSequences.find((s) => s.model_id === bcf.id)!.last_seq;
+  const bcfSeqAfterRange = db.serialSequences.find((s) => s.model_id === bcf.id && s.mfg_yymmdd === '261116')!.last_seq;
   assert.equal(bcfSeqAfterRange, bcfSeqBefore);
 
-  // Generate on existing BCF continues monotonically
-  const nextBcf = generateSerialBatchAtomic({ model_id: bcf.id, quantity: 2, mfg_date: '2026-12-01' });
+  // Generate on existing BCF with same mfg_date ('2026-11-16') continues monotonically
+  const nextBcf = generateSerialBatchAtomic({ model_id: bcf.id, quantity: 2, mfg_date: '2026-11-16' });
   assert.equal(nextBcf.seq_start, bcfSeqBefore + 1);
+
+  // Generate on existing BCF with a DIFFERENT mfg_date ('2026-12-02') resets cleanly to 000001 and continues per that date
+  const bcfNewDate1 = generateSerialBatchAtomic({ model_id: bcf.id, quantity: 2, mfg_date: '2026-12-02' });
+  assert.equal(bcfNewDate1.seq_start, 1);
+  assert.ok(bcfNewDate1.serials[0].endsWith('-261202-000001'));
+  const bcfNewDate2 = generateSerialBatchAtomic({ model_id: bcf.id, quantity: 2, mfg_date: '2026-12-02' });
+  assert.equal(bcfNewDate2.seq_start, 3);
+  assert.ok(bcfNewDate2.serials[0].endsWith('-261202-000003'));
 
   // Generate on new DLX1 starts its own independent sequence at 000001
   const dlBatch = generateSerialBatchAtomic({ model_id: dlModel.id, quantity: 3, mfg_date: '2026-12-01' });

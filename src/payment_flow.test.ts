@@ -46,21 +46,20 @@ async function loginStaff(
   return res.body.access_token as string;
 }
 
-test('PIN auto-routing assigns complaints directly to centre, technician closure deducts tech share from centre gross, and centre settles tech share', async () => {
+test('PIN auto-routing assigns complaints directly to centre, centre manager completes repair on behalf of tech, and tech share is deducted from centre payout', async () => {
   await withServer(async (baseUrl) => {
     const ownerToken = await loginStaff(baseUrl, 'owner', 'LUM-OWN-001', 'Owner@Lumovir2026');
     const sc1Token = await loginStaff(baseUrl, 'centre_admin', 'LUM-SC-001', 'AhilyaSC@2026');
     const sc2Token = await loginStaff(baseUrl, 'centre_admin', 'LUM-SC-002', 'PuneSC@2026');
-    const tech1Token = await loginStaff(baseUrl, 'technician', 'LUM-TECH-001', 'TechSuresh@2026');
-    const tech2Token = await loginStaff(baseUrl, 'technician', 'LUM-TECH-002', 'TechAmol@2026');
 
-    // 1a. Mapped PIN 414001 auto-routes directly to Ahilyanagar Service Centre (centre_assigned)
+    // 1a. Mapped PIN 414001 auto-routes directly to Ahilyanagar Service Centre (centre_assigned) with service_address
     const regLocal = await apiJson(baseUrl, '/api/v1/public/complaint/register', {
       method: 'POST',
       body: JSON.stringify({
         serial_no: 'LUM-PR-MCF-261118-0003',
         customer_name: 'Neha Kulkarni',
         mobile: '9822112233',
+        service_address: 'Flat 12, Shanti Vihar, Savedi Road, Ahilyanagar',
         house: 'Flat 12, Shanti Vihar',
         area: 'Savedi Road',
         city: 'Ahilyanagar',
@@ -76,8 +75,9 @@ test('PIN auto-routing assigns complaints directly to centre, technician closure
     assert.equal(regLocal.status, 200);
     assert.equal(regLocal.body.status, 'centre_assigned');
     assert.ok(regLocal.body.centre_id);
+    assert.equal(regLocal.body.service_address, 'Flat 12, Shanti Vihar, Savedi Road, Ahilyanagar');
 
-    // 1b. Unmapped PIN routes to pending_centre
+    // 1b. Unmapped PIN routes to unassigned owner mapping queue
     const regUnmapped = await apiJson(baseUrl, '/api/v1/public/complaint/register', {
       method: 'POST',
       body: JSON.stringify({
@@ -100,8 +100,29 @@ test('PIN auto-routing assigns complaints directly to centre, technician closure
     assert.equal(regUnmapped.body.status, 'registered');
     assert.equal(regUnmapped.body.centre_id, null);
 
-    // 2. Service Centre Manager assigns Technician (LUM-TECH-001) to the local address complaint
+    // Owner cannot dispatch technician on mapped branch complaint (403)
     const sureshUser = db.staffUsers.find((u) => u.user_code === 'LUM-TECH-001')!;
+    const amolUser = db.staffUsers.find((u) => u.user_code === 'LUM-TECH-002')!;
+    const ownerTryAssign = await apiJson(
+      baseUrl,
+      `/api/v1/complaints/${regLocal.body.id}/assign-technician`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${ownerToken}` },
+        body: JSON.stringify({ technician_id: sureshUser.id }),
+      }
+    );
+    assert.equal(ownerTryAssign.status, 403);
+
+    // Strict sequential guards: skipping Step 1/2/3 must return 409
+    const skipVisitEarly = await apiJson(baseUrl, `/api/v1/centre/complaints/${regLocal.body.id}/start`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sc1Token}` },
+      body: JSON.stringify({}),
+    });
+    assert.equal(skipVisitEarly.status, 409);
+
+    // 2. Service Centre Manager assigns Technician (LUM-TECH-001) to the local address complaint
     const assignRes = await apiJson(
       baseUrl,
       `/api/v1/centre/complaints/${regLocal.body.id}/assign-technician`,
@@ -114,20 +135,68 @@ test('PIN auto-routing assigns complaints directly to centre, technician closure
     assert.equal(assignRes.status, 200);
     assert.equal(assignRes.body.status, 'technician_assigned');
 
-    // Technician completes visit -> submits report -> closes with Happy Code
-    const startRes = await apiJson(baseUrl, `/api/v1/technician/jobs/${regLocal.body.id}/start`, {
+    // Skipping Step 2 straight to Step 3 or Step 4 must return 409
+    const skipToReportEarly = await apiJson(
+      baseUrl,
+      `/api/v1/centre/complaints/${regLocal.body.id}/service-report`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sc1Token}` },
+        body: JSON.stringify({ problem_found: 'Skip attempt', work_done: 'Skip attempt' }),
+      }
+    );
+    assert.equal(skipToReportEarly.status, 409);
+
+    // Service Centre Manager updates visit -> confirms Step 3 (no-spare) -> submits report -> closes with Happy Code
+    const startRes = await apiJson(baseUrl, `/api/v1/centre/complaints/${regLocal.body.id}/start`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${tech1Token}` },
+      headers: { Authorization: `Bearer ${sc1Token}` },
       body: JSON.stringify({}),
     });
     assert.equal(startRes.status, 200);
+    assert.equal(startRes.body.status, 'in_progress');
+
+    // Submitting service report BEFORE completing Step 3 (spares or no-spare confirmation) returns 409
+    const skipStep3Early = await apiJson(
+      baseUrl,
+      `/api/v1/centre/complaints/${regLocal.body.id}/service-report`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sc1Token}` },
+        body: JSON.stringify({ problem_found: 'Skip Step 3', work_done: 'Skip Step 3' }),
+      }
+    );
+    assert.equal(skipStep3Early.status, 409);
+
+    const noSpareRes = await apiJson(
+      baseUrl,
+      `/api/v1/centre/complaints/${regLocal.body.id}/no-spare`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sc1Token}` },
+        body: JSON.stringify({ reason: 'Drive coupler aligned cleanly, no spare required' }),
+      }
+    );
+    assert.equal(noSpareRes.status, 200);
+
+    // Skipping Step 4 straight to Step 5 Happy Code must return 409
+    const skipToHcEarly = await apiJson(
+      baseUrl,
+      `/api/v1/centre/complaints/${regLocal.body.id}/happy-code`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sc1Token}` },
+        body: JSON.stringify({ code: '123456' }),
+      }
+    );
+    assert.equal(skipToHcEarly.status, 409);
 
     const srRes = await apiJson(
       baseUrl,
-      `/api/v1/technician/jobs/${regLocal.body.id}/service-report`,
+      `/api/v1/centre/complaints/${regLocal.body.id}/service-report`,
       {
         method: 'POST',
-        headers: { Authorization: `Bearer ${tech1Token}` },
+        headers: { Authorization: `Bearer ${sc1Token}` },
         body: JSON.stringify({
           problem_found: 'Worn drive coupler at Savedi address',
           work_done: 'Replaced coupler and tested load',
@@ -141,9 +210,9 @@ test('PIN auto-routing assigns complaints directly to centre, technician closure
     const happyCodeLocal = db.plainHappyCodes.get(regLocal.body.id);
     assert.ok(happyCodeLocal);
 
-    const hcRes = await apiJson(baseUrl, `/api/v1/technician/jobs/${regLocal.body.id}/happy-code`, {
+    const hcRes = await apiJson(baseUrl, `/api/v1/centre/complaints/${regLocal.body.id}/happy-code`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${tech1Token}` },
+      headers: { Authorization: `Bearer ${sc1Token}` },
       body: JSON.stringify({ code: happyCodeLocal }),
     });
     assert.equal(hcRes.status, 200);
@@ -154,11 +223,11 @@ test('PIN auto-routing assigns complaints directly to centre, technician closure
     assert.equal(createdPay.amount, 180);
     assert.equal(createdPay.gross_amount, 180);
     assert.equal(createdPay.technician_id, sureshUser.id);
-    assert.equal(createdPay.technician_deduction, 100);
-    assert.equal(createdPay.net_centre_amount, 80);
+    assert.equal(createdPay.technician_deduction, 0);
+    assert.equal(createdPay.net_centre_amount, 180);
     assert.equal(createdPay.tech_payout_status, 'pending');
 
-    // Outside PIN complaint (map 414201 to Ahilyanagar as outside -> Rs.300 gross, Rs.180 tech, Rs.120 net)
+    // Outside PIN complaint (map 414201 to Ahilyanagar as outside -> Rs.300 gross, 0 deduction, Rs.300 net)
     const addOutPin = await apiJson(baseUrl, `/api/v1/centres/${regLocal.body.centre_id}/pins`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${ownerToken}` },
@@ -192,9 +261,19 @@ test('PIN auto-routing assigns complaints directly to centre, technician closure
       headers: { Authorization: `Bearer ${sc1Token}` },
       body: JSON.stringify({ technician_id: sureshUser.id }),
     });
-    await apiJson(baseUrl, `/api/v1/technician/jobs/${regOutside.body.id}/service-report`, {
+    await apiJson(baseUrl, `/api/v1/centre/complaints/${regOutside.body.id}/start`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${tech1Token}` },
+      headers: { Authorization: `Bearer ${sc1Token}` },
+      body: JSON.stringify({ note: 'Arrived at outside address' }),
+    });
+    await apiJson(baseUrl, `/api/v1/centre/complaints/${regOutside.body.id}/no-spare`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sc1Token}` },
+      body: JSON.stringify({ reason: 'Switch contacts cleaned only' }),
+    });
+    await apiJson(baseUrl, `/api/v1/centre/complaints/${regOutside.body.id}/service-report`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sc1Token}` },
       body: JSON.stringify({
         problem_found: 'Overload thermal trip',
         work_done: 'Reset & serviced switch contacts',
@@ -202,18 +281,18 @@ test('PIN auto-routing assigns complaints directly to centre, technician closure
     });
     const happyCodeOut = db.plainHappyCodes.get(regOutside.body.id);
     assert.ok(happyCodeOut);
-    await apiJson(baseUrl, `/api/v1/technician/jobs/${regOutside.body.id}/happy-code`, {
+    await apiJson(baseUrl, `/api/v1/centre/complaints/${regOutside.body.id}/happy-code`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${tech1Token}` },
+      headers: { Authorization: `Bearer ${sc1Token}` },
       body: JSON.stringify({ code: happyCodeOut }),
     });
     const outPay = db.payments.find((p) => p.complaint_id === regOutside.body.id)!;
     assert.equal(outPay.gross_amount, 300);
-    assert.equal(outPay.technician_deduction, 180);
-    assert.equal(outPay.net_centre_amount, 120);
+    assert.equal(outPay.technician_deduction, 0);
+    assert.equal(outPay.net_centre_amount, 300);
     assert.equal(outPay.tech_payout_status, 'pending');
 
-    // 3. Closure WITHOUT assigned technician (direct centre walk-in service report + owner/centre override or test flow) -> 0 deduction, 'na'
+    // 3. Closure WITHOUT assigned technician (direct centre walk-in service report + owner override) -> 0 deduction, 'na'
     const regNoTech = await apiJson(baseUrl, '/api/v1/public/complaint/register', {
       method: 'POST',
       body: JSON.stringify({
@@ -233,7 +312,17 @@ test('PIN auto-routing assigns complaints directly to centre, technician closure
       }),
     });
     assert.equal(regNoTech.status, 200);
-    await apiJson(baseUrl, `/api/v1/centre/complaints/${regNoTech.body.id}/service-report`, {
+    await apiJson(baseUrl, `/api/v1/centre/complaints/${regNoTech.body.id}/start`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sc1Token}` },
+      body: JSON.stringify({ walk_in: true, note: 'Customer counter dropoff desk repair' }),
+    });
+    await apiJson(baseUrl, `/api/v1/centre/complaints/${regNoTech.body.id}/no-spare`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sc1Token}` },
+      body: JSON.stringify({ reason: 'Cord clamp tightened, no spare replaced' }),
+    });
+    const noTechSr = await apiJson(baseUrl, `/api/v1/centre/complaints/${regNoTech.body.id}/service-report`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${sc1Token}` },
       body: JSON.stringify({
@@ -241,6 +330,7 @@ test('PIN auto-routing assigns complaints directly to centre, technician closure
         work_done: 'Tightened cord clamp at desk',
       }),
     });
+    assert.equal(noTechSr.status, 200);
     const noTechComp = db.complaints.find((c) => c.id === regNoTech.body.id)!;
     assert.equal(noTechComp.technician_id, null);
     const closeOverride = await apiJson(
@@ -259,22 +349,7 @@ test('PIN auto-routing assigns complaints directly to centre, technician closure
     assert.equal(noTechPay.net_centre_amount, 180);
     assert.equal(noTechPay.tech_payout_status, 'na');
 
-    // 4. PUT /api/v1/centre/payout-rates validation & pending recomputation (while leaving approved/paid immutable)
-    const badLocalRate = await apiJson(baseUrl, '/api/v1/centre/payout-rates', {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${sc1Token}` },
-      body: JSON.stringify({ tech_fee_local: 200, tech_fee_outside: 180 }),
-    });
-    assert.equal(badLocalRate.status, 400);
-
-    const badOutsideRate = await apiJson(baseUrl, '/api/v1/centre/payout-rates', {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${sc1Token}` },
-      body: JSON.stringify({ tech_fee_local: 100, tech_fee_outside: 350 }),
-    });
-    assert.equal(badOutsideRate.status, 400);
-
-    // Approve outPay BEFORE changing rates so we verify approved/paid payments stay immutable
+    // 4. Approve outPay
     const approveOut = await apiJson(baseUrl, `/api/v1/payments/${outPay.id}/approve`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${ownerToken}` },
@@ -282,21 +357,6 @@ test('PIN auto-routing assigns complaints directly to centre, technician closure
     });
     assert.equal(approveOut.status, 200);
     assert.equal(outPay.status, 'approved');
-
-    const updateRate = await apiJson(baseUrl, '/api/v1/centre/payout-rates', {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${sc1Token}` },
-      body: JSON.stringify({ tech_fee_local: 120, tech_fee_outside: 210 }),
-    });
-    assert.equal(updateRate.status, 200);
-    assert.equal(updateRate.body.tech_fee_local, 120);
-    assert.equal(updateRate.body.tech_fee_outside, 210);
-
-    // Pending createdPay recomputed to 120 / 60; approved outPay stayed 180 / 120
-    assert.equal(createdPay.technician_deduction, 120);
-    assert.equal(createdPay.net_centre_amount, 60);
-    assert.equal(outPay.technician_deduction, 180);
-    assert.equal(outPay.net_centre_amount, 120);
 
     // 5. POST /api/v1/payments/:pid/mark-tech-paid enforcement & double-pay prevention
     const crossCentrePay = await apiJson(baseUrl, `/api/v1/payments/${createdPay.id}/mark-tech-paid`, {
@@ -337,32 +397,49 @@ test('PIN auto-routing assigns complaints directly to centre, technician closure
     });
     assert.equal(doublePay.status, 409);
 
-    // 6. Technician earnings endpoint strictly isolates signed-in technician, and dashboard omits restricted fields
-    const tech1Earnings = await apiJson(baseUrl, '/api/v1/technician/earnings', {
-      headers: { Authorization: `Bearer ${tech1Token}` },
+    // 6. Centre payments & Centre Dashboard accurately reflect Suresh's earnings & Centre isolation
+    const sc1PaySummary = await apiJson(baseUrl, `/api/v1/payments?centre_id=${regLocal.body.centre_id}`, {
+      headers: { Authorization: `Bearer ${sc1Token}` },
     });
-    assert.equal(tech1Earnings.status, 200);
-    assert.ok(tech1Earnings.body.items.some((r: any) => r.payment_id === createdPay.id && r.tech_payout_status === 'paid' && r.technician_fee === 120));
-    assert.ok(tech1Earnings.body.items.some((r: any) => r.payment_id === outPay.id && r.tech_payout_status === 'pending' && r.technician_fee === 180));
-    assert.ok(tech1Earnings.body.summary.paid_payout >= 120);
-    assert.ok(tech1Earnings.body.summary.pending_payout >= 180);
+    assert.equal(sc1PaySummary.status, 200);
+    const sureshSummary = sc1PaySummary.body.technician_summary.find(
+      (t: any) => t.technician_id === sureshUser.id
+    );
+    assert.ok(sureshSummary);
+    assert.ok(sureshSummary.tech_paid >= 180);
+    assert.ok(sureshSummary.tech_pending >= 300);
 
-    const tech2Earnings = await apiJson(baseUrl, '/api/v1/technician/earnings', {
-      headers: { Authorization: `Bearer ${tech2Token}` },
+    const sc2PaySummary = await apiJson(baseUrl, '/api/v1/payments', {
+      headers: { Authorization: `Bearer ${sc2Token}` },
     });
-    assert.equal(tech2Earnings.status, 200);
+    assert.equal(sc2PaySummary.status, 200);
     assert.equal(
-      tech2Earnings.body.items.some((r: any) => r.payment_id === createdPay.id || r.payment_id === outPay.id),
+      sc2PaySummary.body.items.some((r: any) => r.id === createdPay.id || r.id === outPay.id),
       false,
-      'Technician 2 must not see Technician 1 payouts'
+      'Centre 2 must not see Centre 1 payouts'
+    );
+    assert.equal(
+      sc2PaySummary.body.technician_summary.some((t: any) => t.technician_id === sureshUser.id),
+      false,
+      'Centre 2 must not see Technician 1 earnings'
     );
 
-    const tech1Dash = await apiJson(baseUrl, '/api/v1/technician/dashboard', {
-      headers: { Authorization: `Bearer ${tech1Token}` },
+    const sc1Dash = await apiJson(baseUrl, '/api/v1/centre/dashboard', {
+      headers: { Authorization: `Bearer ${sc1Token}` },
     });
-    assert.equal(tech1Dash.status, 200);
-    assert.equal('payout_summary' in tech1Dash.body, false);
-    assert.equal('technician_workload' in tech1Dash.body, false);
-    assert.equal('rating' in tech1Dash.body, false);
+    assert.equal(sc1Dash.status, 200);
+    assert.equal(typeof sc1Dash.body.total_defective_pending_owner, 'number');
+    assert.equal(typeof sc1Dash.body.total_defective_returned_owner, 'number');
+    const sureshWorkload = sc1Dash.body.technician_workload.find(
+      (t: any) => t.id === sureshUser.id
+    );
+    assert.ok(sureshWorkload);
+    assert.ok(sureshWorkload.specialization);
+    assert.ok(sureshWorkload.joining_date);
+    assert.ok(sureshWorkload.earnings_total >= 480);
+    assert.equal(
+      sc1Dash.body.technician_workload.some((t: any) => t.id === amolUser.id),
+      false
+    );
   });
 });

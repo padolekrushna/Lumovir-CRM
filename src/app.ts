@@ -2,6 +2,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { checkSupabaseConnection } from './db/supabase.js';
+import { scheduleSupabaseSync } from './db/supabaseSync.js';
 import { HttpError } from './logic.js';
 import { authRouter } from './routes/authRoutes.js';
 import {
@@ -30,12 +32,41 @@ export function createApp() {
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true }));
 
-  app.get('/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'lumovir-crm-backend' });
+  app.use((req, res, next) => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.path.startsWith('/api/v1/')) {
+      res.on('finish', () => {
+        if (res.statusCode < 400) {
+          scheduleSupabaseSync();
+        }
+      });
+    }
+    next();
   });
 
-  app.get('/api/v1/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'lumovir-crm-backend' });
+  app.get('/health', async (_req, res) => {
+    const conn = await checkSupabaseConnection();
+    res.json({
+      status: 'ok',
+      service: 'lumovir-crm-backend',
+      database: conn.connected
+        ? 'supabase-connected'
+        : conn.configured
+          ? 'supabase-error'
+          : 'in-memory-fallback',
+    });
+  });
+
+  app.get('/api/v1/health', async (_req, res) => {
+    const conn = await checkSupabaseConnection();
+    res.json({
+      status: 'ok',
+      service: 'lumovir-crm-backend',
+      database: conn.connected
+        ? 'supabase-connected'
+        : conn.configured
+          ? 'supabase-error'
+          : 'in-memory-fallback',
+    });
   });
 
   app.use('/api/v1/auth', authRouter);

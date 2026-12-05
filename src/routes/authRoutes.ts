@@ -14,8 +14,6 @@ export const authRouter = Router();
 const ROLE_LABELS: Record<string, string> = {
   owner: 'Owner / Super Admin',
   centre_admin: 'Service Centre Manager',
-  technician: 'Field Technician',
-  customer_care: 'Customer Care Desk',
 };
 
 function staffResponse(user: (typeof db.staffUsers)[number]) {
@@ -49,6 +47,7 @@ authRouter.get('/status', (_req, res) => {
     auth_bypass: AUTH_BYPASS,
     owner_claimed: isOwnerClaimed(),
     auth_mode: 'password',
+    allowed_roles: ['owner', 'centre_admin'],
   });
 });
 
@@ -61,6 +60,13 @@ authRouter.post('/staff/login', (req, res) => {
   if (!user) {
     logActivity(identifier || 'unknown', 'unknown', 'Failed staff login attempt');
     res.status(401).json({ detail: 'Invalid User ID, Email, Mobile, or Password' });
+    return;
+  }
+  if (user.role !== 'owner' && user.role !== 'centre_admin') {
+    res.status(403).json({
+      detail:
+        'Only Owner / Super Admin and Service Centre Manager accounts can sign in. Service Centre Managers operate technician field work on their behalf.',
+    });
     return;
   }
   if (user.is_blocked) {

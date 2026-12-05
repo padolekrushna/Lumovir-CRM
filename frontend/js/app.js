@@ -102,8 +102,6 @@
   function roleHome(role) {
     if (role === 'owner') return '#/app/dashboard';
     if (role === 'centre_admin') return '#/app/centre-dashboard';
-    if (role === 'technician') return '#/app/tech-jobs';
-    if (role === 'customer_care') return '#/app/care';
     return '#/';
   }
 
@@ -214,14 +212,6 @@
       links.push({ h: '#/app/stock', t: 'Centre Stock & Returns' });
       links.push({ h: '#/app/replacements', t: 'Replacement Requests' });
       links.push({ h: '#/app/payments', t: 'Payouts & Statements' });
-    } else if (role === 'technician') {
-      links.push({ sec: 'Field Engineer' });
-      links.push({ h: '#/app/tech-jobs', t: 'My Field Dashboard' });
-    } else if (role === 'customer_care') {
-      links.push({ sec: 'Call & Support Desk' });
-      links.push({ h: '#/app/care', t: 'Search & Call Desk' });
-      links.push({ h: '#/app/complaints', t: 'Complaints Directory' });
-      links.push({ h: '#/app/warranties', t: 'Warranty Lookup' });
     }
 
     var currentSec = 'Workspace';
@@ -240,7 +230,7 @@
       '<div class="staff">' +
       '<aside class="sidebar" aria-label="Workspace Navigation">' +
       '<a href="#/" class="brand"><img src="assets/logo.svg" alt=""><span>LUMOVIR<small>' + esc(role.replace(/_/g, ' ')) + '</small></span></a>' +
-      '<nav>' + navHtml + '<div class="nav-section">Public Site</div><a href="#/">Public Homepage</a><a href="#/track">Track &amp; Warranty</a></nav>' +
+      '<nav>' + navHtml + '</nav>' +
       '<div class="user-box">' +
       '<b>' + esc(ws.name) + '</b>' +
       '<div class="small" style="color:#94A3B8">' + esc((ws.user_code ? ws.user_code + ' · ' : '') + (ws.centre_name || role.replace(/_/g, ' '))) + '</div>' +
@@ -279,7 +269,7 @@
       '<span aria-hidden="true">·</span>' +
       '<span><strong>72h / 96h</strong> PIN-Routed SLAs</span>' +
       '<span aria-hidden="true">·</span>' +
-      '<span><strong>4</strong> Role Dashboards</span>' +
+      '<span><strong>2</strong> Operational Portals</span>' +
       '<span aria-hidden="true">·</span>' +
       '<span><strong>12</strong> Audit &amp; Payout Reports</span>' +
       '</div>' +
@@ -288,9 +278,9 @@
       '<div class="preview-head"><strong>Service Operations Architecture</strong><span>Synchronized Across Roles</span></div>' +
       '<div class="preview-rows">' +
       '<div class="preview-row"><div><div class="pr-title">Product &amp; Serial Batch Registry</div><div class="pr-sub">Product &rsaquo; Range &rsaquo; Model drill-down &amp; atomic OEM batches</div></div><div class="pr-val">6-digit seq</div></div>' +
-      '<div class="preview-row"><div><div class="pr-title">PIN-Based Auto-Assignment</div><div class="pr-sub">Automatic branch routing, SLA clocks &amp; manual queue sync</div></div><div class="pr-val">72h / 96h</div></div>' +
-      '<div class="preview-row"><div><div class="pr-title">Closed-Loop Spare Ledger</div><div class="pr-sub">Warehouse &rarr; Centre &rarr; Technician &rarr; Defective return</div></div><div class="pr-val">Good / Def</div></div>' +
-      '<div class="preview-row"><div><div class="pr-title">Happy Code &amp; Payout Settlement</div><div class="pr-sub">SMS/WhatsApp 6-digit closure triggers branch payout &amp; A/B/C rating</div></div><div class="pr-val">Rs.180 / 300</div></div>' +
+      '<div class="preview-row"><div><div class="pr-title">PIN-Based Auto-Assignment</div><div class="pr-sub">Complaints route directly to the mapped Service Centre by PIN</div></div><div class="pr-val">72h / 96h</div></div>' +
+      '<div class="preview-row"><div><div class="pr-title">Closed-Loop Spare Ledger</div><div class="pr-sub">Warehouse &rarr; Centre &rarr; Tech Site Repair &rarr; Defective Return</div></div><div class="pr-val">Good / Def</div></div>' +
+      '<div class="preview-row"><div><div class="pr-title">Happy Code &amp; Payout Settlement</div><div class="pr-sub">SMS/WhatsApp 6-digit closure triggers branch &amp; technician split</div></div><div class="pr-val">Rs.180 / 300</div></div>' +
       '</div>' +
       '<div class="preview-foot"><span>Unified Self-Service Lookup · Complaints &amp; Certificates</span><a href="#/track?tab=warranty" class="btn small amber">Check Warranty Status</a></div>' +
       '</aside>' +
@@ -300,14 +290,14 @@
       '<div class="hub-card"><div class="hub-kicker">Customer Intake</div><h3>Register Product Warranty</h3><p>Validate serial authenticity, record dealer location &amp; purchase date, attach 3 proofs, and download your QR certificate PDF.</p><div class="hub-card-actions"><a href="#/warranty" class="btn small secondary">Open Warranty Form</a></div></div>' +
       '<div class="hub-card"><div class="hub-kicker">Service Intake</div><h3>Raise a Service Complaint</h3><p>Supports registered units and valid unregistered serials with dealer proof, fault media attachments, and automatic PIN routing.</p><div class="hub-card-actions"><a href="#/complaint" class="btn small secondary">Raise Complaint</a></div></div>' +
       '<div class="hub-card"><div class="hub-kicker">Unified Lookup</div><h3>Track Complaint &amp; Warranty</h3><p>Inspect live repair milestones by complaint number or look up active warranty coverage, motor/electrical terms, and PDF certificate.</p><div class="hub-card-actions"><a href="#/track" class="btn small secondary">Track Complaint</a><a href="#/track?tab=warranty" class="btn small ghost">Check Warranty</a></div></div>' +
-      '<div class="hub-card"><div class="hub-kicker">Role Workspaces</div><h3>Staff CRM Operations</h3><p>Sign in with your assigned User ID or Email and Password to open Owner, Centre Manager, Technician, or Customer Care dashboards.</p><div class="hub-card-actions"><a href="#/staff-login" class="btn small">Staff Sign In</a></div></div>' +
+      '<div class="hub-card"><div class="hub-kicker">Role Workspaces</div><h3>Staff CRM Operations</h3><p>Sign in with your assigned User ID or Email and Password to open Owner / Super Admin or Service Centre Manager dashboards.</p><div class="hub-card-actions"><a href="#/staff-login" class="btn small">Staff Sign In</a></div></div>' +
       '</section>' +
-      '<div class="section-header"><h2>End-to-End Service Workflow</h2><span>Synchronized from intake to verified payout</span></div>' +
+      '<div class="section-header"><h2>End-to-End Service Workflow</h2><span>Synchronized from intake to defective spare return &amp; payout</span></div>' +
       '<section class="lifecycle-grid">' +
-      '<div class="lifecycle-item"><div class="lc-title">01. PIN Auto-Routing</div><p class="lc-desc">Incoming complaints resolve by customer PIN to the mapped Service Centre with local or outside SLA timers.</p></div>' +
-      '<div class="lifecycle-item"><div class="lc-title">02. Technician Dispatch</div><p class="lc-desc">Centre managers assign field technicians, track active workload, and issue spare parts directly to engineers.</p></div>' +
-      '<div class="lifecycle-item"><div class="lc-title">03. Report &amp; Parts Sync</div><p class="lc-desc">Service reports deduct technician/branch parts cleanly, log defective returns, and issue a 6-digit Happy Code.</p></div>' +
-      '<div class="lifecycle-item"><div class="lc-title">04. Closure &amp; Settlement</div><p class="lc-desc">Happy Code verification closes the ticket, generates the centre payout record, and updates monthly ratings.</p></div>' +
+      '<div class="lifecycle-item"><div class="lc-title">01. PIN Auto-Routing</div><p class="lc-desc">Incoming complaints route directly by customer PIN to the mapped Service Centre and show in Owner oversight.</p></div>' +
+      '<div class="lifecycle-item"><div class="lc-title">02. Technician Dispatch</div><p class="lc-desc">Centre managers assign branch technicians and mark customer site visits In Progress from one workspace.</p></div>' +
+      '<div class="lifecycle-item"><div class="lc-title">03. Spares &amp; Defective Sync</div><p class="lc-desc">Replacement components deduct Centre/Tech stock cleanly, log defective parts back to Centre, and send Happy Code.</p></div>' +
+      '<div class="lifecycle-item"><div class="lc-title">04. Closure &amp; Defective Return</div><p class="lc-desc">Happy Code closes the ticket &amp; splits payouts; Service Centres return defective spares back to Owner Warehouse.</p></div>' +
       '</section>'
     );
     document.getElementById('home-guide-btn').onclick = downloadBlueprintPdf;
@@ -323,10 +313,8 @@
     }
 
     var roleDefs = [
-      { id: 'owner', title: 'Owner / Super Admin', sub: 'Full platform & warehouse control', hint: 'LUM-OWN-001 or owner email', scope: 'Product/model catalog, serial batches, centres, PIN routing, spare dispatch, payouts, replacements, reports & backups.' },
-      { id: 'centre_admin', title: 'Service Centre Manager', sub: 'Branch dispatch, team & stock', hint: 'LUM-SC-001 or centre email', scope: 'Branch complaints, PIN coverage, technician assignment, spare requests, defective returns & payout statements.' },
-      { id: 'technician', title: 'Field Technician', sub: 'Assigned visits & Happy Code', hint: 'LUM-TECH-001 or technician email', scope: 'Personal assigned jobs, SLA timers, held spare consumption, defective handbacks, service reports & Happy Code closure.' },
-      { id: 'customer_care', title: 'Customer Care Desk', sub: 'Call search & phone intake', hint: 'LUM-CARE-001 or care email', scope: 'Cross-customer serial/mobile/complaint lookup, phone warranty & complaint registration, and SLA delay notes.' }
+      { id: 'owner', title: 'Owner / Super Admin', sub: 'Catalog, stock dispatch, resolution & payouts', hint: 'LUM-OWN-001 or owner email', scope: 'Product/model catalog, serial batches, centres & PIN mapping, spare dispatch & defective returns, read-only complaint arrival/resolution tracker, payouts & reports.' },
+      { id: 'centre_admin', title: 'Service Centre Manager', sub: 'Branch dispatch, field repairs, spares & payouts', hint: 'LUM-SC-001 or centre email', scope: 'Receives PIN-routed complaints, assigns technicians, logs site visits, spare parts & defective collection on behalf of technicians, closes via Happy Code & returns defectives.' }
     ];
     var selectedRole = 'owner';
 
@@ -336,7 +324,7 @@
       '<div class="card" id="login-card" style="margin-bottom:0">' +
       '<div class="crm-kicker">Direct Workspace Authentication</div>' +
       '<h2>Staff Operations Sign In</h2>' +
-      '<p class="small muted">Select your assigned role, enter your User ID or Email ID and Password, and launch your workspace directly.</p>' +
+      '<p class="small muted">Select Owner / Super Admin or Service Centre Manager, enter your User ID or Email ID and Password, and launch your workspace.</p>' +
       '<div class="role-tabs" role="tablist" aria-label="Select Role">' +
       roleDefs.map(function (r) {
         return '<button type="button" class="role-tab' + (r.id === selectedRole ? ' active' : '') + '" data-rpick="' + r.id + '" role="tab" aria-selected="' + (r.id === selectedRole ? 'true' : 'false') + '">' +
@@ -356,8 +344,8 @@
       '<aside class="auth-scope-panel" aria-label="Role Access Scope">' +
       '<div>' +
       '<div class="crm-kicker" style="color:#93C5FD;margin-bottom:6px">Role-Based Access Control</div>' +
-      '<h3>Synchronized CRM Permissions</h3>' +
-      '<p class="small" style="color:#CBD5E1">Every sign-in issues a role-scoped session token ensuring strict isolation across Owner, Branch Managers, Field Technicians, and Customer Care.</p>' +
+      '<h3>Two Operational Portals</h3>' +
+      '<p class="small" style="color:#CBD5E1">Every sign-in issues a role-scoped session token separating Owner governance &amp; warehouse oversight from Service Centre field repair execution.</p>' +
       '<div class="scope-list">' +
       roleDefs.map(function (r) {
         return '<div class="scope-item' + (r.id === selectedRole ? ' selected' : '') + '" data-rscope="' + r.id + '">' +
@@ -365,7 +353,7 @@
           '<div class="sc-desc">' + esc(r.scope) + '</div></div>';
       }).join('') +
       '</div></div>' +
-      '<div class="scope-foot">Credentials are provisioned and reset by the Owner under <b>Staff &amp; Technicians</b> or inside each Service Centre.</div>' +
+      '<div class="scope-foot">Service Centre credentials are managed under <b>Centres, PINs &amp; Dealers</b>; branch technicians are managed inside each Service Centre workspace.</div>' +
       '</aside>' +
       '</div></div>'
     );
@@ -432,13 +420,9 @@
   }
 
   // ---------- 2. WARRANTY REGISTRATION ----------
-  async function renderWarrantyForm(params) {
-    params = params || {};
-    var u = Api.getUser();
-    var isCareChannel = u && (u.role === 'customer_care' || u.role === 'owner') && params.channel === 'phone';
+  async function renderWarrantyForm() {
     renderPublicShell('#/warranty', 'Register Warranty',
       '<div class="container narrow" style="padding:0"><div class="card">' +
-      (isCareChannel ? '<div class="callout" style="margin-top:0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><span>Logging via <b>Customer Care Phone Channel</b> (' + esc(u.name) + ')</span><a href="#/app/care" class="btn small secondary">Back to Care Desk</a></div>' : '') +
       '<h2>Product Warranty Registration</h2>' +
       '<p class="small muted">Enter serial number (example unregistered serial: <code class="mono">LUM-PR-BCF-261116-0005</code> or <code class="mono">LUM-PR-MCF-261118-0003</code>) to calculate product-specific warranty coverage and issue your QR PDF certificate.</p>' +
       '<div id="w-msg"></div>' +
@@ -457,14 +441,15 @@
       '<fieldset><legend>3. Customer Contact &amp; Address</legend>' +
       '<div class="form-row"><div class="field"><label for="w-name">Full Name *</label><input id="w-name" name="customer_name" type="text" required><div class="field-error"></div></div>' +
       '<div class="field"><label for="w-mob">Mobile Number *</label><input id="w-mob" name="mobile" type="tel" required placeholder="9876500010"><div class="field-error"></div></div></div>' +
-      '<div class="form-row cols-3"><div class="field"><label for="w-city">City *</label><input id="w-city" name="city" type="text" required><div class="field-error"></div></div>' +
+      '<div class="form-row"><div class="field"><label for="w-pin">PIN Code (6-digit) *</label><input id="w-pin" name="pin_code" type="text" required placeholder="414001" maxlength="6"><div class="field-error"></div></div>' +
+      '<div id="w-pin-note" class="small muted" style="align-self:center"></div></div>' +
+      '<div class="form-row cols-3"><div class="field"><label for="w-city">City / Village *</label><input id="w-city" name="city" type="text" required><div class="field-error"></div></div>' +
       '<div class="field"><label for="w-dist">District</label><input id="w-dist" name="district" type="text"></div>' +
-      '<div class="field"><label for="w-pin">PIN Code *</label><input id="w-pin" name="pin_code" type="text" required placeholder="414001"><div class="field-error"></div></div></div>' +
-      '<div class="field"><label for="w-house">House / Street Address</label><input id="w-house" name="house" type="text"></div>' +
+      '<div class="field"><label for="w-state">State</label><input id="w-state" name="state" type="text" placeholder="Maharashtra"></div></div>' +
+      '<div class="field"><label for="w-house">House / Street Address *</label><input id="w-house" name="house" type="text" required placeholder="House No, Street, Area"><div class="field-error"></div></div>' +
       '</fieldset>' +
-      '<fieldset><legend>4. Three Compulsory Proof Photos</legend>' +
-      '<div class="form-row cols-3">' +
-      '<div class="field file-box"><label for="w-p1">Product Photo *</label><input id="w-p1" name="photo_product" type="file" accept="image/*" required><div class="field-error"></div></div>' +
+      '<fieldset><legend>4. Two Compulsory Proof Photos</legend>' +
+      '<div class="form-row cols-2">' +
       '<div class="field file-box"><label for="w-p2">Serial Label Photo *</label><input id="w-p2" name="photo_serial" type="file" accept="image/*" required><div class="field-error"></div></div>' +
       '<div class="field file-box"><label for="w-p3">Warranty Card / Invoice *</label><input id="w-p3" name="photo_card" type="file" accept="image/*" required><div class="field-error"></div></div>' +
       '</div></fieldset>' +
@@ -477,28 +462,58 @@
       if (dl) dl.innerHTML = Api.itemsOf(d).items.map(function (x) { return '<option value="' + esc(x.name) + '">'; }).join('');
     }).catch(function () {});
 
-    document.getElementById('w-check').onclick = async function () {
+    async function verifyWarrantySerial(silentEmpty) {
       var sn = document.getElementById('w-serial').value.trim();
       var info = document.getElementById('w-serial-info');
-      if (!sn) { showAlert(info, 'Please enter a serial number', 'error'); return; }
+      if (!sn) { if (!silentEmpty) showAlert(info, 'Please enter a serial number', 'error'); return; }
       try {
         var r = await Api.get('/api/v1/public/serial/check', { serial: sn });
-        if (r.registered) showAlert(info, r.product_name + ' (' + r.model_name + ') is already registered under warranty.', 'info');
-        else showAlert(info, 'Valid unregistered unit: ' + r.product_name + ' — ' + r.model_name + '. Ready for registration.', 'success');
-      } catch (e) { showAlert(info, e.message, 'error'); }
-    };
+        var label = r.product_name + (r.range_name ? ' · ' + r.range_name : '') + ' (' + r.model_name + ')';
+        if (r.registered) showAlert(info, label + ' is already registered under warranty.', 'info');
+        else showAlert(info, 'Valid unregistered unit: ' + label + (r.warranty_months ? ' · ' + r.warranty_months + ' mo warranty' : '') + '. Ready for registration.', 'success');
+      } catch (e) { if (!silentEmpty) showAlert(info, e.message, 'error'); }
+    }
+
+    var wSerialTimer = null;
+    document.getElementById('w-serial').addEventListener('input', function () {
+      clearTimeout(wSerialTimer);
+      var val = this.value.trim();
+      if (val.length >= 15) {
+        wSerialTimer = setTimeout(function () { verifyWarrantySerial(true); }, 350);
+      }
+    });
+    document.getElementById('w-check').onclick = function () { verifyWarrantySerial(false); };
+
+    var wPinTimer = null;
+    document.getElementById('w-pin').addEventListener('input', function () {
+      clearTimeout(wPinTimer);
+      var pin = this.value.trim();
+      var noteEl = document.getElementById('w-pin-note');
+      if (!/^\d{6}$/.test(pin)) { if (noteEl) noteEl.innerHTML = ''; return; }
+      wPinTimer = setTimeout(async function () {
+        try {
+          var g = await Api.get('/api/v1/public/pincode/' + encodeURIComponent(pin));
+          if (g.city) document.getElementById('w-city').value = g.city;
+          if (g.district) document.getElementById('w-dist').value = g.district;
+          if (g.state) document.getElementById('w-state').value = g.state;
+          if (noteEl) {
+            noteEl.innerHTML = 'PIN <b>' + esc(pin) + '</b> resolved: ' + esc([g.city, g.district, g.state].filter(Boolean).join(', ')) +
+              (g.mapped && g.centre_name ? ' · Covered by <b>' + esc(g.centre_name) + '</b>' : '');
+          }
+        } catch (e) {}
+      }, 220);
+    });
 
     var form = document.getElementById('w-form');
     form.onsubmit = async function (ev) {
       ev.preventDefault();
       var msg = document.getElementById('w-msg');
-      if (!validateForm(form)) { showAlert(msg, 'Please fill all required fields and attach all 3 photos.', 'error'); return; }
+      if (!validateForm(form)) { showAlert(msg, 'Please fill all required fields and attach compulsory proof photos.', 'error'); return; }
       var btn = document.getElementById('w-submit');
       btn.disabled = true; btn.textContent = 'Registering…';
       try {
         var fd = new FormData(form);
-        var endpoint = isCareChannel ? '/api/v1/care/warranty' : '/api/v1/public/warranty/register';
-        var res = await Api.post(endpoint, fd);
+        var res = await Api.post('/api/v1/public/warranty/register', fd);
         var certUrl = Api.base() + '/api/v1/public/warranty/certificate/' + encodeURIComponent(res.serial_no) + '.pdf';
         msg.innerHTML = '<div class="alert-box success"><b>Warranty Registered!</b> Serial <code class="mono">' + esc(res.serial_no) + '</code> active until <b>' + esc(res.warranty.expiry_date) + '</b>.<div class="mt" style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn small" href="' + certUrl + '" target="_blank">Download Certificate PDF</a> <a class="btn small secondary" href="#/track?tab=warranty&serial=' + encodeURIComponent(res.serial_no) + '">Check Warranty Status</a></div></div>';
         toast('Warranty registered successfully', 'success');
@@ -508,14 +523,10 @@
     };
   }
 
-  // ---------- 3. COMPLAINT REGISTRATION (Website & Customer Care Phone Channel) ----------
-  async function renderComplaintForm(params) {
-    params = params || {};
-    var u = Api.getUser();
-    var isCareChannel = u && (u.role === 'customer_care' || u.role === 'owner') && params.channel === 'phone';
+  // ---------- 3. COMPLAINT REGISTRATION (Public PIN-Routed Intake) ----------
+  async function renderComplaintForm() {
     renderPublicShell('#/complaint', 'Raise Complaint',
       '<div class="container narrow" style="padding:0"><div class="card">' +
-      (isCareChannel ? '<div class="callout" style="margin-top:0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><span>Logging complaint via <b>Customer Care Phone Channel</b> (' + esc(u.name) + ')</span><a href="#/app/care" class="btn small secondary">Back to Care Desk</a></div>' : '') +
       '<h2>Raise a Service Complaint</h2>' +
       '<p class="small muted">Check your serial number first. Already registered warranties auto-fill customer details; unregistered valid serials can also file a complaint by supplying Dealer Name, Dealer Location, and Purchase Date.</p>' +
       '<div id="c-msg"></div>' +
@@ -536,15 +547,17 @@
       '<div class="field"><label for="c-media">Photo or Short Video (optional)</label><input id="c-media" name="media" type="file" accept="image/*,video/*" multiple></div></div>' +
       '<div class="field"><label for="c-ptext">Describe Fault *</label><textarea id="c-ptext" name="problem_text" rows="2" required placeholder="e.g. Fan humming loudly or not rotating"></textarea><div class="field-error"></div></div>' +
       '</fieldset>' +
-      '<fieldset><legend>3. Service Visit Location</legend>' +
+      '<fieldset><legend>3. Service Visit Location &amp; Address</legend>' +
       '<div class="form-row"><div class="field"><label for="c-name">Customer Name *</label><input id="c-name" name="customer_name" type="text" required><div class="field-error"></div></div>' +
       '<div class="field"><label for="c-mob">Registered Mobile *</label><input id="c-mob" name="mobile" type="tel" required><div class="field-error"></div></div></div>' +
-      '<div class="form-row cols-3"><div class="field"><label for="c-city">City *</label><input id="c-city" name="city" type="text" required><div class="field-error"></div></div>' +
+      '<div class="form-row"><div class="field"><label for="c-pin">PIN Code (6-digit) *</label><input id="c-pin" name="pin_code" type="text" required placeholder="414001" maxlength="6"><div class="field-error"></div></div>' +
+      '<div id="c-pin-preview" class="small" style="align-self:center"></div></div>' +
+      '<div class="form-row cols-3"><div class="field"><label for="c-city">City / Village *</label><input id="c-city" name="city" type="text" required><div class="field-error"></div></div>' +
       '<div class="field"><label for="c-dist">District</label><input id="c-dist" name="district" type="text"></div>' +
-      '<div class="field"><label for="c-pin">PIN Code *</label><input id="c-pin" name="pin_code" type="text" required placeholder="414001"><div class="field-error"></div></div></div>' +
-      '<div class="field"><label for="c-house">House / Street / Landmark</label><input id="c-house" name="house" type="text"></div>' +
+      '<div class="field"><label for="c-state">State</label><input id="c-state" name="state" type="text" placeholder="Maharashtra"></div></div>' +
+      '<div class="field"><label for="c-house">House / Street Address *</label><textarea id="c-addr" name="service_address" rows="2" required placeholder="Full House/Flat No, Street, Area, Landmark for technician home visit"></textarea><div class="field-error"></div></div>' +
       '</fieldset>' +
-      '<button type="submit" class="btn block" id="c-submit">' + (isCareChannel ? 'Log Phone Complaint' : 'Submit Complaint') + '</button>' +
+      '<button type="submit" class="btn block" id="c-submit">Submit Complaint</button>' +
       '</form></div></div>'
     );
 
@@ -556,29 +569,71 @@
     }
     loadProblems(null);
 
-    document.getElementById('c-check').onclick = async function () {
+    async function lookupComplaintPin(pin) {
+      var preview = document.getElementById('c-pin-preview');
+      if (!/^\d{6}$/.test(pin)) { if (preview) preview.innerHTML = ''; return; }
+      try {
+        var g = await Api.get('/api/v1/public/pincode/' + encodeURIComponent(pin));
+        if (g.city && !document.getElementById('c-city').value.trim()) document.getElementById('c-city').value = g.city;
+        else if (g.city) document.getElementById('c-city').value = g.city;
+        if (g.district) document.getElementById('c-dist').value = g.district;
+        if (g.state) document.getElementById('c-state').value = g.state;
+        if (preview) {
+          preview.innerHTML = g.mapped && g.centre_name
+            ? '<div class="alert-box info" style="margin-bottom:0">PIN <b>' + esc(pin) + '</b> (' + esc([g.city, g.district, g.state].filter(Boolean).join(', ')) + ') auto-routes to <b>' + esc(g.centre_name) + '</b> (' + esc(g.distance_band) + ' · ' + g.sla_hours + 'h SLA).</div>'
+            : '<div class="alert-box info" style="margin-bottom:0">PIN <b>' + esc(pin) + '</b> (' + esc([g.city, g.district, g.state].filter(Boolean).join(', ')) + ') will enter the Owner assignment queue for centre mapping.</div>';
+        }
+      } catch (e) {}
+    }
+
+    var cPinTimer = null;
+    document.getElementById('c-pin').addEventListener('input', function () {
+      clearTimeout(cPinTimer);
+      var pin = this.value.trim();
+      if (!/^\d{6}$/.test(pin)) {
+        var preview = document.getElementById('c-pin-preview');
+        if (preview) preview.innerHTML = '';
+        return;
+      }
+      cPinTimer = setTimeout(function () { lookupComplaintPin(pin); }, 200);
+    });
+
+    async function checkComplaintSerial(silentEmpty) {
       var sn = document.getElementById('c-serial').value.trim();
       var info = document.getElementById('c-serial-info');
       var unregBox = document.getElementById('c-unreg-fields');
-      if (!sn) { showAlert(info, 'Enter serial number', 'error'); return; }
+      if (!sn) { if (!silentEmpty) showAlert(info, 'Enter serial number', 'error'); return; }
       try {
         var r = await Api.get('/api/v1/public/serial/check', { serial: sn });
         if (r.product_id) loadProblems(r.product_id);
+        var prodLabel = r.product_name + (r.range_name ? ' · ' + r.range_name : '') + ' (' + r.model_name + ')';
         if (r.registered && r.warranty) {
           unregBox.style.display = 'none';
           document.getElementById('c-name').value = r.warranty.customer_name || '';
           document.getElementById('c-mob').value = r.warranty.customer_mobile || '';
+          document.getElementById('c-pin').value = r.warranty.pin_code || '';
           document.getElementById('c-city').value = r.warranty.city || '';
           document.getElementById('c-dist').value = r.warranty.district || '';
-          document.getElementById('c-pin').value = r.warranty.pin_code || '';
-          document.getElementById('c-house').value = r.warranty.house || '';
-          showAlert(info, r.product_name + ' (' + r.model_name + ') — Warranty active until ' + r.warranty.expiry_date, 'success');
+          document.getElementById('c-state').value = r.warranty.state || '';
+          document.getElementById('c-addr').value = r.warranty.house || '';
+          if (r.warranty.pin_code) lookupComplaintPin(String(r.warranty.pin_code));
+          showAlert(info, prodLabel + ' — Warranty active until ' + r.warranty.expiry_date, 'success');
         } else {
           unregBox.style.display = 'block';
-          showAlert(info, r.product_name + ' is valid but unregistered. Fill Dealer Name, Dealer Location & Purchase Date below to proceed.', 'info');
+          showAlert(info, prodLabel + ' is valid but unregistered. Fill Dealer Name, Dealer Location & Purchase Date below to proceed.', 'info');
         }
-      } catch (e) { showAlert(info, e.message, 'error'); }
-    };
+      } catch (e) { if (!silentEmpty) showAlert(info, e.message, 'error'); }
+    }
+
+    var cSerialTimer = null;
+    document.getElementById('c-serial').addEventListener('input', function () {
+      clearTimeout(cSerialTimer);
+      var val = this.value.trim();
+      if (val.length >= 15) {
+        cSerialTimer = setTimeout(function () { checkComplaintSerial(true); }, 350);
+      }
+    });
+    document.getElementById('c-check').onclick = function () { checkComplaintSerial(false); };
 
     var form = document.getElementById('c-form');
     form.onsubmit = async function (ev) {
@@ -589,16 +644,14 @@
       btn.disabled = true; btn.textContent = 'Submitting…';
       try {
         var fd = new FormData(form);
-        var endpoint = isCareChannel ? '/api/v1/care/complaint' : '/api/v1/public/complaint/register';
-        var res = await Api.post(endpoint, fd);
+        var res = await Api.post('/api/v1/public/complaint/register', fd);
         msg.innerHTML = '<div class="alert-box success"><b>Complaint Registered: <span class="mono">' + esc(res.complaint_no) + '</span></b><br>' +
           (res.centre_name ? 'Assigned automatically to <b>' + esc(res.centre_name) + '</b>.' : 'Placed in Owner assignment queue (PIN outside mapped list).') +
-          '<div class="mt" style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn small" href="#/track?no=' + encodeURIComponent(res.complaint_no) + '">Track Live Status</a>' +
-          (isCareChannel ? '<a class="btn small secondary" href="#/app/care">Return to Care Desk</a>' : '') + '</div></div>';
+          '<div class="mt" style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn small" href="#/track?no=' + encodeURIComponent(res.complaint_no) + '">Track Live Status</a></div></div>';
         toast('Complaint ' + res.complaint_no + ' registered', 'success');
       } catch (e) {
         showAlert(msg, e.message, 'error');
-      } finally { btn.disabled = false; btn.textContent = isCareChannel ? 'Log Phone Complaint' : 'Submit Complaint'; }
+      } finally { btn.disabled = false; btn.textContent = 'Submit Complaint'; }
     };
   }
 
@@ -758,13 +811,14 @@
         { lbl: 'Resolved by Centres', val: dash.closed_complaints, hint: 'Happy Code verified closures', h: '#/app/complaints?status=closed' },
         { lbl: 'Replacement Requests', val: dash.replacement_requests, hint: 'Awaiting Owner decision', h: '#/app/replacements' },
         { lbl: 'Net Centre Payouts', val: 'Rs. ' + (dash.centre_payments.net_centre_total != null ? dash.centre_payments.net_centre_total : (dash.centre_payments.pending_amount || 0)), hint: 'Gross Rs.' + (dash.centre_payments.gross_total || 0) + ' − Tech Rs.' + (dash.centre_payments.technician_deduction_total || 0) + ' · Pending Rs.' + (dash.centre_payments.pending_amount || 0), h: '#/app/payments' },
-        { lbl: 'Warehouse / Centre Good', val: dash.warehouse_stock.good + ' / ' + dash.centre_stock.good, hint: 'Defective: ' + dash.warehouse_stock.defective + ' WH · ' + dash.centre_stock.defective + ' SC', h: '#/app/inventory' }
+        { lbl: 'Warehouse / Centre Good', val: dash.warehouse_stock.good + ' / ' + dash.centre_stock.good, hint: 'Pending Def -> Owner: ' + (dash.total_defective_pending_owner != null ? dash.total_defective_pending_owner : dash.centre_stock.defective) + ' · Returned: ' + (dash.total_defective_returned_owner != null ? dash.total_defective_returned_owner : (dash.centre_stock.defective_returned_owner || 0)) + ' · WH Def: ' + dash.warehouse_stock.defective, h: '#/app/inventory' }
       ];
 
       var perfRows = (dash.centre_performance || []).map(function (p) {
         var b = p.rating_breakdown || {};
-        return '<tr><td><b>' + esc(p.centre_name) + '</b><div class="sub">' + esc(p.city || '') + ' · ' + (p.pins_count || 0) + ' PINs</div></td>' +
-          '<td class="tnum">' + p.total + '</td><td class="tnum strong" style="color:var(--green)">' + p.closed + '</td><td class="tnum">' + p.pending + '</td>' +
+        return '<tr><td><button type="button" class="btn-link" data-dash-cid="' + p.centre_id + '">' + esc(p.centre_name) + '</button><div class="sub">' + esc(p.city || '') + ' · ' + (p.pins_count || 0) + ' PINs</div></td>' +
+          '<td class="tnum">' + (p.arrived || 0) + '</td><td class="tnum">' + (p.in_repair || 0) + '</td><td class="tnum">' + (p.awaiting_happy_code || 0) + '</td>' +
+          '<td class="tnum strong" style="color:var(--green)">' + p.closed + '</td>' +
           '<td><b>' + esc(p.rating_score) + '</b> ' + badge('Grade ' + p.rating_grade, p.rating_grade === 'A' ? 'green' : p.rating_grade === 'B' ? 'amber' : 'red') +
           '<div class="sub">FB ' + (b.feedback_score || 0) + '% · SLA ' + (b.resolution_time_score || 0) + '% · Pend ' + (b.pending_complaints_score || 0) + '% · Ret ' + (b.spare_parts_return_score || 0) + '%</div></td></tr>';
       }).join('');
@@ -803,11 +857,14 @@
         '<div class="card"><h3>Complaint Status Pipeline</h3><div class="chart-wrap">' + stSvg + '</div></div>' +
         '</div>' +
         '<div class="panel-row">' +
-        '<div class="card"><h3>Centre Resolution &amp; 4-Pillar Monthly Ratings</h3><div class="table-wrap"><table><thead><tr><th>Centre &amp; PINs</th><th>Total</th><th>Resolved</th><th>Open</th><th>Monthly Score (40/25/20/15)</th></tr></thead><tbody>' + perfRows + '</tbody></table></div></div>' +
+        '<div class="card"><h3>Centre-wise Complaint Arrival &amp; Ratings</h3><div class="table-wrap"><table><thead><tr><th>Centre &amp; PINs</th><th>Arrived</th><th>In Repair</th><th>Happy Code</th><th>Resolved</th><th>Score (40/25/20/15)</th></tr></thead><tbody>' + perfRows + '</tbody></table></div></div>' +
         '<div class="card"><h3>Operational Alerts (Click to Inspect)</h3>' + alHtml + '</div>' +
         '</div>';
 
       body.querySelectorAll('[data-nav]').forEach(function (el) { el.onclick = function () { location.hash = el.dataset.nav; }; });
+      body.querySelectorAll('[data-dash-cid]').forEach(function (el) {
+        el.onclick = function () { location.hash = '#/app/complaints?centre_id=' + el.dataset.dashCid; };
+      });
       body.querySelector('#df-apply').onclick = function () {
         STATE.dashFilters = {
           period: body.querySelector('#df-period').value,
@@ -890,12 +947,12 @@
         var totalOpen = centres.reduce(function (s, ce) { return s + (ce.open_complaints_count || 0); }, 0);
         ownerHeader =
           '<div class="callout" style="margin-top:0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">' +
-          '<div><b>PIN Auto-Routing Active:</b> Every complaint registered with a customer PIN goes directly to that PIN\'s Service Centre Manager to dispatch a technician and close via Happy Code. Monitor centre-wise resolution totals here (<b class="tnum">' + totalResolved + ' resolved</b> · <b class="tnum">' + totalOpen + ' open</b> across branches).</div>' +
+          '<div><b>PIN Auto-Routing Oversight (Read-Only):</b> Complaints route automatically by customer PIN to the assigned Service Centre Manager. Owner monitors arrived, in-repair, and resolved counts per centre (<b class="tnum">' + totalResolved + ' resolved</b> · <b class="tnum">' + totalOpen + ' open</b>); only Service Centres dispatch technicians and close repairs.</div>' +
           '<a href="#/app/centres" class="btn small secondary">Manage Centre PINs</a></div>' +
           '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">' +
-          '<h3 style="margin:0">Centre-wise Complaint Resolution Summary</h3>' +
-          (curCentre ? '<button type="button" class="btn ghost small" id="cs-clear-c">Show All Centres</button>' : '<span class="small muted">Click any centre to filter tickets</span>') +
-          '</div><div class="table-wrap"><table><thead><tr><th>Service Centre</th><th>Assigned PINs</th><th>Resolved (Closed)</th><th>Open at Centre</th><th>Total Handled</th></tr></thead><tbody>' +
+          '<h3 style="margin:0">Centre-wise Complaint Arrival &amp; Resolution Summary</h3>' +
+          (curCentre ? '<button type="button" class="btn ghost small" id="cs-clear-c">Show All Centres</button>' : '<span class="small muted">Click any centre to filter arrived &amp; resolved tickets</span>') +
+          '</div><div class="table-wrap"><table><thead><tr><th>Service Centre</th><th>Assigned PINs</th><th>Resolved (Closed)</th><th>Arrived / Open</th><th>Total Handled</th></tr></thead><tbody>' +
           centres.map(function (ce) {
             var resCount = ce.closed_complaints_count || 0;
             var openCount = ce.open_complaints_count || 0;
@@ -908,7 +965,19 @@
           }).join('') + '</tbody></table></div></div>';
       }
 
-      var toolbar = '<div class="card"><div class="toolbar">' +
+      var centreTabs = !isOwner ? '<div class="tabs">' +
+        [
+          ['', 'All Branch Tickets'],
+          ['centre_assigned', '1. Arrived (Needs Tech)'],
+          ['technician_assigned', '2. Tech Assigned'],
+          ['in_progress', '3. In Progress / Spares'],
+          ['service_completed', '4. Awaiting Happy Code'],
+          ['closed', '5. Closed']
+        ].map(function (t) {
+          return '<button type="button" class="' + (curStatus === t[0] ? 'active' : '') + '" data-cs-tab="' + t[0] + '">' + esc(t[1]) + '</button>';
+        }).join('') + '</div>' : '';
+
+      var toolbar = '<div class="card">' + centreTabs + '<div class="toolbar">' +
         '<div class="field"><label for="cs-q">Search</label><input id="cs-q" type="text" value="' + esc(curSearch) + '" placeholder="Complaint, Serial, Mobile, Name"></div>' +
         '<div class="field"><label for="cs-st">Status</label><select id="cs-st"><option value="">All Statuses</option>' +
         ['pending', 'unassigned', 'registered', 'centre_assigned', 'technician_assigned', 'in_progress', 'service_completed', 'closed', 'reopened', 'cancelled'].map(function (s) {
@@ -934,19 +1003,25 @@
           '<a href="#/app/centres" class="btn small secondary">Open Centres &amp; PINs</a></div>'
         : '';
 
-      var tbl = rows.length ? '<div class="table-wrap"><table><thead><tr><th>Complaint</th><th>Customer &amp; PIN</th><th>Product / Serial</th><th>Centre &amp; Technician</th><th>SLA</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+      var tbl = rows.length ? '<div class="table-wrap"><table><thead><tr><th>Complaint</th><th>Customer, Address &amp; PIN</th><th>Product / Serial</th><th>Centre &amp; Technician</th><th>SLA</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
         rows.map(function (c) {
-          var btnLbl = isOwner ? (c.centre_id ? 'Inspect' : 'Assign Centre') : 'Manage';
+          var btnLbl = isOwner
+            ? (c.centre_id ? 'Inspect' : 'Assign Centre')
+            : (c.status === 'centre_assigned' ? 'Assign Tech' : c.status === 'service_completed' ? 'Verify Happy Code' : c.status === 'closed' ? 'View' : 'Update Repair');
+          var addrLine = c.service_address || [c.house, c.area, c.city].filter(Boolean).join(', ');
           return '<tr><td><b class="mono">' + esc(c.complaint_no) + '</b><div class="sub">Via ' + esc(c.created_via) + ' · ' + fmtDate(c.created_at) + '</div></td>' +
-            '<td>' + esc(c.customer_name) + '<div class="sub">' + esc(c.customer_mobile) + ' · PIN ' + esc(c.pin_code || '—') + '</div></td>' +
+            '<td><b>' + esc(c.customer_name) + '</b> · ' + esc(c.customer_mobile) + '<div class="sub">' + esc(addrLine ? addrLine + ' · ' : '') + 'PIN ' + esc(c.pin_code || '—') + '</div></td>' +
             '<td>' + esc(c.product_name || '—') + '<div class="sub mono">' + esc(c.serial_no) + '</div></td>' +
             '<td>' + esc(c.centre_name || 'Unassigned') + '<div class="sub">' + esc(c.technician_name || 'Pending branch dispatch') + '</div></td>' +
             '<td>' + (c.sla_overdue ? badge('Overdue', 'red') : badge((c.sla_remaining_hours != null ? c.sla_remaining_hours + 'h left' : c.sla_hours + 'h'), 'grey')) + '</td>' +
             '<td>' + statusBadge(c.status) + '</td>' +
-            '<td><button type="button" class="btn small secondary" data-open-cid="' + c.id + '">' + btnLbl + '</button></td></tr>';
+            '<td><button type="button" class="btn small ' + (c.status === 'service_completed' && !isOwner ? 'amber' : 'secondary') + '" data-open-cid="' + c.id + '">' + btnLbl + '</button></td></tr>';
         }).join('') + '</tbody></table></div>' : '<div class="card"><div class="empty">No complaints match your filters.</div></div>';
 
       body.innerHTML = ownerHeader + toolbar + unassignedBanner + tbl;
+      body.querySelectorAll('[data-cs-tab]').forEach(function (b) {
+        b.onclick = function () { curStatus = b.dataset.csTab; loadList(); };
+      });
       body.querySelector('#cs-go').onclick = function () {
         curSearch = body.querySelector('#cs-q').value.trim();
         curStatus = body.querySelector('#cs-st').value;
@@ -979,267 +1054,398 @@
   async function openComplaintDetail(cid, onDone) {
     var ws = currentWorkspace();
     var role = ws.role;
-    try {
-      var endpoint = role === 'technician' ? '/api/v1/technician/jobs/' + cid : '/api/v1/complaints/' + cid;
-      var canStock = role === 'owner' || role === 'centre_admin' || role === 'technician';
-      var [c, centresRes, usersRes, partsRes, techDashRes] = await Promise.all([
-        Api.get(endpoint),
-        role === 'owner' ? Api.get('/api/v1/centres').catch(function () { return { items: [] }; }) : Promise.resolve({ items: [] }),
-        role === 'owner' ? Api.get('/api/v1/users').catch(function () { return { items: [] }; }) : role === 'centre_admin' ? Api.get('/api/v1/centre/technicians').catch(function () { return { items: [] }; }) : Promise.resolve({ items: [] }),
-        canStock ? Api.get('/api/v1/stock/parts').catch(function () { return { items: [] }; }) : Promise.resolve({ items: [] }),
-        role === 'technician' ? Api.get('/api/v1/technician/dashboard').catch(function () { return {}; }) : Promise.resolve({})
-      ]);
-      var centres = Api.itemsOf(centresRes).items;
-      var techs = Api.itemsOf(usersRes).items.filter(function (u) {
-        return u.role === 'technician' && (!c.centre_id || u.centre_id === c.centre_id || role === 'owner');
-      });
-      var centreStock = [];
-      if (canStock) {
-        centreStock = c.centre_id
+    var activeStep = null;
+    var m = openModal('Complaint Detail', '<div class="loading"><div class="spinner"></div>Loading complaint workflow…</div>', true);
+
+    async function renderDetail() {
+      try {
+        var [c, centresRes, usersRes, partsRes, centreDashRes] = await Promise.all([
+          Api.get('/api/v1/complaints/' + cid),
+          role === 'owner' ? Api.get('/api/v1/centres').catch(function () { return { items: [] }; }) : Promise.resolve({ items: [] }),
+          role === 'centre_admin' ? Api.get('/api/v1/centre/technicians').catch(function () { return { items: [] }; }) : Promise.resolve({ items: [] }),
+          Api.get('/api/v1/stock/parts').catch(function () { return { items: [] }; }),
+          role === 'centre_admin' ? Api.get('/api/v1/centre/dashboard').catch(function () { return {}; }) : Promise.resolve({})
+        ]);
+
+        var titleEl = m.querySelector('h2');
+        if (titleEl) titleEl.textContent = 'Complaint Detail — ' + c.complaint_no;
+        var modalBodyStart = m.querySelector('#cd-root');
+        if (!modalBodyStart) {
+          var headerDiv = m.firstElementChild;
+          var root = document.createElement('div');
+          root.id = 'cd-root';
+          while (headerDiv.nextSibling) headerDiv.nextSibling.remove();
+          m.appendChild(root);
+          modalBodyStart = root;
+        }
+
+        var centres = Api.itemsOf(centresRes).items;
+        var techs = Api.itemsOf(usersRes).items.filter(function (u) {
+          return u.role === 'technician' && !u.is_blocked && (!c.centre_id || u.centre_id === c.centre_id);
+        });
+        var allBranchTechs = Api.itemsOf(usersRes).items.filter(function (u) {
+          return u.role === 'technician' && (!c.centre_id || u.centre_id === c.centre_id);
+        });
+
+        var centreStock = c.centre_id
           ? Api.itemsOf(await Api.get('/api/v1/stock/centre/' + c.centre_id).catch(function () { return { items: [] }; })).items
           : Api.itemsOf(partsRes).items;
-        if (role === 'technician' && techDashRes && Array.isArray(techDashRes.my_spare_parts)) {
-          var heldMap = {};
-          techDashRes.my_spare_parts.forEach(function (mp) { heldMap[mp.part_id] = mp.good_qty || 0; });
-          centreStock = centreStock.map(function (p) {
-            var held = heldMap[p.part_id] || 0;
-            return Object.assign({}, p, {
-              tech_held: held,
-              good_qty: held + (p.good_qty || 0),
-              branch_good: p.good_qty || 0
-            });
+
+        var techAllocs = (centreDashRes && Array.isArray(centreDashRes.tech_allocations)) ? centreDashRes.tech_allocations : [];
+        var techHeldMap = {};
+        if (c.technician_id) {
+          techAllocs.forEach(function (a) {
+            if (Number(a.technician_id) === Number(c.technician_id)) {
+              techHeldMap[a.part_id] = (techHeldMap[a.part_id] || 0) + (a.good_qty || 0);
+            }
           });
         }
-      }
+        centreStock = centreStock.map(function (p) {
+          var tHeld = techHeldMap[p.part_id] || 0;
+          var bGood = p.good_qty || 0;
+          return Object.assign({}, p, { tech_held: tHeld, branch_good: bGood, total_avail: tHeld + bGood });
+        });
 
-      var eventsHtml = (c.events || []).map(function (ev) {
-        return '<li class="done"><div class="t-title">' + esc(ev.step) + '</div><div class="t-date">' + fmtDT(ev.created_at) + ' · ' + esc(ev.actor_name) + ' · ' + esc(ev.note || '') + '</div></li>';
-      }).join('');
-      var partsUsedHtml = (c.part_usages || []).length ? c.part_usages.map(function (u) {
-        return badge((u.part_code ? u.part_code + ' ' : '') + (u.part_name || '') + ' x' + u.qty, 'grey');
-      }).join(' ') : 'None yet';
+        var eventsHtml = (c.events || []).map(function (ev) {
+          return '<li class="done"><div class="t-title">' + esc(ev.step) + '</div><div class="t-date">' + fmtDT(ev.created_at) + ' · ' + esc(ev.actor_name) + ' · ' + esc(ev.note || '') + '</div></li>';
+        }).join('');
 
-      var html =
-        '<div id="cd-msg"></div>' +
-        '<div class="grid cols-2 mb">' +
-        '<div><dl class="kv">' +
-        '<dt>Complaint No</dt><dd><b class="mono">' + esc(c.complaint_no) + '</b> ' + statusBadge(c.status) + '</dd>' +
-        '<dt>Product / Serial</dt><dd>' + esc(c.product_name + ' — ' + c.model_name) + ' (<span class="mono">' + esc(c.serial_no) + '</span>)</dd>' +
-        '<dt>Customer</dt><dd>' + esc(c.customer_name) + ' · ' + esc(c.customer_mobile) + (c.alternate_mobile ? ' (Alt: <b>' + esc(c.alternate_mobile) + '</b>)' : '') + '</dd>' +
-        '<dt>Address &amp; PIN</dt><dd>' + esc([c.house, c.area, c.city, c.district, c.pin_code].filter(Boolean).join(', ')) + '</dd>' +
-        '<dt>Service Centre</dt><dd>' + esc(c.centre_name || 'Unassigned') + ' · Tech: <b>' + esc(c.technician_name || 'Unassigned') + '</b></dd>' +
-        '<dt>Problem</dt><dd>' + esc(c.problem_text || '') + (c.media_urls && c.media_urls.length ? '<div class="sub">Attachments: ' + esc(c.media_urls.join(', ')) + '</div>' : '') + '</dd>' +
-        '<dt>Parts Used</dt><dd>' + partsUsedHtml + '</dd>' +
-        (c.service_report ? '<dt>Service Report</dt><dd>' + esc(c.service_report.problem_found + ' -> ' + c.service_report.work_done) + '</dd>' : '') +
-        (c.delay_reason ? '<dt>Delay Note</dt><dd>' + esc(c.delay_reason) + '</dd>' : '') +
-        '</dl></div>' +
-        '<div><h4>Lifecycle Timeline</h4><ul class="timeline">' + eventsHtml + '</ul></div></div>';
-      html += '<div class="card" style="background:#F8FAFC;margin-bottom:0"><h4>' + (role === 'owner' ? 'Audit &amp; Escalation Controls' : 'Workflow Actions') + '</h4>' +
-        (role === 'owner' ? '<div class="small muted" style="margin-bottom:6px">Field dispatch, service reports, and Happy Code closure are handled directly by the assigned Service Centre Manager &amp; Technician.</div>' : '') +
-        '<div class="modal-actions" style="justify-content:flex-start;margin-top:8px">';
+        var partsUsedHtml = (c.part_usages || []).length
+          ? c.part_usages.map(function (u) {
+              var defTxt = u.defective_collected === false
+                ? 'No defective'
+                : (u.defective_submitted_to_centre === false ? 'Defective w/ Tech' : 'Defective at Centre');
+              return '<div style="margin-bottom:4px">' + badge((u.part_code ? u.part_code + ' ' : '') + (u.part_name || '') + ' x' + u.qty + ' · ' + defTxt, u.defective_submitted_to_centre === false ? 'amber' : 'green') + '</div>';
+            }).join('')
+          : (c.no_spare_reason
+            ? badge('No spare replaced: ' + c.no_spare_reason, 'green')
+            : '<span class="muted">None logged yet</span>');
 
-      if (role === 'centre_admin' && c.status !== 'closed' && c.status !== 'cancelled') {
-        html += '<button type="button" class="btn small secondary" id="cd-assign-tech">Assign Technician</button>';
-      }
-      if (role === 'owner' && c.status !== 'closed' && c.status !== 'cancelled') {
-        html += '<button type="button" class="btn small secondary" id="cd-reassign">' + (c.centre_id ? 'Reassign Centre' : 'Assign Unmapped Centre') + '</button>';
-      }
-      if ((role === 'technician' || role === 'centre_admin') && ['technician_assigned', 'centre_assigned', 'reopened'].indexOf(c.status) !== -1) {
-        html += '<button type="button" class="btn small secondary" id="cd-start">Mark In Progress</button>';
-      }
-      if ((role === 'technician' || role === 'centre_admin') && c.status !== 'closed' && c.status !== 'cancelled') {
-        html += '<button type="button" class="btn small" id="cd-report">Submit Service Report</button>';
-        html += '<button type="button" class="btn small secondary" id="cd-use-part">Log Spare Part</button>';
-        html += '<button type="button" class="btn small secondary" id="cd-req-rep">Request Replacement</button>';
-      }
-      if (role === 'technician' && c.status !== 'closed') {
-        html += '<button type="button" class="btn small ghost" id="cd-alt-mob">Alternate Mobile</button>';
-      }
-      if ((role === 'technician' || role === 'centre_admin') && c.status === 'service_completed') {
-        html += '<button type="button" class="btn amber small" id="cd-hc-verify">Verify Happy Code &amp; Close</button>';
-      }
-      if (role === 'owner' && c.status === 'service_completed') {
-        html += '<button type="button" class="btn danger small" id="cd-hc-override">Emergency Override Close</button>';
-      }
-      if (role === 'centre_admin' || role === 'customer_care') {
-        html += '<button type="button" class="btn ghost small" id="cd-delay">Delay Reason</button>';
-      }
-      if (role === 'owner' && c.status === 'closed') {
-        html += '<button type="button" class="btn danger small" id="cd-reopen">Reopen Complaint</button>';
-      }
-      if (role === 'owner' && c.status !== 'closed' && c.status !== 'cancelled') {
-        html += '<button type="button" class="btn danger small" id="cd-cancel">Cancel Complaint</button>';
-      }
-      html += '</div><div id="cd-subpanel" class="mt"></div></div>';
+        var isClosedOrCancelled = c.status === 'closed' || c.status === 'cancelled';
+        var s1Done = Boolean(c.technician_id);
+        var s2Done = ['in_progress', 'service_completed', 'closed'].indexOf(c.status) !== -1;
+        var s3Done = (c.part_usages || []).length > 0 || Boolean(c.no_spare_reason);
+        var s4Done = Boolean(c.service_report) || ['service_completed', 'closed'].indexOf(c.status) !== -1;
+        var s5Done = c.status === 'closed';
+        var maxUnlockedStep = !s1Done ? 1 : !s2Done ? 2 : !s3Done ? 3 : !s4Done ? 4 : 5;
 
-      var m = openModal('Complaint Detail — ' + c.complaint_no, html, true);
-      var sub = m.querySelector('#cd-subpanel');
-      var msg = m.querySelector('#cd-msg');
+        if (!activeStep && role === 'centre_admin' && !isClosedOrCancelled) {
+          activeStep = maxUnlockedStep;
+        }
+        if (activeStep && activeStep > maxUnlockedStep) activeStep = maxUnlockedStep;
 
-      function done(text) { toast(text, 'success'); closeModal(); if (onDone) onDone(); }
+        var visitAddr = c.service_address || [c.house, c.area, c.city, c.district, c.state, c.pin_code].filter(Boolean).join(', ');
 
-      var bAssign = m.querySelector('#cd-assign-tech');
-      if (bAssign) bAssign.onclick = function () {
-        sub.innerHTML = '<div class="form-row"><div class="field"><label>Select Technician</label><select id="at-id">' +
-          techs.map(function (t) { return '<option value="' + t.id + '">' + esc(t.name + ' (' + (t.mobile || '') + ')') + '</option>'; }).join('') +
-          '</select></div><div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small" id="at-go">Confirm Assignment</button></div></div>';
-        sub.querySelector('#at-go').onclick = async function () {
-          try {
-            var ep = role === 'centre_admin' ? '/api/v1/centre/complaints/' + cid + '/assign-technician' : '/api/v1/complaints/' + cid + '/assign-technician';
-            await Api.post(ep, { technician_id: Number(sub.querySelector('#at-id').value) });
-            done('Technician assigned');
-          } catch (e) { showAlert(msg, e.message, 'error'); }
-        };
-      };
+        var html =
+          '<div id="cd-msg"></div>' +
+          '<div class="grid cols-2 mb">' +
+          '<div><dl class="kv">' +
+          '<dt>Complaint No</dt><dd><b class="mono">' + esc(c.complaint_no) + '</b> ' + statusBadge(c.status) + '</dd>' +
+          '<dt>Product / Serial</dt><dd>' + esc(c.product_name + ' — ' + c.model_name) + ' (<span class="mono">' + esc(c.serial_no) + '</span>)</dd>' +
+          '<dt>Customer</dt><dd>' + esc(c.customer_name) + ' · ' + esc(c.customer_mobile) + (c.alternate_mobile ? ' (Alt: <b>' + esc(c.alternate_mobile) + '</b>)' : '') + '</dd>' +
+          '<dt>Service Address</dt><dd>' + esc(visitAddr) + (c.pin_code && visitAddr.indexOf(c.pin_code) === -1 ? ' · PIN ' + esc(c.pin_code) : '') + '</dd>' +
+          '<dt>Service Centre</dt><dd>' + esc(c.centre_name || 'Unassigned') + ' · Tech: <b>' + esc(c.technician_name || 'Unassigned') + '</b></dd>' +
+          '<dt>Problem</dt><dd>' + esc(c.problem_text || '') + (c.media_urls && c.media_urls.length ? '<div class="sub">Attachments: ' + esc(c.media_urls.join(', ')) + '</div>' : '') + '</dd>' +
+          '<dt>Spares &amp; Defectives</dt><dd>' + partsUsedHtml + '</dd>' +
+          (c.service_report ? '<dt>Service Report</dt><dd>' + esc(c.service_report.problem_found + ' -> ' + c.service_report.work_done) + (c.service_report.remarks ? ' (' + esc(c.service_report.remarks) + ')' : '') + '</dd>' : '') +
+          (c.delay_reason ? '<dt>Delay Note</dt><dd>' + esc(c.delay_reason) + '</dd>' : '') +
+          '</dl></div>' +
+          '<div><h4>Lifecycle Timeline</h4><ul class="timeline">' + eventsHtml + '</ul></div></div>';
 
-      var bReassign = m.querySelector('#cd-reassign');
-      if (bReassign) bReassign.onclick = function () {
-        sub.innerHTML = '<div class="form-row"><div class="field"><label>Target Service Centre *</label><select id="ra-cid">' +
-          centres.map(function (ce) { return '<option value="' + ce.id + '"' + (ce.id === c.centre_id ? ' selected' : '') + '>' + esc(ce.name + ' (' + (ce.city || '') + ')') + '</option>'; }).join('') +
-          '</select></div><div class="field"><label>Compulsory Reason *</label><input id="ra-r" type="text" placeholder="e.g. Manual assignment for Solapur PIN"></div></div>' +
-          '<button type="button" class="btn small" id="ra-go">Assign Centre</button>';
-        sub.querySelector('#ra-go').onclick = async function () {
-          try {
-            await Api.post('/api/v1/complaints/' + cid + '/reassign', { centre_id: Number(sub.querySelector('#ra-cid').value), reason: sub.querySelector('#ra-r').value });
-            done('Service centre assigned');
-          } catch (e) { showAlert(msg, e.message, 'error'); }
-        };
-      };
+        if (role === 'centre_admin') {
+          if (isClosedOrCancelled) {
+            html += '<div class="alert-box success"><b>Repair Completed &amp; Closed.</b> ' +
+              (c.status === 'closed' ? 'Happy Code verified and centre/technician payout generated. Pending defective parts at Centre can be returned to Owner under <b>Centre Stock &amp; Returns</b>.' : 'Ticket cancelled.') +
+              '</div>';
+          } else {
+            var stepsDef = [
+              { n: 1, lbl: 'Assign Tech', done: s1Done },
+              { n: 2, lbl: 'Site Visit', done: s2Done },
+              { n: 3, lbl: 'Spares & Defective', done: s3Done },
+              { n: 4, lbl: 'Service Report', done: s4Done },
+              { n: 5, lbl: 'Happy Code Close', done: s5Done }
+            ];
+            html += '<div class="card" style="margin-bottom:0">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">' +
+              '<h4 style="margin:0">Guided Service Centre Workflow (Sequential Lock Enforced)</h4>' +
+              '<span class="small muted">Complete current step to unlock next · previous steps editable</span></div>' +
+              '<div class="step-bar">' +
+              stepsDef.map(function (st) {
+                var isLocked = st.n > maxUnlockedStep;
+                var cls = 'step-btn' + (activeStep === st.n ? ' active' : '') + (st.done ? ' done' : '') + (isLocked ? ' locked' : '');
+                return '<button type="button" class="' + cls + '" data-cd-step="' + st.n + '"' + (isLocked ? ' disabled aria-disabled="true" title="Complete previous step first"' : '') + '>' +
+                  '<span class="st-num">Step ' + st.n + (st.done ? ' · Done' : (isLocked ? ' · Locked' : '')) + '</span>' +
+                  '<span class="st-lbl">' + esc(st.lbl) + '</span></button>';
+              }).join('') +
+              '</div>' +
+              '<div id="cd-step-body" class="step-pane"></div>' +
+              '<div class="modal-actions" style="justify-content:flex-start;margin-top:12px">' +
+              '<button type="button" class="btn small ghost" id="cd-delay">Log Delay Reason</button>' +
+              '</div><div id="cd-subpanel" class="mt"></div></div>';
+          }
+        } else {
+          html += '<div class="card" style="background:#F8FAFC;margin-bottom:0"><h4>Complaint Arrival &amp; Resolution Oversight (Read-Only)</h4>' +
+            '<div class="small muted" style="margin-bottom:6px">Technician dispatch, repair updates, spare usage, service reports, and Happy Code closure are managed exclusively by the assigned Service Centre Manager.</div>' +
+            '<div class="modal-actions" style="justify-content:flex-start;margin-top:8px">';
+          if (!c.centre_id && !isClosedOrCancelled) {
+            html += '<button type="button" class="btn small secondary" id="cd-reassign">Assign Unmapped Centre</button>';
+          }
+          if (c.status === 'service_completed') {
+            html += '<button type="button" class="btn danger small" id="cd-hc-override">Emergency Override Close</button>';
+          }
+          if (c.status === 'closed') {
+            html += '<button type="button" class="btn danger small" id="cd-reopen">Reopen Complaint</button>';
+          }
+          if (!isClosedOrCancelled) {
+            html += '<button type="button" class="btn danger small" id="cd-cancel">Cancel Complaint</button>';
+          }
+          html += '</div><div id="cd-subpanel" class="mt"></div></div>';
+        }
 
-      var bStart = m.querySelector('#cd-start');
-      if (bStart) bStart.onclick = async function () {
-        try {
-          var ep = role === 'technician' ? '/api/v1/technician/jobs/' + cid + '/start' : '/api/v1/complaints/' + cid + '/start';
-          await Api.post(ep, {});
-          done('Complaint marked In Progress');
-        } catch (e) { showAlert(msg, e.message, 'error'); }
-      };
+        modalBodyStart.innerHTML = html;
+        var msg = modalBodyStart.querySelector('#cd-msg');
+        var sub = modalBodyStart.querySelector('#cd-subpanel');
 
-      var bPart = m.querySelector('#cd-use-part');
-      if (bPart) bPart.onclick = function () {
-        sub.innerHTML = '<div class="form-row"><div class="field"><label>Spare Part (Centre Good Stock)</label><select id="up-pid">' +
-          centreStock.map(function (p) { return '<option value="' + p.part_id + '">' + esc((p.part_code ? p.part_code + ' ' : '') + p.part_name + ' (Avail: ' + p.good_qty + ')') + '</option>'; }).join('') +
-          '</select></div><div class="field"><label>Quantity</label><input id="up-qty" type="number" min="1" value="1"></div></div>' +
-          '<button type="button" class="btn small" id="up-go">Deduct Part</button>';
-        sub.querySelector('#up-go').onclick = async function () {
-          try {
-            var ep = role === 'technician' ? '/api/v1/technician/jobs/' + cid + '/use-parts' : '/api/v1/centre/complaints/' + cid + '/use-parts';
-            await Api.post(ep, { part_id: Number(sub.querySelector('#up-pid').value), qty: Number(sub.querySelector('#up-qty').value) });
-            done('Spare part logged to job');
-          } catch (e) { showAlert(msg, e.message, 'error'); }
-        };
-      };
+        async function afterStepSuccess(text, nextStep) {
+          toast(text, 'success');
+          if (nextStep) activeStep = nextStep;
+          if (onDone) onDone();
+          await renderDetail();
+        }
 
-      var bReport = m.querySelector('#cd-report');
-      if (bReport) bReport.onclick = function () {
-        sub.innerHTML = '<div class="form-row"><div class="field"><label>Problem Found *</label><input id="sr-pf" type="text" placeholder="e.g. Burnt capacitor"></div>' +
-          '<div class="field"><label>Work Done *</label><input id="sr-wd" type="text" placeholder="e.g. Replaced 2.5uF capacitor & tested"></div></div>' +
-          '<div class="form-row"><div class="field"><label>Include Spare Part Used (optional)</label><select id="sr-part"><option value="">No spare part consumed</option>' +
-          centreStock.map(function (p) { return '<option value="' + p.part_id + '">' + esc((p.part_code ? p.part_code + ' ' : '') + p.part_name + ' (' + (p.tech_held ? 'Held: ' + p.tech_held + ', Branch: ' + p.branch_good : p.good_qty + ' good') + ')') + '</option>'; }).join('') +
-          '</select></div><div class="field"><label>Remarks</label><input id="sr-rem" type="text" placeholder="Verified running speed"></div></div>' +
-          '<button type="button" class="btn small" id="sr-go">Submit Report &amp; Send Happy Code to Customer</button>';
-        sub.querySelector('#sr-go').onclick = async function () {
-          try {
-            var pid = sub.querySelector('#sr-part').value;
-            var ep = role === 'technician' ? '/api/v1/technician/jobs/' + cid + '/service-report' : '/api/v1/centre/complaints/' + cid + '/service-report';
-            await Api.post(ep, {
-              problem_found: sub.querySelector('#sr-pf').value,
-              work_done: sub.querySelector('#sr-wd').value,
-              remarks: sub.querySelector('#sr-rem').value,
-              parts: pid ? [{ part_id: Number(pid), qty: 1 }] : []
-            });
-            done('Service report saved & 6-digit Happy Code dispatched via SMS/WhatsApp');
-          } catch (e) { showAlert(msg, e.message, 'error'); }
-        };
-      };
+        if (role === 'centre_admin' && !isClosedOrCancelled) {
+          var stepBody = modalBodyStart.querySelector('#cd-step-body');
+          modalBodyStart.querySelectorAll('[data-cd-step]').forEach(function (btn) {
+            btn.onclick = function () {
+              var target = Number(btn.dataset.cdStep);
+              if (btn.disabled || target > maxUnlockedStep) return;
+              activeStep = target;
+              modalBodyStart.querySelectorAll('[data-cd-step]').forEach(function (b) {
+                b.classList.toggle('active', Number(b.dataset.cdStep) === activeStep);
+              });
+              renderStepPane();
+            };
+          });
 
-      var bRep = m.querySelector('#cd-req-rep');
-      if (bRep) bRep.onclick = function () {
-        sub.innerHTML = '<div class="form-row"><div class="field"><label>Replacement Reason *</label><input id="rr-r" type="text" placeholder="e.g. Motor housing cracked"></div>' +
-          '<div class="field"><label>Inspection Notes *</label><input id="rr-ins" type="text" placeholder="Verified at site"></div></div>' +
-          '<button type="button" class="btn small" id="rr-go">Submit Replacement Request to Owner</button>';
-        sub.querySelector('#rr-go').onclick = async function () {
-          try {
-            if (role === 'technician') {
-              await Api.post('/api/v1/technician/jobs/' + cid + '/replacement', { reason: sub.querySelector('#rr-r').value, inspection: sub.querySelector('#rr-ins').value });
-            } else {
-              await Api.post('/api/v1/centre/replacements', { complaint_id: cid, old_serial_no: c.serial_no, reason: sub.querySelector('#rr-r').value, inspection: sub.querySelector('#rr-ins').value });
+          function renderStepPane() {
+            if (!stepBody) return;
+            if (activeStep === 1) {
+              var assignable = techs.length ? techs : allBranchTechs;
+              if (!assignable.length) {
+                stepBody.innerHTML = '<div class="alert-box error">No technicians exist in your branch yet. Add a field technician under <a href="#/app/centre-techs" class="strong">My Technicians</a> first.</div>';
+                return;
+              }
+              stepBody.innerHTML =
+                '<div class="small muted mb">Step 1: Assign a field technician from your Service Centre roster to inspect the appliance at customer address.</div>' +
+                '<div class="form-row"><div class="field"><label for="at-id">Select Branch Technician *</label><select id="at-id">' +
+                assignable.map(function (t) {
+                  return '<option value="' + t.id + '"' + (Number(c.technician_id) === Number(t.id) ? ' selected' : '') + '>' +
+                    esc(t.name + ' (' + (t.user_code || '') + (t.specialization ? ' · ' + t.specialization : '') + (t.mobile ? ' · ' + t.mobile : '') + ')') + '</option>';
+                }).join('') +
+                '</select></div><div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small" id="at-go">' + (c.technician_id ? 'Update Technician' : 'Assign Technician & Continue') + '</button></div></div>';
+              stepBody.querySelector('#at-go').onclick = async function () {
+                try {
+                  await Api.post('/api/v1/centre/complaints/' + cid + '/assign-technician', {
+                    technician_id: Number(stepBody.querySelector('#at-id').value)
+                  });
+                  await afterStepSuccess('Technician assigned to job', 2);
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              };
+            } else if (activeStep === 2) {
+              stepBody.innerHTML =
+                '<div class="small muted mb">Step 2: Mark repair status as <b>In Progress</b> once technician reaches <b>' + esc(visitAddr) + '</b> and examines the product.</div>' +
+                '<div class="form-row"><div class="field"><label for="st-note">Site Inspection Note (Optional)</label><input id="st-note" type="text" placeholder="Technician inspecting appliance at site"></div>' +
+                '<div class="field" style="display:flex;align-items:flex-end;gap:8px">' +
+                '<button type="button" class="btn small" id="st-go">Mark Visit In Progress</button>' +
+                '</div></div>';
+              stepBody.querySelector('#st-go').onclick = async function () {
+                try {
+                  await Api.post('/api/v1/centre/complaints/' + cid + '/start', {
+                    note: stepBody.querySelector('#st-note').value.trim() || undefined
+                  });
+                  await afterStepSuccess('Visit marked In Progress', 3);
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              };
+            } else if (activeStep === 3) {
+              var availParts = centreStock.filter(function (p) { return (p.total_avail || p.good_qty || 0) > 0; });
+              var optParts = (availParts.length ? availParts : centreStock);
+              stepBody.innerHTML =
+                '<div style="padding:10px 12px;background:#FFFFFF;border:1px solid var(--line);border-radius:7px;margin-bottom:12px">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">' +
+                '<div class="small"><b>Unit Replacement Option</b> — If the unit cannot be repaired with spare parts, request full unit replacement first.</div>' +
+                '<button type="button" class="btn small secondary" id="cd-req-rep">Request Unit Replacement</button>' +
+                '</div><div id="cd-rep-panel"></div></div>' +
+                '<div class="small muted mb">Step 3: Log spare part(s) replaced at site (deducts Tech held stock first, then Centre Good stock) and record defective collection, OR confirm that no spare part was replaced below to unlock Step 4.</div>' +
+                '<div class="form-row"><div class="field"><label for="up-pid">Spare Part Consumed *</label><select id="up-pid">' +
+                optParts.map(function (p) {
+                  return '<option value="' + p.part_id + '">' + esc((p.part_code ? p.part_code + ' ' : '') + p.part_name + ' (Tech: ' + (p.tech_held || 0) + ' · Centre Good: ' + (p.branch_good || 0) + ')') + '</option>';
+                }).join('') +
+                '</select></div><div class="field"><label for="up-qty">Quantity *</label><input id="up-qty" type="number" min="1" value="1"></div></div>' +
+                '<div class="form-row mb">' +
+                '<label class="checkbox-row"><input id="up-def" type="checkbox" checked> <span>Defective part collected from customer appliance</span></label>' +
+                '<label class="checkbox-row"><input id="up-sub" type="checkbox" checked> <span>Defective submitted straight to Centre Stock (ready to return to Owner)</span></label>' +
+                '</div>' +
+                '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">' +
+                '<button type="button" class="btn small" id="up-go">Deduct Good &amp; Log Defective Part</button>' +
+                '</div>' +
+                '<div style="padding-top:12px;border-top:1px solid var(--line)">' +
+                '<div class="small strong mb">No Spare Part Replaced?</div>' +
+                '<div class="form-row"><div class="field"><label for="up-nospr-reason">Confirmation Note *</label><input id="up-nospr-reason" type="text" value="' + esc(c.no_spare_reason || '') + '" placeholder="e.g. Loose terminal re-wired / adjustment only, no part replaced"></div>' +
+                '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small secondary" id="up-nospr-btn">No Spare Part Replaced (Confirm to Unlock Step 4)</button></div></div>' +
+                '</div>';
+
+              var repBtn = stepBody.querySelector('#cd-req-rep');
+              if (repBtn) repBtn.onclick = function () {
+                var repPane = stepBody.querySelector('#cd-rep-panel');
+                repPane.innerHTML = '<div class="mt" style="padding-top:10px;border-top:1px solid var(--line)">' +
+                  '<div class="form-row"><div class="field"><label for="rr-r">Replacement Reason *</label><input id="rr-r" type="text" placeholder="e.g. Motor housing cracked beyond repair"></div>' +
+                  '<div class="field"><label for="rr-ins">Technician Inspection Notes *</label><input id="rr-ins" type="text" placeholder="Verified unrepairable at site"></div></div>' +
+                  '<button type="button" class="btn small" id="rr-go">Submit Replacement Request to Owner</button></div>';
+                repPane.querySelector('#rr-go').onclick = async function () {
+                  try {
+                    await Api.post('/api/v1/centre/replacements', {
+                      complaint_id: cid,
+                      old_serial_no: c.serial_no,
+                      reason: repPane.querySelector('#rr-r').value.trim(),
+                      inspection: repPane.querySelector('#rr-ins').value.trim()
+                    });
+                    await afterStepSuccess('Replacement request sent to Owner', 3);
+                  } catch (e) { showAlert(msg, e.message, 'error'); }
+                };
+              };
+
+              stepBody.querySelector('#up-def').onchange = function () {
+                var subCb = stepBody.querySelector('#up-sub');
+                if (!this.checked) { subCb.checked = false; subCb.disabled = true; }
+                else { subCb.disabled = false; subCb.checked = true; }
+              };
+              stepBody.querySelector('#up-go').onclick = async function () {
+                try {
+                  await Api.post('/api/v1/centre/complaints/' + cid + '/use-parts', {
+                    part_id: Number(stepBody.querySelector('#up-pid').value),
+                    qty: Number(stepBody.querySelector('#up-qty').value),
+                    collect_defective: stepBody.querySelector('#up-def').checked,
+                    submit_defective_to_centre: stepBody.querySelector('#up-sub').checked
+                  });
+                  await afterStepSuccess('Spare part deducted & defective logged — Step 4 unlocked', 4);
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              };
+              stepBody.querySelector('#up-nospr-btn').onclick = async function () {
+                try {
+                  await Api.post('/api/v1/centre/complaints/' + cid + '/no-spare', {
+                    reason: stepBody.querySelector('#up-nospr-reason').value.trim()
+                  });
+                  await afterStepSuccess('No spare part replacement confirmed — Step 4 unlocked', 4);
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              };
+            } else if (activeStep === 4) {
+              stepBody.innerHTML =
+                '<div class="small muted mb">Step 4: Enter the field repair report on behalf of the technician. Submitting this automatically generates &amp; sends the 6-digit Happy Code to the customer.</div>' +
+                '<div class="form-row"><div class="field"><label for="sr-pf">Problem Found *</label><input id="sr-pf" type="text" value="' + esc(c.service_report ? c.service_report.problem_found : '') + '" placeholder="e.g. Burnt capacitor or faulty motor coil"></div>' +
+                '<div class="field"><label for="sr-wd">Work Done *</label><input id="sr-wd" type="text" value="' + esc(c.service_report ? c.service_report.work_done : '') + '" placeholder="e.g. Replaced capacitor, tested running speed"></div></div>' +
+                '<div class="form-row"><div class="field"><label for="sr-part">Additional Spare Part Used Now (Optional)</label><select id="sr-part"><option value="">No additional part consumed</option>' +
+                centreStock.map(function (p) {
+                  return '<option value="' + p.part_id + '">' + esc((p.part_code ? p.part_code + ' ' : '') + p.part_name + ' (Avail: ' + p.total_avail + ')') + '</option>';
+                }).join('') +
+                '</select></div><div class="field"><label for="sr-rem">Technician Remarks</label><input id="sr-rem" type="text" value="' + esc(c.service_report ? (c.service_report.remarks || '') : '') + '" placeholder="Verified voltage & speed at customer site"></div></div>' +
+                '<button type="button" class="btn small" id="sr-go">Submit Service Report &amp; Send Happy Code</button>';
+              stepBody.querySelector('#sr-go').onclick = async function () {
+                try {
+                  var pid = stepBody.querySelector('#sr-part').value;
+                  await Api.post('/api/v1/centre/complaints/' + cid + '/service-report', {
+                    problem_found: stepBody.querySelector('#sr-pf').value.trim(),
+                    work_done: stepBody.querySelector('#sr-wd').value.trim(),
+                    remarks: stepBody.querySelector('#sr-rem').value.trim(),
+                    parts: pid ? [{ part_id: Number(pid), qty: 1, collect_defective: true, submit_defective_to_centre: true }] : []
+                  });
+                  await afterStepSuccess('Service report saved & 6-digit Happy Code sent to customer', 5);
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              };
+            } else if (activeStep === 5) {
+              stepBody.innerHTML =
+                '<div class="callout" style="margin-top:0">Ask the customer for the 6-digit Happy Code sent via SMS/WhatsApp after the service report was submitted. <b>Security:</b> 3 wrong attempts lock verification for 30 minutes (' + (c.happy_code_attempts || 0) + '/3 used).</div>' +
+                '<div class="form-row"><div class="field"><label for="hc-v">Customer 6-Digit Happy Code *</label><input id="hc-v" type="text" maxlength="6" placeholder="e.g. 482916"></div>' +
+                '<div class="field" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap">' +
+                '<button type="button" class="btn amber small" id="hc-go">Verify Happy Code &amp; Close Job</button>' +
+                '<button type="button" class="btn ghost small" id="hc-res">Resend Code</button>' +
+                '</div></div>';
+              stepBody.querySelector('#hc-go').onclick = async function () {
+                try {
+                  await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code', {
+                    code: stepBody.querySelector('#hc-v').value.trim()
+                  });
+                  await afterStepSuccess('Happy Code verified — Complaint closed & centre/tech payout generated!');
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              };
+              stepBody.querySelector('#hc-res').onclick = async function () {
+                try {
+                  await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code/reset', {});
+                  await afterStepSuccess('New 6-digit Happy Code sent to customer', 5);
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              };
             }
-            done('Replacement request sent to Owner');
-          } catch (e) { showAlert(msg, e.message, 'error'); }
-        };
-      };
+          }
+          renderStepPane();
 
-      var bAlt = m.querySelector('#cd-alt-mob');
-      if (bAlt) bAlt.onclick = function () {
-        sub.innerHTML = '<div class="form-row"><div class="field"><label>Customer Alternate Mobile *</label><input id="am-v" type="tel" placeholder="9876543210"></div>' +
-          '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small" id="am-go">Save Alternate Number</button></div></div>';
-        sub.querySelector('#am-go').onclick = async function () {
-          try { await Api.post('/api/v1/technician/jobs/' + cid + '/alternate-mobile', { alternate_mobile: sub.querySelector('#am-v').value }); done('Alternate mobile logged (original unchanged)'); }
-          catch (e) { showAlert(msg, e.message, 'error'); }
-        };
-      };
+          var bDelay = modalBodyStart.querySelector('#cd-delay');
+          if (bDelay) bDelay.onclick = function () {
+            sub.innerHTML = '<div class="form-row"><div class="field"><label>SLA Delay Reason *</label><input id="dl-r" type="text" placeholder="e.g. Spare motor awaited from warehouse"></div>' +
+              '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small" id="dl-go">Save Delay Note</button></div></div>';
+            sub.querySelector('#dl-go').onclick = async function () {
+              try {
+                await Api.post('/api/v1/complaints/' + cid + '/delay-reason', { reason: sub.querySelector('#dl-r').value.trim() });
+                await afterStepSuccess('Delay reason saved');
+              } catch (e) { showAlert(msg, e.message, 'error'); }
+            };
+          };
+        } else {
+          var bReassign = modalBodyStart.querySelector('#cd-reassign');
+          if (bReassign) bReassign.onclick = function () {
+            sub.innerHTML = '<div class="form-row"><div class="field"><label>Target Service Centre *</label><select id="ra-cid">' +
+              centres.map(function (ce) { return '<option value="' + ce.id + '">' + esc(ce.name + ' (' + (ce.city || '') + ')') + '</option>'; }).join('') +
+              '</select></div><div class="field"><label>Compulsory Reason *</label><input id="ra-r" type="text" placeholder="e.g. Manual assignment for unmapped PIN"></div></div>' +
+              '<button type="button" class="btn small" id="ra-go">Assign Centre</button>';
+            sub.querySelector('#ra-go').onclick = async function () {
+              try {
+                await Api.post('/api/v1/complaints/' + cid + '/reassign', { centre_id: Number(sub.querySelector('#ra-cid').value), reason: sub.querySelector('#ra-r').value });
+                await afterStepSuccess('Service centre assigned');
+              } catch (e) { showAlert(msg, e.message, 'error'); }
+            };
+          };
 
-      var bHcV = m.querySelector('#cd-hc-verify');
-      if (bHcV) bHcV.onclick = function () {
-        sub.innerHTML = '<div class="callout">Ask the customer for the 6-digit Happy Code sent to their mobile via SMS/WhatsApp. <b>Note:</b> 3 wrong attempts lock verification for 30 minutes (' + (c.happy_code_attempts || 0) + '/3 used).</div>' +
-          '<div class="form-row"><div class="field"><label>6-Digit Happy Code *</label><input id="hc-v" type="text" maxlength="6" placeholder="e.g. 482916"></div>' +
-          '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn amber small" id="hc-go">Verify &amp; Close Complaint</button></div></div>';
-        sub.querySelector('#hc-go').onclick = async function () {
-          try {
-            var ep = role === 'technician' ? '/api/v1/technician/jobs/' + cid + '/happy-code' : '/api/v1/complaints/' + cid + '/happy-code/verify';
-            await Api.post(ep, { code: sub.querySelector('#hc-v').value.trim() });
-            done(role === 'technician' ? 'Happy Code verified — Field visit closed!' : 'Happy Code verified — Complaint closed & payout generated!');
-          } catch (e) { showAlert(msg, e.message, 'error'); }
-        };
-      };
+          var bHcO = modalBodyStart.querySelector('#cd-hc-override');
+          if (bHcO) bHcO.onclick = function () {
+            sub.innerHTML = '<div class="form-row"><div class="field"><label>Compulsory Override Reason *</label><input id="ho-r" type="text" placeholder="Customer phone unavailable after verbal confirmation"></div>' +
+              '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn danger small" id="ho-go">Confirm Override Close</button></div></div>';
+            sub.querySelector('#ho-go').onclick = async function () {
+              try { await Api.post('/api/v1/complaints/' + cid + '/happy-code/override', { reason: sub.querySelector('#ho-r').value }); await afterStepSuccess('Complaint closed via Owner override'); }
+              catch (e) { showAlert(msg, e.message, 'error'); }
+            };
+          };
 
-      var bHcR = m.querySelector('#cd-hc-reset');
-      if (bHcR) bHcR.onclick = async function () {
-        try { await Api.post('/api/v1/complaints/' + cid + '/happy-code/reset'); done('New Happy Code generated & sent to customer'); }
-        catch (e) { showAlert(msg, e.message, 'error'); }
-      };
+          var bReopen = modalBodyStart.querySelector('#cd-reopen');
+          if (bReopen) bReopen.onclick = function () {
+            sub.innerHTML = '<div class="form-row"><div class="field"><label>Reopen Reason *</label><input id="ro-r" type="text" placeholder="Customer reported issue recurred"></div>' +
+              '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn danger small" id="ro-go">Reopen Complaint</button></div></div>';
+            sub.querySelector('#ro-go').onclick = async function () {
+              try { await Api.post('/api/v1/complaints/' + cid + '/reopen', { reason: sub.querySelector('#ro-r').value }); await afterStepSuccess('Complaint reopened'); }
+              catch (e) { showAlert(msg, e.message, 'error'); }
+            };
+          };
 
-      var bHcO = m.querySelector('#cd-hc-override');
-      if (bHcO) bHcO.onclick = function () {
-        sub.innerHTML = '<div class="form-row"><div class="field"><label>Compulsory Override Reason *</label><input id="ho-r" type="text" placeholder="Customer phone unavailable after verbal confirmation"></div>' +
-          '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn danger small" id="ho-go">Confirm Override Close</button></div></div>';
-        sub.querySelector('#ho-go').onclick = async function () {
-          try { await Api.post('/api/v1/complaints/' + cid + '/happy-code/override', { reason: sub.querySelector('#ho-r').value }); done('Complaint closed via Owner override'); }
-          catch (e) { showAlert(msg, e.message, 'error'); }
-        };
-      };
-
-      var bDelay = m.querySelector('#cd-delay');
-      if (bDelay) bDelay.onclick = function () {
-        sub.innerHTML = '<div class="form-row"><div class="field"><label>SLA Delay Reason *</label><input id="dl-r" type="text" placeholder="e.g. Spare motor awaited from warehouse"></div>' +
-          '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small" id="dl-go">Save Delay Note</button></div></div>';
-        sub.querySelector('#dl-go').onclick = async function () {
-          try { await Api.post('/api/v1/complaints/' + cid + '/delay-reason', { reason: sub.querySelector('#dl-r').value }); done('Delay reason saved'); }
-          catch (e) { showAlert(msg, e.message, 'error'); }
-        };
-      };
-
-      var bReopen = m.querySelector('#cd-reopen');
-      if (bReopen) bReopen.onclick = function () {
-        sub.innerHTML = '<div class="form-row"><div class="field"><label>Reopen Reason *</label><input id="ro-r" type="text" placeholder="Customer reported issue recurred"></div>' +
-          '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn danger small" id="ro-go">Reopen Complaint</button></div></div>';
-        sub.querySelector('#ro-go').onclick = async function () {
-          try { await Api.post('/api/v1/complaints/' + cid + '/reopen', { reason: sub.querySelector('#ro-r').value }); done('Complaint reopened'); }
-          catch (e) { showAlert(msg, e.message, 'error'); }
-        };
-      };
-
-      var bCancel = m.querySelector('#cd-cancel');
-      if (bCancel) bCancel.onclick = function () {
-        sub.innerHTML = '<div class="form-row"><div class="field"><label>Cancellation Reason *</label><input id="ca-r" type="text" placeholder="Duplicate request by customer"></div>' +
-          '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn danger small" id="ca-go">Confirm Cancel</button></div></div>';
-        sub.querySelector('#ca-go').onclick = async function () {
-          try { await Api.post('/api/v1/complaints/' + cid + '/cancel', { reason: sub.querySelector('#ca-r').value }); done('Complaint cancelled'); }
-          catch (e) { showAlert(msg, e.message, 'error'); }
-        };
-      };
-    } catch (e) { toast(e.message, 'error'); }
+          var bCancel = modalBodyStart.querySelector('#cd-cancel');
+          if (bCancel) bCancel.onclick = function () {
+            sub.innerHTML = '<div class="form-row"><div class="field"><label>Cancellation Reason *</label><input id="ca-r" type="text" placeholder="Duplicate request by customer"></div>' +
+              '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn danger small" id="ca-go">Confirm Cancel</button></div></div>';
+            sub.querySelector('#ca-go').onclick = async function () {
+              try { await Api.post('/api/v1/complaints/' + cid + '/cancel', { reason: sub.querySelector('#ca-r').value }); await afterStepSuccess('Complaint cancelled'); }
+              catch (e) { showAlert(msg, e.message, 'error'); }
+            };
+          };
+        }
+      } catch (e) { toast(e.message, 'error'); }
+    }
+    await renderDetail();
   }
 
   // ---------- 9 & 10 & 13 UNIFIED: SINGLE-PAGE INVENTORY & SERIALS (PRODUCT > RANGE > MODEL > SPARE PARTS & BATCHES) ----------
@@ -1331,6 +1537,7 @@
               '<td class="tnum strong">' + cs.good_given_total + '</td>' +
               '<td class="tnum">' + cs.centre_good_on_hand + '</td>' +
               '<td class="tnum">' + cs.good_issued_tech_total + '</td>' +
+              '<td class="tnum">' + ((cs.defective_pending_from_tech || 0) > 0 ? badge((cs.defective_pending_from_tech || 0) + ' w/ tech', 'amber') : '0') + '</td>' +
               '<td class="tnum">' + (cs.centre_defective_pending_return > 0 ? badge(cs.centre_defective_pending_return + ' pending', 'amber') : '0') + '</td>' +
               '<td class="tnum strong">' + cs.defective_received_from_centre + '</td>' +
               '</tr>';
@@ -1343,8 +1550,8 @@
             '<div class="card"><h3>Product Catalogue (' + products.length + ' Products)</h3>' +
             '<div class="table-wrap"><table><thead><tr><th>Code</th><th>Product Name</th><th>Ranges</th><th>Models</th><th>Warranty</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
             prodRows + '</tbody></table></div></div>' +
-            '<div class="card"><h3>Service Centre Spare-Part Sync (Good Given vs Defective Received)</h3>' +
-            '<div class="table-wrap"><table><thead><tr><th>Service Centre</th><th>Good Given to Centre</th><th>Good On Hand at Centre</th><th>Issued to Technicians</th><th>Defective at Centre</th><th>Defective Received by Owner</th></tr></thead><tbody>' +
+            '<div class="card"><h3>Service Centre Spare-Part Sync (Good Given vs Defective Accountability)</h3>' +
+            '<div class="table-wrap"><table><thead><tr><th>Service Centre</th><th>Good Given to Centre</th><th>Good On Hand at Centre</th><th>Issued to Techs</th><th>Pending Def w/ Tech</th><th>Pending Defective &rarr; Owner</th><th>Defective Received by Owner</th></tr></thead><tbody>' +
             syncRows + '</tbody></table></div></div>' +
             '<div class="panel-row">' +
             '<div class="card" style="margin-bottom:0"><h3>Pending Centre Stock Requests (' + openReqs.length + ')</h3>' +
@@ -1452,7 +1659,7 @@
             '</div>' +
             '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">' +
             '<div><h3 style="margin:0">Serial Batches &amp; OEM Export (' + esc(selModel.code) + ')</h3>' +
-            '<div class="sub">Per-variant sequence never resets. Next serial starts at <b class="mono">#' + nextSeqNum + '</b>.</div></div>' +
+            '<div class="sub">Sequence is scoped per <b>(Model, Range, Mfg Date YYMMDD)</b>: continues sequentially on the same manufacturing date (e.g. 000001–000500, then 000501+) and starts at <b class="mono">#000001</b> on a new manufacturing date. Today\'s next: <b class="mono">#' + nextSeqNum + '</b>.</div></div>' +
             '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
             '<button type="button" class="btn amber small" id="lvl-add-batch">+ Generate Batch</button>' +
             '<button type="button" class="btn secondary small" id="lvl-export-all">Export All OEM Excel</button>' +
@@ -1621,17 +1828,47 @@
           };
         }
 
-        // Inline Modal 5: + Batch (Atomic Serial Allocation)
+        // Inline Modal 5: + Batch (Atomic Date-Scoped Serial Allocation)
         function openBatchModal() {
+          function toYymmdd(iso) {
+            var clean = String(iso || '').replace(/-/g, '');
+            return clean.length >= 8 ? clean.slice(2, 8) : '';
+          }
+          function modelNextForDate(mod, isoDate) {
+            if (!mod) return 1;
+            var ymd = toYymmdd(isoDate);
+            var seqs = Array.isArray(mod.sequences) ? mod.sequences : [];
+            var found = seqs.find(function (s) { return s.series === mod.range_code && s.mfg_yymmdd === ymd; });
+            return (found ? found.last_seq : 0) + 1;
+          }
+          var defaultDate = new Date().toISOString().slice(0, 10);
           var modOpts = models.map(function (m) {
-            return '<option value="' + m.id + '"' + (selModel && m.id === selModel.id ? ' selected' : '') + '>' + esc(m.code + ' — ' + m.name + ' (Next #' + String((m.last_seq || 0) + 1).padStart(6, '0') + ')') + '</option>';
+            return '<option value="' + m.id + '"' + (selModel && m.id === selModel.id ? ' selected' : '') + '>' + esc(m.code + ' — ' + m.name + ' (' + (m.range_code || '') + ')') + '</option>';
           }).join('');
           var m = openModal('Generate Atomic Serial Batch',
             '<div class="field"><label>Model Variant *</label><select id="nb-m">' + modOpts + '</select></div>' +
             '<div class="form-row"><div class="field"><label>Quantity (1–10000) *</label><input id="nb-q" type="number" min="1" max="10000" value="50"></div>' +
-            '<div class="field"><label>Manufacturing Date *</label><input id="nb-d" type="date" value="' + new Date().toISOString().slice(0, 10) + '"></div></div>' +
+            '<div class="field"><label>Manufacturing Date *</label><input id="nb-d" type="date" value="' + defaultDate + '"></div></div>' +
+            '<div id="nb-seq-preview" class="callout" style="margin-top:0"></div>' +
             '<div class="modal-actions"><button type="button" class="btn amber" id="nb-go">Generate Serials</button></div>'
           );
+          function refreshBatchPreview() {
+            var mid = Number(m.querySelector('#nb-m').value);
+            var modObj = models.find(function (x) { return x.id === mid; });
+            var iso = m.querySelector('#nb-d').value;
+            var qty = Math.max(1, Number(m.querySelector('#nb-q').value || 1));
+            var start = modelNextForDate(modObj, iso);
+            var end = start + qty - 1;
+            var box = m.querySelector('#nb-seq-preview');
+            if (box) {
+              box.innerHTML = 'For <b>' + esc(modObj ? modObj.code : '') + '</b> on Mfg Date <b>' + esc(iso) + '</b> (<span class="mono">YYMMDD ' + esc(toYymmdd(iso)) + '</span>): allocates <b class="mono">#' + String(start).padStart(6, '0') + ' &ndash; #' + String(end).padStart(6, '0') + '</b>.';
+            }
+          }
+          m.querySelector('#nb-m').onchange = refreshBatchPreview;
+          m.querySelector('#nb-d').onchange = refreshBatchPreview;
+          m.querySelector('#nb-q').oninput = refreshBatchPreview;
+          refreshBatchPreview();
+
           m.querySelector('#nb-go').onclick = async function () {
             try {
               var mid = Number(m.querySelector('#nb-m').value);
@@ -2018,16 +2255,18 @@
     var body = document.getElementById('main-body');
 
     async function load() {
-      var [partsRes, reqRes, chRes, techsRes] = await Promise.all([
+      var [partsRes, reqRes, chRes, techsRes, dashRes] = await Promise.all([
         Api.get('/api/v1/stock/parts'),
         Api.get('/api/v1/stock/requests'),
         Api.get('/api/v1/stock/challans'),
-        Api.get('/api/v1/centre/technicians').catch(function () { return { items: [] }; })
+        Api.get('/api/v1/centre/technicians').catch(function () { return { items: [] }; }),
+        Api.get('/api/v1/centre/dashboard').catch(function () { return {}; })
       ]);
       var parts = Api.itemsOf(partsRes).items;
       var reqs = Api.itemsOf(reqRes).items;
       var challans = Api.itemsOf(chRes).items;
       var techs = Api.itemsOf(techsRes).items.filter(function (t) { return !t.is_blocked; });
+      var techAllocs = (dashRes && dashRes.tech_allocations) ? dashRes.tech_allocations : [];
 
       var tabs = '<div class="tabs">' +
         '<button type="button" data-st="centre" class="' + (STATE.stockTab === 'centre' ? 'active' : '') + '">Centre Stock &amp; Flow</button>' +
@@ -2039,19 +2278,36 @@
       if (STATE.stockTab === 'centre') {
         var cid = ws.centre_id || 1;
         var cs = Api.itemsOf(await Api.get('/api/v1/stock/centre/' + cid)).items;
-        panel = '<div class="toolbar">' +
+        panel = '<div class="callout" style="margin-top:0"><b>Spare &amp; Defective Loop:</b> Request Good stock from Owner &rarr; Issue Good parts to Branch Technicians (or deduct directly during repair) &rarr; Collect Defective spare parts from Technician/Customer into Centre Defective Stock &rarr; Return Defective to Owner Warehouse.</div>' +
+          '<div class="toolbar">' +
           '<button type="button" class="btn small" id="cs-req">+ Request Good Stock</button>' +
           '<button type="button" class="btn small secondary" id="cs-issue-tech">Issue Good to Technician</button>' +
           '<button type="button" class="btn small amber" id="cs-ret-owner">Return Defective to Owner</button>' +
           '</div>' +
-          '<div class="table-wrap"><table><thead><tr><th>Model</th><th>Spare Part</th><th>Good Received</th><th>Good On Hand</th><th>Issued to Tech</th><th>Defective On Hand</th><th>Defective Returned</th></tr></thead><tbody>' +
+          '<div class="table-wrap"><table><thead><tr><th>Model</th><th>Spare Part</th><th>Good Received</th><th>Good On Hand</th><th>Issued to Tech</th><th>Pending Defective &rarr; Owner</th><th>Returned to Owner</th><th>Actions</th></tr></thead><tbody>' +
           cs.map(function (s) {
             return '<tr><td>' + esc(s.model_name || '—') + '</td><td><b>' + esc(s.part_name) + '</b></td>' +
               '<td class="tnum">' + (s.good_received || 0) + '</td><td class="tnum strong">' + s.good_qty + '</td>' +
               '<td class="tnum">' + (s.good_issued_tech || 0) + '</td>' +
               '<td class="tnum">' + (s.defective_qty > 0 ? badge(s.defective_qty + ' def', 'amber') : '0') + '</td>' +
-              '<td class="tnum">' + (s.defective_returned_owner || 0) + '</td></tr>';
-          }).join('') + '</tbody></table></div>';
+              '<td class="tnum">' + (s.defective_returned_owner || 0) + '</td>' +
+              '<td style="display:flex;gap:5px;flex-wrap:wrap">' +
+              (s.good_qty > 0 && techs.length ? '<button type="button" class="btn small secondary" data-cs-iss="' + s.part_id + '">Issue Tech</button>' : '') +
+              (s.defective_qty > 0 ? '<button type="button" class="btn small amber" data-cs-ret="' + s.part_id + '" data-dq="' + s.defective_qty + '">Return to Owner</button>' : '') +
+              '</td></tr>';
+          }).join('') + '</tbody></table></div>' +
+          (techAllocs.length ? '<div class="card mt"><h3 style="margin-bottom:8px">Technician Held Stock &amp; Pending Defective Collection</h3>' +
+            '<div class="table-wrap"><table><thead><tr><th>Technician</th><th>Spare Part</th><th>Good Held</th><th>Pending Defective to Collect</th><th>Defective Handed Back</th><th>Action</th></tr></thead><tbody>' +
+            techAllocs.map(function (a) {
+              var pendDef = Number(a.defective_qty || 0);
+              return '<tr><td><b>' + esc(a.technician_name) + '</b></td><td>' + esc(a.part_name) + '</td>' +
+                '<td class="tnum strong">' + (a.good_qty || 0) + '</td>' +
+                '<td class="tnum">' + (pendDef > 0 ? badge(pendDef + ' pending', 'amber') : '0') + '</td>' +
+                '<td class="tnum">' + (a.defective_handed_back || 0) + '</td>' +
+                '<td>' + ((pendDef > 0 || (a.good_qty || 0) > 0)
+                  ? '<button type="button" class="btn small amber" data-cs-collect-tid="' + a.technician_id + '" data-cs-collect-pid="' + a.part_id + '" data-cs-collect-pn="' + esc(a.part_name) + '" data-cs-collect-tn="' + esc(a.technician_name) + '" data-cs-collect-max="' + (pendDef > 0 ? pendDef : (a.good_qty || 1)) + '">Collect Defective</button>'
+                  : '<span class="small muted">Settled</span>') + '</td></tr>';
+            }).join('') + '</tbody></table></div></div>' : '');
       } else if (STATE.stockTab === 'requests') {
         panel = '<div class="table-wrap"><table><thead><tr><th>Spare Part</th><th>Qty</th><th>Status</th><th>Requested By</th><th>Action</th></tr></thead><tbody>' +
           reqs.map(function (r) {
@@ -2084,12 +2340,11 @@
         };
       };
 
-      var csIss = body.querySelector('#cs-issue-tech');
-      if (csIss) csIss.onclick = function () {
+      function openIssueTechDialog(defaultPartId) {
         if (!techs.length) { toast('Add a Technician first in My Technicians', 'error'); return; }
         var m = openModal('Issue Good Spare Part to Technician',
           '<div class="field"><label>Technician *</label><select id="it-t">' + techs.map(function (t) { return '<option value="' + t.id + '">' + esc(t.name + ' (' + t.user_code + ')') + '</option>'; }).join('') + '</select></div>' +
-          '<div class="field"><label>Spare Part *</label><select id="it-p">' + parts.map(function (p) { return '<option value="' + p.id + '">' + esc((p.model_name ? p.model_name + ' — ' : '') + p.name) + '</option>'; }).join('') + '</select></div>' +
+          '<div class="field"><label>Spare Part *</label><select id="it-p">' + parts.map(function (p) { return '<option value="' + p.id + '"' + (defaultPartId && Number(defaultPartId) === Number(p.id) ? ' selected' : '') + '>' + esc((p.model_name ? p.model_name + ' — ' : '') + p.name) + '</option>'; }).join('') + '</select></div>' +
           '<div class="field"><label>Good Qty *</label><input id="it-q" type="number" min="1" value="1"></div>' +
           '<div class="modal-actions"><button type="button" class="btn" id="it-go">Issue to Technician</button></div>'
         );
@@ -2099,13 +2354,12 @@
             toast('Good spare part issued to technician', 'success'); closeModal(); load();
           } catch (e) { toast(e.message, 'error'); }
         };
-      };
+      }
 
-      var csRet = body.querySelector('#cs-ret-owner');
-      if (csRet) csRet.onclick = function () {
+      function openReturnOwnerDialog(defaultPartId, maxDef) {
         var m = openModal('Return Defective Spare Part to Owner',
-          '<div class="field"><label>Spare Part *</label><select id="ro-p">' + parts.map(function (p) { return '<option value="' + p.id + '">' + esc((p.model_name ? p.model_name + ' — ' : '') + p.name) + '</option>'; }).join('') + '</select></div>' +
-          '<div class="field"><label>Defective Qty to Return *</label><input id="ro-q" type="number" min="1" value="1"></div>' +
+          '<div class="field"><label>Spare Part *</label><select id="ro-p">' + parts.map(function (p) { return '<option value="' + p.id + '"' + (defaultPartId && Number(defaultPartId) === Number(p.id) ? ' selected' : '') + '>' + esc((p.model_name ? p.model_name + ' — ' : '') + p.name) + '</option>'; }).join('') + '</select></div>' +
+          '<div class="field"><label>Defective Qty to Return *</label><input id="ro-q" type="number" min="1" value="' + (maxDef || 1) + '"></div>' +
           '<div class="modal-actions"><button type="button" class="btn amber" id="ro-go">Return Defective to Owner</button></div>'
         );
         m.querySelector('#ro-go').onclick = async function () {
@@ -2114,7 +2368,36 @@
             toast('Defective part returned and synced with Owner', 'success'); closeModal(); load();
           } catch (e) { toast(e.message, 'error'); }
         };
-      };
+      }
+
+      var csIss = body.querySelector('#cs-issue-tech');
+      if (csIss) csIss.onclick = function () { openIssueTechDialog(); };
+      var csRet = body.querySelector('#cs-ret-owner');
+      if (csRet) csRet.onclick = function () { openReturnOwnerDialog(); };
+      body.querySelectorAll('[data-cs-iss]').forEach(function (b) { b.onclick = function () { openIssueTechDialog(b.dataset.csIss); }; });
+      body.querySelectorAll('[data-cs-ret]').forEach(function (b) { b.onclick = function () { openReturnOwnerDialog(b.dataset.csRet, b.dataset.dq); }; });
+
+      body.querySelectorAll('[data-cs-collect-tid]').forEach(function (b) {
+        b.onclick = function () {
+          var m = openModal('Collect Defective Part from ' + b.dataset.csCollectTn,
+            '<div class="callout" style="margin-top:0">Spare Part: <b>' + esc(b.dataset.csCollectPn) + '</b></div>' +
+            '<div class="field"><label for="cdc-q">Defective Qty Collected *</label><input id="cdc-q" type="number" min="1" max="' + esc(b.dataset.csCollectMax) + '" value="' + esc(b.dataset.csCollectMax) + '"></div>' +
+            '<div class="modal-actions"><button type="button" class="btn amber" id="cdc-go">Confirm Defective Received at Centre</button></div>'
+          );
+          m.querySelector('#cdc-go').onclick = async function () {
+            try {
+              await Api.post('/api/v1/centre/parts/receive-defective-tech', {
+                technician_id: Number(b.dataset.csCollectTid),
+                part_id: Number(b.dataset.csCollectPid),
+                qty: Number(m.querySelector('#cdc-q').value)
+              });
+              toast('Defective spare received into Centre stock — ready to return to Owner', 'success');
+              closeModal();
+              load();
+            } catch (e) { toast(e.message, 'error'); }
+          };
+        };
+      });
 
       body.querySelectorAll('[data-src]').forEach(function (b) {
         b.onclick = function () {
@@ -2168,12 +2451,12 @@
     }
 
     function openAssignLoginModal(centreId, centreName, onDone) {
-      var m = openModal('Assign Staff Credentials — ' + centreName,
-        '<div class="form-row"><div class="field"><label>Staff Name *</label><input id="cc-n" placeholder="e.g. Branch Manager"></div><div class="field"><label>User ID (Optional)</label><input id="cc-uc" placeholder="Auto-generated if blank"></div></div>' +
-        '<div class="form-row"><div class="field"><label>Login Email ID *</label><input id="cc-e" type="email"></div><div class="field"><label>Mobile *</label><input id="cc-m" type="tel"></div></div>' +
-        '<div class="form-row"><div class="field"><label>Role *</label><select id="cc-r"><option value="centre_admin">Centre Admin</option><option value="technician">Technician</option></select></div>' +
+      var m = openModal('Assign Centre Manager / Field Tech — ' + centreName,
+        '<div class="form-row"><div class="field"><label>Full Name *</label><input id="cc-n" placeholder="e.g. Branch Manager"></div><div class="field"><label>User ID (Optional)</label><input id="cc-uc" placeholder="Auto-generated if blank"></div></div>' +
+        '<div class="form-row"><div class="field"><label>Email ID *</label><input id="cc-e" type="email"></div><div class="field"><label>Mobile *</label><input id="cc-m" type="tel"></div></div>' +
+        '<div class="form-row"><div class="field"><label>Role *</label><select id="cc-r"><option value="centre_admin">Service Centre Manager (Portal Login)</option><option value="technician">Branch Technician (Field Roster Only)</option></select></div>' +
         '<div class="field"><label>Password (min 6 chars) *</label><input id="cc-pw" type="password"></div></div>' +
-        '<div class="modal-actions"><button type="button" class="btn" id="cc-go">Create &amp; Assign Login</button></div>'
+        '<div class="modal-actions"><button type="button" class="btn" id="cc-go">Save &amp; Assign to Centre</button></div>'
       );
       m.querySelector('#cc-go').onclick = async function () {
         try {
@@ -2454,31 +2737,36 @@
 
     async function load() {
       var users = Api.itemsOf(await Api.get('/api/v1/users')).items;
-      body.innerHTML =
-        '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">' +
-        '<p class="small muted mb-0">Assign User IDs, Email IDs, and Passwords for every CRM role. Staff sign in directly at Staff Operations Sign In.</p>' +
-        '<button type="button" class="btn small" id="u-add">+ Create Staff / Technician</button></div>' +
-        '<div class="table-wrap"><table><thead><tr><th>User ID &amp; Name</th><th>Email ID &amp; Mobile</th><th>Role</th><th>Centre</th><th>Credentials</th><th>Actions</th></tr></thead><tbody>' +
-        users.map(function (u) {
-          return '<tr><td><span class="mono strong">' + esc(u.user_code || '') + '</span><div><b>' + esc(u.name) + '</b></div></td>' +
-            '<td>' + esc(u.email) + '<div class="sub">' + esc(u.mobile || '—') + '</div></td>' +
-            '<td>' + esc(u.role.replace(/_/g, ' ')) + '</td><td>' + esc(u.centre_name || 'Global') + '</td>' +
-            '<td>' + statusBadge(u.is_blocked ? 'cancelled' : 'active') + ' <div class="sub">' + (u.has_password ? 'Password Active' : 'Password Pending') + '</div></td>' +
-            '<td style="display:flex;gap:4px;flex-wrap:wrap">' +
-            '<button type="button" class="btn small secondary" data-ued="' + u.id + '">Assign / Edit</button>' +
-            (u.role !== 'owner' ? '<button type="button" class="btn ghost small" data-ub="' + u.id + '" data-act="' + (u.is_blocked ? 'reactivate' : 'block') + '">' + (u.is_blocked ? 'Reactivate' : 'Block') + '</button>' : '') +
-            (u.role !== 'owner' ? '<button type="button" class="btn danger small" data-udel="' + u.id + '">Delete</button>' : '') +
-            '</td></tr>';
-        }).join('') + '</tbody></table></div>';
+      var visibleUsers = users.filter(function (u) { return u.role !== 'customer_care'; });
+        body.innerHTML =
+          '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">' +
+          '<p class="small muted mb-0">Manage portal sign-in credentials (Owner &amp; Service Centre Managers) and branch field technician HR roster entries.</p>' +
+          '<button type="button" class="btn small" id="u-add">+ Create Manager / Technician</button></div>' +
+          '<div class="table-wrap"><table><thead><tr><th>User ID &amp; Name</th><th>Email ID &amp; Mobile</th><th>Role &amp; Specialization</th><th>Centre</th><th>Credentials</th><th>Actions</th></tr></thead><tbody>' +
+          visibleUsers.map(function (u) {
+            var accessTag = u.role === 'technician'
+              ? badge('Roster Only (No Portal Login)', 'gray')
+              : badge(u.role === 'owner' ? 'Owner Portal' : 'Centre Manager Portal', 'navy');
+            return '<tr><td><span class="mono strong">' + esc(u.user_code || '') + '</span><div><b>' + esc(u.name) + '</b></div></td>' +
+              '<td>' + esc(u.email) + '<div class="sub">' + esc(u.mobile || '—') + '</div></td>' +
+              '<td>' + esc(u.role.replace(/_/g, ' ')) + (u.specialization ? '<div class="sub">' + esc(u.specialization) + (u.joining_date ? ' · Joined ' + esc(u.joining_date) : '') + '</div>' : '') + '<div style="margin-top:3px">' + accessTag + '</div></td><td>' + esc(u.centre_name || 'Global') + '</td>' +
+              '<td>' + statusBadge(u.is_blocked ? 'cancelled' : 'active') + ' <div class="sub">' + (u.role === 'technician' ? 'Dispatched by Centre' : (u.has_password ? 'Password Active' : 'Password Pending')) + '</div></td>' +
+              '<td style="display:flex;gap:4px;flex-wrap:wrap">' +
+              '<button type="button" class="btn small secondary" data-ued="' + u.id + '">Assign / Edit</button>' +
+              (u.role !== 'owner' ? '<button type="button" class="btn ghost small" data-ub="' + u.id + '" data-act="' + (u.is_blocked ? 'reactivate' : 'block') + '">' + (u.is_blocked ? 'Reactivate' : 'Block') + '</button>' : '') +
+              (u.role !== 'owner' ? '<button type="button" class="btn danger small" data-udel="' + u.id + '">Delete</button>' : '') +
+              '</td></tr>';
+          }).join('') + '</tbody></table></div>';
 
       body.querySelector('#u-add').onclick = function () {
-        var m = openModal('Create Staff User / Technician Credentials',
+        var m = openModal('Create Service Centre Manager or Branch Technician',
           '<div class="form-row"><div class="field"><label>Full Name *</label><input id="nu-n"></div><div class="field"><label>User ID (Optional)</label><input id="nu-uc" placeholder="Auto e.g. LUM-SC-003"></div></div>' +
           '<div class="form-row"><div class="field"><label>Email ID *</label><input id="nu-e" type="email"></div><div class="field"><label>Mobile *</label><input id="nu-m" type="tel"></div></div>' +
-          '<div class="form-row cols-3"><div class="field"><label>Role *</label><select id="nu-r"><option value="centre_admin">Centre Admin</option><option value="technician">Technician</option><option value="customer_care">Customer Care</option></select></div>' +
-          '<div class="field"><label>Service Centre</label><select id="nu-c"><option value="">Global / None</option>' + centres.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name) + '</option>'; }).join('') + '</select></div>' +
+          '<div class="form-row cols-3"><div class="field"><label>Role *</label><select id="nu-r"><option value="centre_admin">Service Centre Manager (Portal Login)</option><option value="technician">Branch Technician (Field Roster Only)</option></select></div>' +
+          '<div class="field"><label>Service Centre *</label><select id="nu-c"><option value="">Global / None</option>' + centres.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name) + '</option>'; }).join('') + '</select></div>' +
           '<div class="field"><label>Password (min 6 chars) *</label><input id="nu-pw" type="password"></div></div>' +
-          '<div class="modal-actions"><button type="button" class="btn" id="nu-go">Create &amp; Issue Credentials</button></div>'
+          '<div class="form-row"><div class="field"><label>Specialization (Optional)</label><input id="nu-sp" placeholder="e.g. BLDC Motors & Fans"></div><div class="field"><label>Joining Date (Optional)</label><input id="nu-jd" type="date"></div></div>' +
+          '<div class="modal-actions"><button type="button" class="btn" id="nu-go">Save Account</button></div>'
         );
         m.querySelector('#nu-go').onclick = async function () {
           try {
@@ -2489,6 +2777,8 @@
               mobile: m.querySelector('#nu-m').value,
               role: m.querySelector('#nu-r').value,
               centre_id: m.querySelector('#nu-c').value || null,
+              specialization: m.querySelector('#nu-sp').value.trim() || undefined,
+              joining_date: m.querySelector('#nu-jd').value || undefined,
               password: m.querySelector('#nu-pw').value
             });
             toast('Created ' + created.user_code + ' (' + created.email + ')', 'success');
@@ -2506,6 +2796,7 @@
             '<div class="form-row"><div class="field"><label>Email ID *</label><input id="eu-e" type="email" value="' + esc(u.email) + '"></div><div class="field"><label>Mobile</label><input id="eu-m" type="tel" value="' + esc(u.mobile || '') + '"></div></div>' +
             (u.role !== 'owner' ? '<div class="form-row"><div class="field"><label>Assigned Centre</label><select id="eu-c"><option value="">Global / None</option>' + centres.map(function (c) { return '<option value="' + c.id + '"' + (c.id === u.centre_id ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select></div>' : '<div class="form-row">') +
             '<div class="field"><label>' + (u.has_password ? 'New Password (leave blank to keep)' : 'Set Login Password (min 6 chars) *') + '</label><input id="eu-pw" type="password" placeholder="Enter new password"></div></div>' +
+            '<div class="form-row"><div class="field"><label>Specialization</label><input id="eu-sp" value="' + esc(u.specialization || '') + '" placeholder="e.g. Motors & Coolers"></div><div class="field"><label>Joining Date</label><input id="eu-jd" type="date" value="' + esc(u.joining_date || '') + '"></div></div>' +
             '<div class="modal-actions"><button type="button" class="btn" id="eu-go">Save Credentials</button></div>'
           );
           m.querySelector('#eu-go').onclick = async function () {
@@ -2514,7 +2805,9 @@
                 name: m.querySelector('#eu-n').value.trim(),
                 user_code: m.querySelector('#eu-uc').value.trim(),
                 email: m.querySelector('#eu-e').value.trim(),
-                mobile: m.querySelector('#eu-m').value.trim()
+                mobile: m.querySelector('#eu-m').value.trim(),
+                specialization: m.querySelector('#eu-sp').value.trim() || undefined,
+                joining_date: m.querySelector('#eu-jd').value || undefined
               };
               if (u.role !== 'owner' && m.querySelector('#eu-c')) payload.centre_id = m.querySelector('#eu-c').value || null;
               var npw = m.querySelector('#eu-pw').value;
@@ -2910,17 +3203,28 @@
         '<div class="stat" id="cm-kpi-unassigned"><div class="label">Unassigned Dispatch</div><div class="value" style="color:' + ((d.unassigned_jobs || 0) > 0 ? 'var(--orange)' : 'var(--navy)') + '">' + (d.unassigned_jobs || 0) + '</div><div class="hint">Open jobs needing technician</div></div>' +
         '<div class="stat" id="cm-kpi-open"><div class="label">Open Branch Jobs</div><div class="value">' + d.pending_complaints + '</div><div class="hint">' + (d.overdue_sla || 0) + ' SLA overdue · ' + d.closed_complaints + ' closed</div></div>' +
         '<div class="stat" id="cm-kpi-pay"><div class="label">Net Centre Retained</div><div class="value">Rs. ' + esc(ps.net_centre_total != null ? ps.net_centre_total : (ps.pending_amount || 0)) + '</div><div class="hint">Gross Rs.' + esc(ps.gross_total || 0) + ' − Tech Rs.' + esc(ps.technician_deduction_total || 0) + ' (Pending Tech Rs.' + esc(ps.tech_pending_amount || 0) + ')</div></div>' +
-        '<div class="stat"><div class="label">Branch PINs / Rating</div><div class="value">' + centrePins.length + ' PINs · ' + esc(r.grade) + '</div><div class="hint">' + d.technicians + ' active technicians</div></div>' +
+        '<div class="stat"><div class="label">Pending Defective &rarr; Owner</div><div class="value">' + (d.total_defective_pending_owner || 0) + ' pcs</div><div class="hint">' + (d.total_defective_pending_tech || 0) + ' pending w/ tech · ' + (d.total_defective_returned_owner || 0) + ' returned · ' + centrePins.length + ' PINs</div></div>' +
         '</div>' +
+        '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">Branch Stock Accountability</h3><span class="small muted">Synchronized live with Owner Warehouse</span></div>' +
+        '<div class="rating-pillars" style="grid-template-columns:repeat(6, 1fr)">' +
+        '<div class="pillar"><div class="p-lbl">Good Received</div><div class="p-val">' + (d.total_good_received || 0) + '</div></div>' +
+        '<div class="pillar"><div class="p-lbl">Issued to Tech</div><div class="p-val">' + (d.total_good_issued_tech || 0) + '</div></div>' +
+        '<div class="pillar"><div class="p-lbl">Good On Hand</div><div class="p-val">' + (d.total_good_on_hand || 0) + '</div></div>' +
+        '<div class="pillar"><div class="p-lbl">Pending Def w/ Tech</div><div class="p-val">' + (d.total_defective_pending_tech || 0) + '</div></div>' +
+        '<div class="pillar"><div class="p-lbl">Pending Def &rarr; Owner</div><div class="p-val">' + (d.total_defective_pending_owner || 0) + '</div></div>' +
+        '<div class="pillar"><div class="p-lbl">Returned to Owner</div><div class="p-val">' + (d.total_defective_returned_owner || 0) + '</div></div>' +
+        '</div></div>' +
         '<div class="panel-row">' +
         '<div class="card" style="margin-bottom:0"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><h3 style="margin:0">Technician Dispatch &amp; Workload</h3><a href="#/app/centre-techs" class="btn small secondary">Manage Team</a></div>' +
-        '<div class="table-wrap"><table><thead><tr><th>User ID</th><th>Technician</th><th>Active / Closed</th><th>Deducted Fee Earned</th><th>Status</th></tr></thead><tbody>' +
+        '<div class="table-wrap"><table><thead><tr><th>Technician</th><th>Specialization</th><th>Active / Closed</th><th>Spares Held</th><th>Deducted Fee Earned</th><th>Status</th></tr></thead><tbody>' +
         (techs.length ? techs.map(function (t) {
-          return '<tr><td class="mono">' + esc(t.user_code || '') + '</td><td><b>' + esc(t.name) + '</b><div class="sub">' + esc(t.mobile || '') + '</div></td>' +
+          return '<tr><td><span class="mono strong">' + esc(t.user_code || '') + '</span><div><b>' + esc(t.name) + '</b></div><div class="sub">' + esc(t.mobile || '') + '</div></td>' +
+            '<td>' + esc(t.specialization || 'General Service') + (t.joining_date ? '<div class="sub">Joined ' + esc(t.joining_date) + '</div>' : '') + '</td>' +
             '<td class="tnum"><b>' + t.active_jobs + '</b> active · ' + t.completed_jobs + ' closed</td>' +
+            '<td class="tnum">' + (t.spares_held_qty || 0) + ' good' + ((t.pending_defective_from_tech || 0) > 0 ? '<div class="sub" style="color:var(--amber)">' + t.pending_defective_from_tech + ' def pend</div>' : '') + '</td>' +
             '<td class="tnum"><b>Rs.' + (t.deducted_earnings_total || 0) + '</b><div class="sub">Rs.' + (t.deducted_earnings_pending || 0) + ' pending</div></td>' +
             '<td>' + statusBadge(t.is_blocked ? 'inactive' : 'active') + '</td></tr>';
-        }).join('') : '<tr><td colspan="5"><div class="empty small">No technicians added to this branch yet.</div></td></tr>') +
+        }).join('') : '<tr><td colspan="6"><div class="empty small">No technicians added to this branch yet.</div></td></tr>') +
         '</tbody></table></div></div>' +
         '<div class="card" style="margin-bottom:0"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:10px"><h3 style="margin:0">Branch Serviceable PINs (' + centrePins.length + ')</h3>' +
         '<button type="button" class="btn small" id="cm-add-pin">+ Add PIN(s)</button></div>' +
@@ -2943,8 +3247,8 @@
           return '<tr><td><b>' + esc(p.part_name) + '</b>' + (p.model_name ? '<div class="sub">' + esc(p.model_name) + '</div>' : '') + '</td><td>' + badge(p.good_qty + ' left', p.good_qty === 0 ? 'red' : 'amber') + '</td><td class="tnum">' + p.defective_qty + '</td></tr>';
         }).join('') : '<tr><td colspan="3"><div class="empty small">All branch spare parts have &gt; 5 good units.</div></td></tr>') +
         '</tbody></table></div></div>' +
-        '<div class="card"><h3>Branch Spare Parts Flow (Good Received · Issued to Tech · Defective Received / Returned)</h3>' +
-        '<div class="table-wrap"><table><thead><tr><th>Model</th><th>Spare Part</th><th>Good Received</th><th>Good On Hand</th><th>Issued to Tech</th><th>Defective at Centre</th><th>Returned to Owner</th><th>Actions</th></tr></thead><tbody>' +
+        '<div class="card"><h3>Branch Spare Parts Flow (Good Received · Issued to Tech · Defective Pending / Returned)</h3>' +
+        '<div class="table-wrap"><table><thead><tr><th>Model</th><th>Spare Part</th><th>Good Received</th><th>Good On Hand</th><th>Issued to Tech</th><th>Pending Def &rarr; Owner</th><th>Returned to Owner</th><th>Actions</th></tr></thead><tbody>' +
         ledger.map(function (p) {
           return '<tr><td>' + esc(p.model_name || '—') + '</td><td><b>' + esc(p.part_name) + '</b></td>' +
             '<td class="tnum">' + p.good_received + '</td><td class="tnum strong">' + p.good_qty + '</td>' +
@@ -2956,9 +3260,14 @@
             (p.defective_qty > 0 ? '<button type="button" class="btn small amber" data-cmro="' + p.part_id + '" data-pn="' + esc(p.part_name) + '" data-dq="' + p.defective_qty + '">Return Defective</button>' : '') +
             '</td></tr>';
         }).join('') + '</tbody></table></div>' +
-        (techAllocs.length ? '<h4 class="mt">Technician Stock Held</h4><div class="table-wrap"><table><thead><tr><th>Technician</th><th>Spare Part</th><th>Good Held</th><th>Good Received</th><th>Defective Handed Back</th></tr></thead><tbody>' +
+        (techAllocs.length ? '<h4 class="mt">Technician Stock Held &amp; Pending Defective Parts</h4><div class="table-wrap"><table><thead><tr><th>Technician</th><th>Spare Part</th><th>Good Held</th><th>Pending Defective</th><th>Handed Back</th><th>Action</th></tr></thead><tbody>' +
           techAllocs.map(function (a) {
-            return '<tr><td><b>' + esc(a.technician_name) + '</b></td><td>' + esc(a.part_name) + '</td><td class="tnum strong">' + a.good_qty + '</td><td class="tnum">' + a.good_received + '</td><td class="tnum">' + a.defective_handed_back + '</td></tr>';
+            var pendDef = Number(a.defective_qty || 0);
+            return '<tr><td><b>' + esc(a.technician_name) + '</b></td><td>' + esc(a.part_name) + '</td><td class="tnum strong">' + a.good_qty + '</td>' +
+              '<td class="tnum">' + (pendDef > 0 ? badge(pendDef + ' pending', 'amber') : '0') + '</td><td class="tnum">' + a.defective_handed_back + '</td>' +
+              '<td>' + ((pendDef > 0 || a.good_qty > 0)
+                ? '<button type="button" class="btn small amber" data-cmcol-tid="' + a.technician_id + '" data-cmcol-pid="' + a.part_id + '" data-cmcol-pn="' + esc(a.part_name) + '" data-cmcol-tn="' + esc(a.technician_name) + '" data-cmcol-max="' + (pendDef > 0 ? pendDef : (a.good_qty || 1)) + '">Collect Defective</button>'
+                : '<span class="small muted">Settled</span>') + '</td></tr>';
           }).join('') + '</tbody></table></div>' : '') +
         '</div>' +
         '<div class="card"><h3>4-Pillar Monthly Rating Breakdown</h3><div class="rating-pillars">' +
@@ -2968,13 +3277,14 @@
         '<div class="pillar"><div class="p-lbl">Defective Returns (15%)</div><div class="p-val">' + esc(r.spare_parts_return_score) + '%</div></div>' +
         '</div></div>' +
         '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">' +
-        '<h3 style="margin:0">Branch Complaints Dispatch Queue</h3>' +
+        '<h3 style="margin:0">Branch Complaints Repair &amp; Dispatch Queue</h3>' +
         '<div class="tabs" style="margin:0;border:0;padding:0">' +
         '<button type="button" class="active" data-qf="all">All (' + allComps.length + ')</button>' +
         '<button type="button" data-qf="unassigned">Needs Tech (' + (d.unassigned_jobs || 0) + ')</button>' +
+        '<button type="button" data-qf="hc_due">Happy Code Due (' + allComps.filter(function (c) { return c.status === 'service_completed'; }).length + ')</button>' +
         '<button type="button" data-qf="open">Open (' + d.pending_complaints + ')</button>' +
         '<button type="button" data-qf="closed">Closed (' + d.closed_complaints + ')</button>' +
-        '</div></div><div class="table-wrap"><table><thead><tr><th>Complaint</th><th>Customer &amp; PIN</th><th>Product</th><th>Technician</th><th>Status</th><th>Action</th></tr></thead><tbody id="cm-qbody"></tbody></table></div></div>';
+        '</div></div><div class="table-wrap"><table><thead><tr><th>Complaint</th><th>Customer, Address &amp; PIN</th><th>Product</th><th>Technician</th><th>Status</th><th>Action</th></tr></thead><tbody id="cm-qbody"></tbody></table></div></div>';
 
       var cmAddPinBtn = body.querySelector('#cm-add-pin');
       if (cmAddPinBtn) cmAddPinBtn.onclick = function () {
@@ -3065,12 +3375,35 @@
       body.querySelectorAll('[data-cmit]').forEach(function (b) { b.onclick = function () { openIssueTechModal(Number(b.dataset.cmit)); }; });
       body.querySelectorAll('[data-cmro]').forEach(function (b) { b.onclick = function () { openReturnOwnerModal(Number(b.dataset.cmro), Number(b.dataset.dq || 1)); }; });
 
+      body.querySelectorAll('[data-cmcol-tid]').forEach(function (b) {
+        b.onclick = function () {
+          var m = openModal('Collect Defective Part from ' + b.dataset.cmcolTn,
+            '<div class="callout" style="margin-top:0">Spare Part: <b>' + esc(b.dataset.cmcolPn) + '</b></div>' +
+            '<div class="field"><label for="cmcd-q">Defective Qty Collected *</label><input id="cmcd-q" type="number" min="1" max="' + esc(b.dataset.cmcolMax) + '" value="' + esc(b.dataset.cmcolMax) + '"></div>' +
+            '<div class="modal-actions"><button type="button" class="btn amber" id="cmcd-go">Receive Defective into Centre Stock</button></div>'
+          );
+          m.querySelector('#cmcd-go').onclick = async function () {
+            try {
+              await Api.post('/api/v1/centre/parts/receive-defective-tech', {
+                technician_id: Number(b.dataset.cmcolTid),
+                part_id: Number(b.dataset.cmcolPid),
+                qty: Number(m.querySelector('#cmcd-q').value)
+              });
+              toast('Defective part collected into Centre stock', 'success');
+              closeModal();
+              renderCentreDashboard();
+            } catch (e) { toast(e.message, 'error'); }
+          };
+        };
+      });
+
       function renderQueueRows() {
         var qb = document.getElementById('cm-qbody');
         if (!qb) return;
         var filtered = allComps.filter(function (c) {
           var isClosed = c.status === 'closed' || c.status === 'cancelled';
           if (queueFilter === 'unassigned') return !isClosed && !c.technician_id;
+          if (queueFilter === 'hc_due') return c.status === 'service_completed';
           if (queueFilter === 'open') return !isClosed;
           if (queueFilter === 'closed') return c.status === 'closed';
           return true;
@@ -3080,12 +3413,17 @@
           return;
         }
         qb.innerHTML = filtered.slice(0, 30).map(function (c) {
+          var actLbl = c.status === 'closed' || c.status === 'cancelled'
+            ? 'View'
+            : (!c.technician_id ? 'Assign Tech' : (c.status === 'service_completed' ? 'Verify Happy Code' : 'Update Repair'));
+          var actCls = c.status === 'service_completed' ? 'amber' : (!c.technician_id ? '' : 'secondary');
+          var addrLine = [c.area, c.city].filter(Boolean).join(', ');
           return '<tr><td class="mono strong">' + esc(c.complaint_no) + '</td>' +
-            '<td><b>' + esc(c.customer_name) + '</b><div class="sub">' + esc(c.customer_mobile || '') + (c.pin_code ? ' · PIN ' + esc(c.pin_code) : '') + '</div></td>' +
+            '<td><b>' + esc(c.customer_name) + '</b><div class="sub">' + esc(c.customer_mobile || '') + (addrLine ? ' · ' + esc(addrLine) : '') + (c.pin_code ? ' · PIN ' + esc(c.pin_code) : '') + '</div></td>' +
             '<td>' + esc((c.product_name || '') + (c.model_name ? ' · ' + c.model_name : '')) + '</td>' +
             '<td>' + esc(c.technician_name || 'Unassigned') + '</td>' +
             '<td>' + statusBadge(c.status) + '</td>' +
-            '<td><button type="button" class="btn small secondary" data-cmq="' + c.id + '">Open</button></td></tr>';
+            '<td><button type="button" class="btn small ' + actCls + '" data-cmq="' + c.id + '">' + actLbl + '</button></td></tr>';
         }).join('');
         qb.querySelectorAll('[data-cmq]').forEach(function (btn) {
           btn.onclick = function () { openComplaintDetail(Number(btn.dataset.cmq), renderCentreDashboard); };
@@ -3119,11 +3457,17 @@
       try {
         var items = Api.itemsOf(await Api.get('/api/v1/centre/technicians')).items;
         body.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">' +
-          '<p class="small muted mb-0">Create technician login credentials, update contact info or password, and manage active field access.</p>' +
-          '<button type="button" class="btn small" id="ct-add">+ Add Technician Credentials</button></div>' +
-          '<div class="table-wrap"><table><thead><tr><th>User ID</th><th>Name</th><th>Mobile</th><th>Email ID</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+          '<p class="small muted mb-0">Manage your branch field technician HR roster, specialization, spare part issuance, defective returns, and deducted payouts.</p>' +
+          '<button type="button" class="btn small" id="ct-add">+ Add Field Technician</button></div>' +
+          '<div class="table-wrap"><table><thead><tr><th>Technician &amp; HR ID</th><th>Specialization</th><th>Contact</th><th>Jobs</th><th>Spares / Pending Def</th><th>Deducted Fees</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
           items.map(function (t) {
-            return '<tr><td class="mono strong">' + esc(t.user_code || '') + '</td><td><b>' + esc(t.name) + '</b></td><td class="mono">' + esc(t.mobile) + '</td><td>' + esc(t.email) + '</td><td>' + statusBadge(t.is_blocked ? 'inactive' : 'active') + '</td>' +
+            return '<tr><td><span class="mono strong">' + esc(t.user_code || '') + '</span><div><b>' + esc(t.name) + '</b></div>' + (t.joining_date ? '<div class="sub">Joined: ' + esc(t.joining_date) + '</div>' : '') + '</td>' +
+              '<td>' + esc(t.specialization || 'General Service') + '</td>' +
+              '<td><span class="mono">' + esc(t.mobile) + '</span><div class="sub">' + esc(t.email) + '</div></td>' +
+              '<td class="tnum"><b>' + (t.active_jobs || 0) + '</b> active<div class="sub">' + (t.completed_jobs || 0) + ' closed</div></td>' +
+              '<td class="tnum"><b>' + (t.spares_held_qty || 0) + '</b> good<div class="sub">' + ((t.pending_defective_from_tech || 0) > 0 ? badge(t.pending_defective_from_tech + ' def pend', 'amber') : '0 def') + '</div></td>' +
+              '<td class="tnum"><b>Rs.' + (t.deducted_earnings_total || 0) + '</b><div class="sub">Paid Rs.' + (t.deducted_earnings_paid || 0) + ' · Pend Rs.' + (t.deducted_earnings_pending || 0) + '</div></td>' +
+              '<td>' + statusBadge(t.is_blocked ? 'inactive' : 'active') + '</td>' +
               '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
               '<button type="button" class="btn small secondary" data-cted="' + t.id + '">Edit</button>' +
               (!t.is_blocked
@@ -3133,20 +3477,23 @@
           }).join('') + '</tbody></table></div>';
 
         body.querySelector('#ct-add').onclick = function () {
-          var m = openModal('Add Centre Technician Credentials',
+          var m = openModal('Add Branch Field Technician',
             '<div class="form-row"><div class="field"><label>Technician Name *</label><input id="ctn"></div><div class="field"><label>Mobile Number *</label><input id="ctm" type="tel"></div></div>' +
-            '<div class="form-row"><div class="field"><label>Email ID (Optional)</label><input id="cte" type="email" placeholder="Auto-generated if blank"></div><div class="field"><label>Password (min 6 chars) *</label><input id="ctpw" type="password"></div></div>' +
-            '<div class="modal-actions"><button type="button" class="btn" id="ct-go">Create Technician Login</button></div>'
+            '<div class="form-row"><div class="field"><label>Specialization</label><input id="ctn-spec" placeholder="e.g. BLDC Ceiling Fans & Motors"></div><div class="field"><label>Joining Date</label><input id="ctn-join" type="date" value="' + new Date().toISOString().slice(0, 10) + '"></div></div>' +
+            '<div class="form-row"><div class="field"><label>Email ID (Optional)</label><input id="cte" type="email" placeholder="Auto-generated if blank"></div><div class="field"><label>Reference Password (min 6 chars) *</label><input id="ctpw" type="password"></div></div>' +
+            '<div class="modal-actions"><button type="button" class="btn" id="ct-go">Add Technician to Roster</button></div>'
           );
           m.querySelector('#ct-go').onclick = async function () {
             try {
               await Api.post('/api/v1/centre/technicians', {
                 name: m.querySelector('#ctn').value,
                 mobile: m.querySelector('#ctm').value,
+                specialization: m.querySelector('#ctn-spec').value.trim() || undefined,
+                joining_date: m.querySelector('#ctn-join').value || undefined,
                 email: m.querySelector('#cte').value.trim() || undefined,
                 password: m.querySelector('#ctpw').value
               });
-              toast('Technician login created', 'success'); closeModal(); load();
+              toast('Technician added to branch roster', 'success'); closeModal(); load();
             } catch (e) { toast(e.message, 'error'); }
           };
         };
@@ -3158,6 +3505,8 @@
             var m = openModal('Edit Technician — ' + (t.user_code || t.name),
               '<div class="form-row"><div class="field"><label>Name *</label><input id="ect-n" value="' + esc(t.name) + '"></div>' +
               '<div class="field"><label>Mobile *</label><input id="ect-m" type="tel" value="' + esc(t.mobile || '') + '"></div></div>' +
+              '<div class="form-row"><div class="field"><label>Specialization</label><input id="ect-spec" value="' + esc(t.specialization || '') + '" placeholder="e.g. Air Coolers & Motors"></div>' +
+              '<div class="field"><label>Joining Date</label><input id="ect-join" type="date" value="' + esc(t.joining_date || '') + '"></div></div>' +
               '<div class="form-row"><div class="field"><label>Email ID *</label><input id="ect-e" type="email" value="' + esc(t.email || '') + '"></div>' +
               '<div class="field"><label>New Password (leave blank to keep)</label><input id="ect-pw" type="password" placeholder="Min 6 characters"></div></div>' +
               '<div class="modal-actions"><button type="button" class="btn" id="ect-go">Save Changes</button></div>'
@@ -3167,6 +3516,8 @@
                 var payload = {
                   name: m.querySelector('#ect-n').value.trim(),
                   mobile: m.querySelector('#ect-m').value.trim(),
+                  specialization: m.querySelector('#ect-spec').value.trim() || undefined,
+                  joining_date: m.querySelector('#ect-join').value || undefined,
                   email: m.querySelector('#ect-e').value.trim()
                 };
                 var npw = m.querySelector('#ect-pw').value;
@@ -3197,265 +3548,7 @@
     load();
   }
 
-  // ---------- 20. TECHNICIAN WORKSPACE ----------
-  async function renderTechJobs() {
-    renderStaffShell('#/app/tech-jobs', 'Field Technician Dashboard', '<div class="loading"><div class="spinner"></div>Loading your field dashboard…</div>');
-    var body = document.getElementById('main-body');
-    var activeTab = 'active';
-    var searchTerm = '';
-
-    async function load() {
-      try {
-        var [d, jobsRes, earnRes] = await Promise.all([
-          Api.get('/api/v1/technician/dashboard'),
-          Api.get('/api/v1/technician/jobs'),
-          Api.get('/api/v1/technician/earnings').catch(function () { return { items: [], summary: { jobs_count: 0, total_earned: 0, pending_payout: 0, paid_payout: 0 } }; })
-        ]);
-        var items = Api.itemsOf(jobsRes).items;
-        var earnItems = Api.itemsOf(earnRes).items;
-        var earnSum = earnRes.summary || { jobs_count: 0, total_earned: 0, pending_payout: 0, paid_payout: 0 };
-        var parts = d.available_parts || [];
-
-        function filteredJobs() {
-          var q = searchTerm.trim().toLowerCase();
-          return items.filter(function (c) {
-            if (activeTab === 'active' && ['closed', 'cancelled'].indexOf(c.status) !== -1) return false;
-            if (activeTab === 'assigned' && c.status !== 'technician_assigned' && c.status !== 'reopened') return false;
-            if (activeTab === 'in_progress' && c.status !== 'in_progress') return false;
-            if (activeTab === 'awaiting_hc' && c.status !== 'service_completed') return false;
-            if (activeTab === 'closed' && c.status !== 'closed') return false;
-            if (q) {
-              var hay = [c.complaint_no, c.customer_name, c.customer_mobile, c.pin_code, c.serial_no, c.product_name].join(' ').toLowerCase();
-              if (hay.indexOf(q) === -1) return false;
-            }
-            return true;
-          });
-        }
-
-        function renderCards() {
-          var wrap = document.getElementById('tj-cards');
-          if (!wrap) return;
-          var list = filteredJobs();
-          if (!list.length) {
-            wrap.innerHTML = '<div class="card"><div class="empty">No field jobs match this filter.</div></div>';
-            return;
-          }
-          var nowMs = Date.now();
-          wrap.innerHTML = '<div class="grid cols-2">' + list.map(function (c) {
-            var isOpen = ['closed', 'cancelled'].indexOf(c.status) === -1;
-            var overdue = isOpen && c.sla_deadline && new Date(c.sla_deadline).getTime() < nowMs;
-            var primaryBtn = '';
-            if (c.status === 'technician_assigned' || c.status === 'reopened') {
-              primaryBtn = '<button type="button" class="btn small" data-tstart="' + c.id + '">Start Visit</button>';
-            } else if (c.status === 'service_completed') {
-              primaryBtn = '<button type="button" class="btn amber small" data-tj="' + c.id + '">Verify Happy Code</button>';
-            }
-            return '<div class="card">' +
-              '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
-              '<b class="mono">' + esc(c.complaint_no) + '</b>' +
-              '<div style="display:flex;gap:6px;align-items:center">' +
-              (isOpen && c.sla_deadline ? badge(overdue ? 'SLA Overdue' : 'Within SLA', overdue ? 'red' : 'green') : '') +
-              statusBadge(c.status) + '</div></div>' +
-              '<div class="strong mt">' + esc(c.product_name + ' — ' + c.model_name) + ' (<span class="mono">' + esc(c.serial_no) + '</span>)</div>' +
-              '<div class="small muted">' + esc(c.customer_name + ' · ' + c.customer_mobile) + (c.alternate_mobile ? ' / Alt: ' + esc(c.alternate_mobile) : '') + '</div>' +
-              '<div class="small muted">' + esc([c.house, c.area, c.city, c.pin_code].filter(Boolean).join(', ')) + '</div>' +
-              '<div class="small mt">Fault: <b>' + esc(c.problem_text || '') + '</b></div>' +
-              ((c.part_usages || []).length ? '<div class="small muted mt">Parts logged: ' + c.part_usages.map(function (u) { return esc((u.part_code ? u.part_code + ' ' : '') + (u.part_name || '') + ' x' + u.qty); }).join(', ') + '</div>' : '') +
-              '<div class="mt" style="display:flex;gap:8px;flex-wrap:wrap">' +
-              primaryBtn +
-              '<button type="button" class="btn small ' + (primaryBtn ? 'secondary' : '') + '" data-tj="' + c.id + '">Open Job &amp; Actions</button>' +
-              '</div></div>';
-          }).join('') + '</div>';
-
-          wrap.querySelectorAll('[data-tj]').forEach(function (b) {
-            b.onclick = function () { openComplaintDetail(Number(b.dataset.tj), load); };
-          });
-          wrap.querySelectorAll('[data-tstart]').forEach(function (b) {
-            b.onclick = async function () {
-              try {
-                await Api.post('/api/v1/technician/jobs/' + b.dataset.tstart + '/start', {});
-                toast('Visit marked In Progress', 'success');
-                load();
-              } catch (e) { toast(e.message, 'error'); }
-            };
-          });
-        }
-
-        var myParts = d.my_spare_parts || [];
-        var openJobs = items.filter(function (c) { return ['closed', 'cancelled'].indexOf(c.status) === -1; });
-
-        body.innerHTML =
-          '<div class="callout" style="margin-top:0"><b>' + esc(d.technician_name || 'Technician') + '</b>' +
-          (d.user_code ? ' (' + esc(d.user_code) + ')' : '') +
-          ' · Assigned Branch: <b>' + esc(d.centre_name || 'Service Centre') + '</b> · Showing only jobs &amp; spare parts assigned to you.</div>' +
-          '<div class="stat-grid">' +
-          '<div class="stat" data-ttab="assigned"><div class="label">To Start / Assigned</div><div class="value">' + (d.assigned_pending || 0) + '</div><div class="hint">Ready for site visit</div></div>' +
-          '<div class="stat" data-ttab="in_progress"><div class="label">In Progress</div><div class="value">' + (d.in_progress || 0) + '</div><div class="hint">Submit report after repair</div></div>' +
-          '<div class="stat" data-ttab="awaiting_hc"><div class="label">Awaiting Happy Code</div><div class="value" style="color:' + ((d.awaiting_happy_code || 0) > 0 ? 'var(--orange)' : 'var(--navy)') + '">' + (d.awaiting_happy_code || 0) + '</div><div class="hint">Collect 6-digit code to close</div></div>' +
-          '<div class="stat" data-ttab="closed"><div class="label">My Visit Earnings</div><div class="value" style="color:var(--green)">Rs. ' + esc(earnSum.total_earned || 0) + '</div><div class="hint">Rs.' + esc(earnSum.pending_payout || 0) + ' pending · ' + (d.closed || 0) + ' closed</div></div>' +
-          '</div>' +
-          '<div class="card"><div class="toolbar" style="margin-bottom:10px">' +
-          '<div class="tabs" style="margin:0;border:0;padding:0;flex:2">' +
-          '<button type="button" class="' + (activeTab === 'active' ? 'active' : '') + '" data-tfilter="active">Active Queue (' + ((d.assigned_pending || 0) + (d.in_progress || 0) + (d.awaiting_happy_code || 0)) + ')</button>' +
-          '<button type="button" class="' + (activeTab === 'assigned' ? 'active' : '') + '" data-tfilter="assigned">To Start (' + (d.assigned_pending || 0) + ')</button>' +
-          '<button type="button" class="' + (activeTab === 'in_progress' ? 'active' : '') + '" data-tfilter="in_progress">In Progress (' + (d.in_progress || 0) + ')</button>' +
-          '<button type="button" class="' + (activeTab === 'awaiting_hc' ? 'active' : '') + '" data-tfilter="awaiting_hc">Happy Code (' + (d.awaiting_happy_code || 0) + ')</button>' +
-          '<button type="button" class="' + (activeTab === 'closed' ? 'active' : '') + '" data-tfilter="closed">Completed (' + (d.closed || 0) + ')</button>' +
-          '</div>' +
-          '<div class="field" style="max-width:260px"><input id="tj-search" type="text" placeholder="Search complaint, customer, PIN…"></div>' +
-          '</div><div id="tj-cards"></div></div>' +
-          '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">' +
-          '<h3 style="margin:0">My Address Visit Earnings (Deducted from Centre Payout)</h3>' +
-          '<div class="small muted">Earned: <b class="tnum">Rs.' + esc(earnSum.total_earned || 0) + '</b> · Pending: <b class="tnum" style="color:var(--orange)">Rs.' + esc(earnSum.pending_payout || 0) + '</b> · Paid: <b class="tnum" style="color:var(--green)">Rs.' + esc(earnSum.paid_payout || 0) + '</b></div></div>' +
-          (earnItems.length ? '<div class="table-wrap"><table><thead><tr><th>Complaint &amp; Address</th><th>PIN / Band</th><th>My Deducted Fee</th><th>Payout Status &amp; Reference</th></tr></thead><tbody>' +
-            earnItems.map(function (ei) {
-              return '<tr><td><button type="button" class="btn-link mono" data-te-cmp="' + ei.complaint_id + '">' + esc(ei.complaint_no) + '</button><div class="sub">' + esc(ei.customer_name || '') + (ei.customer_address ? ' · ' + esc(ei.customer_address) : '') + '</div></td>' +
-                '<td><span class="mono">' + esc(ei.pin_code || '—') + '</span> · ' + esc(ei.distance_band || 'local') + '</td>' +
-                '<td class="tnum strong" style="color:var(--green)">Rs.' + esc(ei.technician_fee || 0) + '</td>' +
-                '<td>' + statusBadge(ei.tech_payout_status || 'pending') + (ei.tech_reference_id ? '<div class="sub mono">' + esc(ei.tech_payment_mode + ' · ' + ei.tech_reference_id) + '</div>' : '<div class="sub">Deducted from branch Rs.' + esc(ei.gross_amount || 0) + '</div>') + '</td></tr>';
-            }).join('') + '</tbody></table></div>'
-          : '<div class="empty small">Complete a visit with Happy Code verification to record your address visit fee here.</div>') +
-          '</div>' +
-          '<div class="card"><h3>My Issued Spare Parts &amp; Defective Returns</h3>' +
-          (myParts.length ? '<div class="table-wrap"><table><thead><tr><th>Model</th><th>Spare Part</th><th>Good Received</th><th>Good Held</th><th>Defective Handed Back</th><th>Action</th></tr></thead><tbody>' +
-            myParts.map(function (mp) {
-              return '<tr><td>' + esc(mp.model_name || '—') + '</td><td><b>' + esc(mp.part_name) + '</b></td>' +
-                '<td class="tnum">' + mp.good_received + '</td><td class="tnum strong">' + mp.good_qty + '</td><td class="tnum">' + mp.defective_handed_back + '</td>' +
-                '<td>' + (mp.good_qty > 0 ? '<button type="button" class="btn small amber" data-tret="' + mp.part_id + '" data-pn="' + esc(mp.part_name) + '" data-g="' + mp.good_qty + '">Use &amp; Return Defective</button>' : '<span class="small muted">Returned</span>') + '</td></tr>';
-            }).join('') + '</tbody></table></div>' : '<div class="empty small">No spare parts issued directly to you yet. Your Service Centre Manager can issue Good parts here.</div>') +
-          '</div>' +
-          '<div class="card"><h3 style="margin-bottom:10px">Branch Good Stock Available (' + parts.length + ')</h3>' +
-          (parts.length ? '<div class="table-wrap"><table><thead><tr><th>Model</th><th>Spare Part</th><th>Good Qty Available</th></tr></thead><tbody>' +
-            parts.map(function (p) {
-              return '<tr><td>' + esc(p.model_name || '—') + '</td><td><b>' + esc(p.part_name) + '</b></td><td class="tnum strong">' + p.good_qty + '</td></tr>';
-            }).join('') + '</tbody></table></div>'
-          : '<div class="small muted">No spare parts currently in branch good stock.</div>') +
-          '</div>';
-
-        body.querySelectorAll('[data-te-cmp]').forEach(function (b) {
-          b.onclick = function () { openComplaintDetail(Number(b.dataset.teCmp), load); };
-        });
-
-        body.querySelectorAll('[data-tret]').forEach(function (b) {
-          b.onclick = function () {
-            var m = openModal('Use Good Part & Return Defective — ' + b.dataset.pn,
-              '<div class="callout" style="margin-top:0">Good Held: <b>' + esc(b.dataset.g) + '</b> pcs</div>' +
-              '<div class="field"><label>Link to Field Job (Optional)</label><select id="trd-c"><option value="">General Branch Return</option>' +
-              openJobs.map(function (j) { return '<option value="' + j.id + '">' + esc(j.complaint_no + ' — ' + j.customer_name) + '</option>'; }).join('') +
-              '</select></div>' +
-              '<div class="field"><label>Defective Qty Returned to Centre *</label><input id="trd-q" type="number" min="1" max="' + esc(b.dataset.g) + '" value="1"></div>' +
-              '<div class="modal-actions"><button type="button" class="btn amber" id="trd-go">Confirm Defective Return</button></div>'
-            );
-            m.querySelector('#trd-go').onclick = async function () {
-              try {
-                await Api.post('/api/v1/technician/parts/return-defective', {
-                  part_id: Number(b.dataset.tret),
-                  qty: Number(m.querySelector('#trd-q').value),
-                  complaint_id: m.querySelector('#trd-c').value ? Number(m.querySelector('#trd-c').value) : null
-                });
-                toast('Defective spare part returned to Service Centre', 'success'); closeModal(); load();
-              } catch (e) { toast(e.message, 'error'); }
-            };
-          };
-        });
-
-        body.querySelectorAll('[data-tfilter]').forEach(function (btn) {
-          btn.onclick = function () {
-            activeTab = btn.dataset.tfilter;
-            body.querySelectorAll('[data-tfilter]').forEach(function (b) { b.classList.toggle('active', b === btn); });
-            renderCards();
-          };
-        });
-        body.querySelectorAll('.stat[data-ttab]').forEach(function (st) {
-          st.onclick = function () {
-            var btn = body.querySelector('[data-tfilter="' + st.dataset.ttab + '"]');
-            if (btn) btn.click();
-          };
-        });
-        var searchInp = document.getElementById('tj-search');
-        if (searchInp) {
-          searchInp.value = searchTerm;
-          searchInp.oninput = function () {
-            searchTerm = searchInp.value;
-            renderCards();
-          };
-        }
-        renderCards();
-      } catch (e) {
-        showAlert(body, e.message || 'Unable to load assigned jobs.', 'error');
-      }
-    }
-    load();
-  }
-
-  // ---------- 21. CUSTOMER CARE DESK ----------
-  async function renderCare() {
-    renderStaffShell('#/app/care', 'Customer Care Search & Call Desk',
-      '<div id="cr-stats"></div>' +
-      '<div class="card"><h3>Quick Customer / Serial / Complaint Lookup</h3>' +
-      '<div class="form-row"><div class="field"><label for="cr-q">Serial Number, Complaint No, or Customer Mobile *</label><input id="cr-q" type="text" value="LUM-PR-MCF-261118-0001" placeholder="e.g. LUM-PR-MCF-261118-0001, LUM-CMP-2027-00148, or 9876500010"></div>' +
-      '<div class="field" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap"><button type="button" class="btn" id="cr-find">Search Record</button><a href="#/complaint?channel=phone" class="btn secondary">Log Phone Complaint</a><a href="#/warranty?channel=phone" class="btn ghost">Phone Warranty</a></div></div>' +
-      '<div id="cr-out" class="mt"></div></div>' +
-      '<div class="card"><h3>Recent Customer Complaints Queue</h3><div id="cr-recent"><div class="loading"><div class="spinner"></div>Loading live queue…</div></div></div>'
-    );
-
-    Api.get('/api/v1/complaints', { page_size: 40 }).then(function (data) {
-      var rows = Api.itemsOf(data).items;
-      var openCount = rows.filter(function (c) { return ['closed', 'cancelled'].indexOf(c.status) === -1; }).length;
-      var unassCount = rows.filter(function (c) { return !c.centre_id && ['closed', 'cancelled'].indexOf(c.status) === -1; }).length;
-      var hcCount = rows.filter(function (c) { return c.status === 'service_completed'; }).length;
-      var overdueCount = rows.filter(function (c) { return c.sla_overdue; }).length;
-
-      var stEl = document.getElementById('cr-stats');
-      if (stEl) {
-        stEl.innerHTML = '<div class="stat-grid">' +
-          '<a href="#/app/complaints?status=pending" class="stat" style="text-decoration:none"><div class="label">Open Complaints</div><div class="value">' + openCount + '</div><div class="hint">Active support tickets</div></a>' +
-          '<a href="#/app/complaints?status=unassigned" class="stat" style="text-decoration:none"><div class="label">Unassigned PIN Queue</div><div class="value">' + unassCount + '</div><div class="hint">Awaiting centre mapping</div></a>' +
-          '<a href="#/app/complaints?status=service_completed" class="stat" style="text-decoration:none"><div class="label">Awaiting Happy Code</div><div class="value">' + hcCount + '</div><div class="hint">Ready for customer confirmation</div></a>' +
-          '<a href="#/app/complaints" class="stat" style="text-decoration:none"><div class="label">SLA Overdue</div><div class="value" style="color:' + (overdueCount > 0 ? 'var(--red)' : 'var(--navy)') + '">' + overdueCount + '</div><div class="hint">Follow up with branch</div></a>' +
-          '</div>';
-      }
-
-      var recEl = document.getElementById('cr-recent');
-      if (recEl) {
-        var activeRows = rows.slice(0, 8);
-        recEl.innerHTML = activeRows.length
-          ? '<div class="table-wrap"><table><thead><tr><th>Complaint No</th><th>Customer &amp; Mobile</th><th>Product / Serial</th><th>Centre</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
-            activeRows.map(function (c) {
-              return '<tr><td class="mono"><b>' + esc(c.complaint_no) + '</b></td>' +
-                '<td>' + esc(c.customer_name) + '<div class="sub">' + esc(c.customer_mobile) + '</div></td>' +
-                '<td>' + esc(c.product_name || '—') + '<div class="sub mono">' + esc(c.serial_no) + '</div></td>' +
-                '<td>' + esc(c.centre_name || 'Unassigned') + '</td>' +
-                '<td>' + statusBadge(c.status) + '</td>' +
-                '<td><button type="button" class="btn small secondary" data-cr-open="' + c.id + '">Inspect</button></td></tr>';
-            }).join('') + '</tbody></table></div>'
-          : '<div class="empty small">No complaints logged yet.</div>';
-        recEl.querySelectorAll('[data-cr-open]').forEach(function (b) {
-          b.onclick = function () { openComplaintDetail(Number(b.dataset.crOpen)); };
-        });
-      }
-    }).catch(function (e) {
-      var recEl = document.getElementById('cr-recent');
-      if (recEl) showAlert(recEl, e.message || 'Unable to load complaints queue.', 'error');
-    });
-
-    document.getElementById('cr-find').onclick = async function () {
-      var out = document.getElementById('cr-out');
-      try {
-        var r = await Api.get('/api/v1/care/search', { serial: document.getElementById('cr-q').value.trim() });
-        out.innerHTML =
-          (r.customer ? '<div class="callout">Customer: <b>' + esc(r.customer.name) + '</b> (' + esc(r.customer.mobile) + ') · PIN ' + esc(r.customer.pin_code || '—') + '</div>' : '') +
-          (r.warranty ? '<div class="alert-box info">Warranty <b class="mono">' + esc(r.warranty.serial_no) + '</b> · Expires <b>' + esc(r.warranty.expiry_date) + '</b> · ' + statusBadge(r.warranty.status) + '</div>' : '<div class="alert-box info">No registered warranty found yet.</div>') +
-          '<h4>Complaint History (' + (r.complaints || []).length + ')</h4>' +
-          ((r.complaints || []).length ? '<div class="table-wrap"><table><thead><tr><th>Complaint No</th><th>Issue</th><th>Centre</th><th>Status</th><th>Open</th></tr></thead><tbody>' +
-            r.complaints.map(function (c) { return '<tr><td class="mono">' + esc(c.complaint_no) + '</td><td>' + esc(c.problem_text) + '</td><td>' + esc(c.centre_name || 'Unassigned') + '</td><td>' + statusBadge(c.status) + '</td><td><button type="button" class="btn small secondary" data-ccid="' + c.id + '">View</button></td></tr>'; }).join('') +
-            '</tbody></table></div>' : '<div class="empty small">No complaints logged yet.</div>');
-        out.querySelectorAll('[data-ccid]').forEach(function (b) { b.onclick = function () { openComplaintDetail(Number(b.dataset.ccid)); }; });
-      } catch (e) { showAlert(out, e.message, 'error'); }
-    };
-  }
-
-  // ---------- Router ----------
+  // ---------- Router (Owner & Service Centre Manager Portals Only) ----------
   async function route() {
     Api.get('/api/v1/public/settings/contact').then(function (c) { STATE.contact = c; }).catch(function () {});
 
@@ -3481,42 +3574,22 @@
       return renderHome();
     }
     var u = Api.getUser();
-    if (!Api.getToken() || !u || !u.role || u.role === 'customer') {
+    if (!Api.getToken() || !u || (u.role !== 'owner' && u.role !== 'centre_admin')) {
       location.hash = '#/staff-login';
       return renderStaffLogin();
     }
-    if (path === '#/app') {
+    if (path === '#/app' || path === '#/app/tech-jobs' || path === '#/app/care') {
       location.hash = roleHome(u.role);
       return;
     }
 
     var r = u.role;
-    var ownerOnly = ['#/app/dashboard', '#/app/inventory', '#/app/products', '#/app/serials', '#/app/centres', '#/app/users', '#/app/reports', '#/app/backups', '#/app/activity', '#/app/settings'];
+    var ownerOnly = ['#/app/dashboard', '#/app/inventory', '#/app/products', '#/app/serials', '#/app/warranties', '#/app/centres', '#/app/users', '#/app/reports', '#/app/backups', '#/app/activity', '#/app/settings'];
     if (ownerOnly.indexOf(path) !== -1 && r !== 'owner') {
       location.hash = roleHome(r);
       return;
     }
     if ((path === '#/app/centre-dashboard' || path === '#/app/centre-techs') && r !== 'centre_admin') {
-      location.hash = roleHome(r);
-      return;
-    }
-    if (path === '#/app/tech-jobs' && r !== 'technician') {
-      location.hash = roleHome(r);
-      return;
-    }
-    if (path === '#/app/care' && r !== 'customer_care' && r !== 'owner') {
-      location.hash = roleHome(r);
-      return;
-    }
-    if ((path === '#/app/stock' || path === '#/app/payments' || path === '#/app/replacements') && r !== 'owner' && r !== 'centre_admin') {
-      location.hash = roleHome(r);
-      return;
-    }
-    if (path === '#/app/complaints' && r !== 'owner' && r !== 'centre_admin' && r !== 'customer_care') {
-      location.hash = roleHome(r);
-      return;
-    }
-    if (path === '#/app/warranties' && r !== 'owner' && r !== 'customer_care') {
       location.hash = roleHome(r);
       return;
     }
@@ -3538,8 +3611,6 @@
     if (path === '#/app/settings') return renderSettings();
     if (path === '#/app/centre-dashboard') return renderCentreDashboard();
     if (path === '#/app/centre-techs') return renderCentreTechs();
-    if (path === '#/app/tech-jobs') return renderTechJobs();
-    if (path === '#/app/care') return renderCare();
     return renderHome();
   }
 

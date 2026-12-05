@@ -116,6 +116,15 @@ test('HTTP API: Owner, Centre Admin, Complaints Queue & Payments stay synchroniz
     const ownerDash = await reqJson('GET', '/api/v1/dashboard/owner', ownerTok);
     assert.equal(ownerDash.status, 200);
     assert.ok(typeof ownerDash.data.centre_payments.pending_amount === 'number');
+
+    // 7. Public PIN lookup returns city/district/state + mapped Service Centre
+    const pinLookup = await fetch(`${base}/api/v1/public/pincode/414001`);
+    assert.equal(pinLookup.status, 200);
+    const pinGeo = (await pinLookup.json()) as any;
+    assert.equal(pinGeo.city, 'Ahilyanagar');
+    assert.equal(pinGeo.state, 'Maharashtra');
+    assert.equal(pinGeo.mapped, true);
+    assert.ok(pinGeo.centre_name);
   } finally {
     server.close();
   }

@@ -758,6 +758,43 @@ td .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .btn-link { background: none; border: 0; padding: 0; margin: 0; color: var(--navy); font-weight: 700; font-size: inherit; font-family: inherit; cursor: pointer; text-align: left; text-decoration: underline; text-underline-offset: 2px; }
 .btn-link:hover { color: var(--navy-dark); }
 
+/* ---------- Guided 5-Step Service Centre Repair Stepper ---------- */
+.step-bar {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.step-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: #FFFFFF;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  transition: border-color 0.15s, background 0.15s;
+}
+.step-btn:hover { border-color: var(--navy); background: #F8FAFC; }
+.step-btn.done { border-color: #BBF7D0; background: #F0FDF4; }
+.step-btn.active { border-color: var(--navy); background: var(--blue-soft); box-shadow: inset 0 0 0 1px var(--navy); }
+.step-btn.locked, .step-btn:disabled { opacity: 0.52; cursor: not-allowed; background: #F1F5F9; border-color: var(--line); color: var(--muted); }
+.step-btn.locked:hover, .step-btn:disabled:hover { border-color: var(--line); background: #F1F5F9; }
+.step-btn .st-num { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.step-btn.done .st-num { color: var(--green); }
+.step-btn.active .st-num { color: var(--navy); }
+.step-btn .st-lbl { font-size: 12.5px; font-weight: 700; color: var(--navy-ink); }
+.step-pane {
+  background: #F8FAFC;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+
 @media (max-width: 960px) {
   .crm-hero, .login-split, .panel-row { grid-template-columns: 1fr; }
   .grid.cols-3, .grid.cols-4, .stat-grid, .rating-pillars, .lifecycle-grid { grid-template-columns: repeat(2, 1fr); }
@@ -767,7 +804,7 @@ td .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
   .pub-nav { gap: 14px; }
 }
 @media (max-width: 700px) {
-  .grid.cols-2, .grid.cols-3, .grid.cols-4, .stat-grid, .form-row, .form-row.cols-3, .rating-pillars, .lifecycle-grid, .role-tabs {
+  .grid.cols-2, .grid.cols-3, .grid.cols-4, .stat-grid, .form-row, .form-row.cols-3, .rating-pillars, .lifecycle-grid, .role-tabs, .step-bar {
     grid-template-columns: 1fr;
   }
   .lifecycle-item { border-right: 0; }

@@ -2,11 +2,14 @@ import { Router } from 'express';
 import multer from 'multer';
 import { requireRole, type AuthRequest } from '../auth.js';
 import { certificatePdfBuffer, crmBlueprintPdfBuffer } from '../exports.js';
-import { doWarrantyRegister, registerComplaint } from '../logic.js';
+import { doWarrantyRegister, registerComplaint, slaHoursForBand } from '../logic.js';
+import { isTestRuntime } from '../env.js';
 import {
+  cachePinDirectoryEntry,
   db,
   enrichComplaint,
   enrichWarranty,
+  lookupPinGeo,
   todayIso,
 } from '../store.js';
 
@@ -146,6 +149,7 @@ publicRouter.post('/complaint/register', upload.any(), (req, res, next) => {
       district: b.district,
       state: b.state,
       pin_code: b.pin_code,
+      service_address: b.service_address,
       problem_id: b.problem_id,
       problem_text: b.problem_text,
       dealer_name: b.dealer_name,
@@ -160,6 +164,7 @@ publicRouter.post('/complaint/register', upload.any(), (req, res, next) => {
       status: c.status,
       centre_id: c.centre_id,
       centre_name: centre?.name || null,
+      service_address: c.service_address || null,
       sla_hours: c.sla_hours,
       sla_deadline: c.sla_deadline,
       id: c.id,
@@ -185,6 +190,59 @@ publicRouter.get('/complaint/track', (req, res) => {
   res.json(enrichComplaint(c));
 });
 
+publicRouter.get('/pincode/:pin', async (req, res) => {
+  const pin = String(req.params.pin || '').trim();
+  if (!/^\d{6}$/.test(pin)) {
+    res.status(400).json({ detail: 'Enter a valid 6-digit PIN code' });
+    return;
+  }
+  let geo = lookupPinGeo(pin);
+  if ((!geo || !geo.city || !geo.district || !geo.state) && !isTestRuntime()) {
+    try {
+      const apiRes = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
+        signal: AbortSignal.timeout(2800),
+      });
+      if (apiRes.ok) {
+        const parsed = (await apiRes.json()) as any[];
+        const poList = parsed?.[0]?.Status === 'Success' ? parsed?.[0]?.PostOffice : null;
+        const po = Array.isArray(poList) ? poList[0] : null;
+        if (po) {
+          const area = String(po.Name || '').trim();
+          const block = po.Block && po.Block !== 'NA' ? String(po.Block).trim() : '';
+          const division = po.Division && po.Division !== 'NA' ? String(po.Division).trim() : '';
+          const district = String(po.District || division || block || area || '').trim();
+          const city = block || division || district || area;
+          const state = String(po.State || '').trim();
+          if (city || district || state) {
+            cachePinDirectoryEntry(pin, { city, district, state, area });
+            geo = { pin_code: pin, city, district, state, area };
+          }
+        }
+      }
+    } catch {
+      // Fallback safely to offline directory/prefix lookup
+    }
+  }
+  const mapping = db.pinMappings.find((m) => {
+    if (!m.active || m.pin_code !== pin) return false;
+    const ce = db.centres.find((c) => c.id === m.centre_id);
+    return Boolean(ce && ce.active);
+  });
+  const centre = mapping ? db.centres.find((c) => c.id === mapping.centre_id) || null : null;
+  res.json({
+    pin_code: pin,
+    city: geo?.city || mapping?.city || centre?.city || '',
+    district: geo?.district || mapping?.district || centre?.district || '',
+    state: geo?.state || mapping?.state || centre?.state || '',
+    area: geo?.area || mapping?.area || '',
+    mapped: Boolean(mapping && centre),
+    centre_id: centre?.id || null,
+    centre_name: centre?.name || null,
+    distance_band: mapping?.distance_band || null,
+    sla_hours: mapping ? slaHoursForBand(mapping.distance_band) : 96,
+  });
+});
+
 publicRouter.get('/serial/check', (req, res) => {
   const serialNo = String(req.query.serial || '').trim().toUpperCase();
   const s = db.serials.find((x) => x.serial_no === serialNo);
@@ -194,6 +252,11 @@ publicRouter.get('/serial/check', (req, res) => {
   }
   const model = db.models.find((m) => m.id === s.model_id) || null;
   const product = model ? db.products.find((p) => p.id === model.product_id) || null : null;
+  const range = model?.range_id
+    ? db.ranges.find((r) => r.id === model.range_id) || null
+    : model
+      ? db.ranges.find((r) => r.product_id === model.product_id && r.code === s.series) || null
+      : null;
   const w = db.warranties.find((x) => x.serial_id === s.id);
   const cust = w ? db.customers.find((c) => c.id === w.customer_id) : null;
   res.json({
@@ -201,7 +264,10 @@ publicRouter.get('/serial/check', (req, res) => {
     status: s.status,
     product_id: product?.id || null,
     product_name: product?.name || null,
+    range_name: range?.name || null,
+    range_code: range?.code || s.series || null,
     model_name: model?.name || null,
+    range,
     model,
     product,
     registered: Boolean(w),
@@ -340,6 +406,7 @@ careRouter.post('/complaint', careOnly, upload.any(), (req: AuthRequest, res, ne
       district: b.district,
       state: b.state,
       pin_code: b.pin_code,
+      service_address: b.service_address,
       problem_id: b.problem_id,
       problem_text: b.problem_text,
       dealer_name: b.dealer_name,

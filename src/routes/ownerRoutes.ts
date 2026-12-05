@@ -43,6 +43,7 @@ import {
   db,
   enrichComplaint,
   enrichWarranty,
+  formatMfgYymmdd,
   logActivity,
   nextBatchNo,
   nextId,
@@ -134,6 +135,11 @@ ownerRouter.get('/dashboard/owner', ownerOnly, (req, res) => {
       city: ce.city,
       pins_count: pinsCount,
       total: ceComps.length,
+      arrived: ceComps.filter((c) => c.status === 'centre_assigned' || c.status === 'registered').length,
+      in_repair: ceComps.filter(
+        (c) => c.status === 'technician_assigned' || c.status === 'in_progress' || c.status === 'reopened'
+      ).length,
+      awaiting_happy_code: ceComps.filter((c) => c.status === 'service_completed').length,
       closed: ceComps.filter((c) => c.status === 'closed').length,
       pending: ceComps.filter((c) => OPEN_STATUSES.includes(c.status)).length,
       rating_score: r.score,
@@ -145,6 +151,15 @@ ownerRouter.get('/dashboard/owner', ownerOnly, (req, res) => {
   const filteredIds = new Set(filtered.map((c) => c.id));
   const filteredPayments = db.payments.filter(
     (p) => (!centreId || p.centre_id === centreId) && filteredIds.has(p.complaint_id)
+  );
+
+  const scopedCentreStock = db.centreStock.filter((s) => !centreId || s.centre_id === centreId);
+  const totalGoodReceived = scopedCentreStock.reduce((s, r) => s + (r.good_received || 0), 0);
+  const totalGoodIssuedTech = scopedCentreStock.reduce((s, r) => s + (r.good_issued_tech || 0), 0);
+  const totalDefectivePendingOwner = scopedCentreStock.reduce((s, r) => s + r.defective_qty, 0);
+  const totalDefectiveReturnedOwner = scopedCentreStock.reduce(
+    (s, r) => s + (r.defective_returned_owner || 0),
+    0
   );
 
   res.json({
@@ -163,41 +178,38 @@ ownerRouter.get('/dashboard/owner', ownerOnly, (req, res) => {
       defective: db.warehouseStock.reduce((s, r) => s + r.defective_qty, 0),
     },
     centre_stock: {
-      good: db.centreStock
-        .filter((s) => !centreId || s.centre_id === centreId)
-        .reduce((s, r) => s + r.good_qty, 0),
-      defective: db.centreStock
-        .filter((s) => !centreId || s.centre_id === centreId)
-        .reduce((s, r) => s + r.defective_qty, 0),
+      good: scopedCentreStock.reduce((s, r) => s + r.good_qty, 0),
+      defective: totalDefectivePendingOwner,
+      good_received: totalGoodReceived,
+      good_issued_tech: totalGoodIssuedTech,
+      defective_returned_owner: totalDefectiveReturnedOwner,
     },
+    total_good_received: totalGoodReceived,
+    total_good_issued_tech: totalGoodIssuedTech,
+    total_defective_pending_owner: totalDefectivePendingOwner,
+    total_defective_returned_owner: totalDefectiveReturnedOwner,
     centre_payments: {
       pending: filteredPayments.filter((p) => p.status === 'pending').length,
       approved: filteredPayments.filter((p) => p.status === 'approved').length,
       paid: filteredPayments.filter((p) => p.status === 'paid').length,
       pending_amount: filteredPayments
         .filter((p) => p.status === 'pending')
-        .reduce((s, p) => s + p.amount, 0),
+        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
       approved_amount: filteredPayments
         .filter((p) => p.status === 'approved')
-        .reduce((s, p) => s + p.amount, 0),
+        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
       paid_amount: filteredPayments
         .filter((p) => p.status === 'paid')
-        .reduce((s, p) => s + p.amount, 0),
+        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
       gross_total: filteredPayments.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
-      technician_deduction_total: filteredPayments.reduce(
-        (s, p) => s + (p.technician_deduction ?? 0),
-        0
-      ),
-      net_centre_total: filteredPayments.reduce(
-        (s, p) => s + (p.net_centre_amount ?? p.amount - (p.technician_deduction ?? 0)),
-        0
-      ),
+      technician_deduction_total: 0,
+      net_centre_total: filteredPayments.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
       tech_pending_amount: filteredPayments
-        .filter((p) => p.tech_payout_status === 'pending')
-        .reduce((s, p) => s + (p.technician_deduction ?? 0), 0),
+        .filter((p) => p.technician_id && p.tech_payout_status === 'pending')
+        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
       tech_paid_amount: filteredPayments
-        .filter((p) => p.tech_payout_status === 'paid')
-        .reduce((s, p) => s + (p.technician_deduction ?? 0), 0),
+        .filter((p) => p.technician_id && p.tech_payout_status === 'paid')
+        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
       by_centre: computeCentrePaymentSummaries(centreId).by_centre,
     },
     customer_feedback: db.feedback.filter((f) => !centreId || f.centre_id === centreId).length,
@@ -350,12 +362,16 @@ ownerRouter.put('/ranges/:rid', ownerOnly, (req, res) => {
 ownerRouter.get('/models', staffRole, (req, res) => {
   const pid = req.query.product_id ? Number(req.query.product_id) : null;
   const rid = req.query.range_id ? Number(req.query.range_id) : null;
+  const targetYymmdd = formatMfgYymmdd(req.query.mfg_date ? String(req.query.mfg_date) : todayIso());
   const rows = db.models
     .filter((m) => (!pid || m.product_id === pid) && (!rid || m.range_id === rid))
     .map((m) => {
       const prod = db.products.find((p) => p.id === m.product_id);
       const range = m.range_id ? db.ranges.find((r) => r.id === m.range_id) : null;
-      const seq = db.serialSequences.find((s) => s.model_id === m.id && s.series === m.series);
+      const seq = db.serialSequences.find(
+        (s) => s.model_id === m.id && s.series === m.series && s.mfg_yymmdd === targetYymmdd
+      );
+      const sequences = db.serialSequences.filter((s) => s.model_id === m.id && s.series === m.series);
       return {
         ...m,
         product_name: prod?.name || null,
@@ -363,6 +379,8 @@ ownerRouter.get('/models', staffRole, (req, res) => {
         range_name: range?.name || null,
         range_code: range?.code || m.series,
         last_seq: seq?.last_seq || 0,
+        today_mfg_yymmdd: targetYymmdd,
+        sequences,
       };
     });
   res.json({ items: rows });
@@ -470,7 +488,7 @@ ownerRouter.put('/problems/:pid', ownerOnly, (req, res) => {
 });
 
 // Unified Single-Page Inventory & Serials Overview (Owner Only)
-ownerRouter.get('/inventory/overview', ownerOnly, (_req, res) => {
+ownerRouter.get('/inventory/overview', ownerOnly, (req, res) => {
   const products = db.products.map((p) => ({
     ...p,
     ranges_count: db.ranges.filter((r) => r.product_id === p.id).length,
@@ -486,10 +504,14 @@ ownerRouter.get('/inventory/overview', ownerOnly, (_req, res) => {
       models_count: db.models.filter((m) => m.range_id === r.id).length,
     };
   });
+  const targetYymmdd = formatMfgYymmdd(req.query.mfg_date ? String(req.query.mfg_date) : todayIso());
   const models = db.models.map((m) => {
     const prod = db.products.find((p) => p.id === m.product_id);
     const range = m.range_id ? db.ranges.find((r) => r.id === m.range_id) : null;
-    const seq = db.serialSequences.find((s) => s.model_id === m.id && s.series === m.series);
+    const seq = db.serialSequences.find(
+      (s) => s.model_id === m.id && s.series === m.series && s.mfg_yymmdd === targetYymmdd
+    );
+    const sequences = db.serialSequences.filter((s) => s.model_id === m.id && s.series === m.series);
     return {
       ...m,
       product_name: prod?.name || null,
@@ -497,6 +519,8 @@ ownerRouter.get('/inventory/overview', ownerOnly, (_req, res) => {
       range_name: range?.name || null,
       range_code: range?.code || m.series,
       last_seq: seq?.last_seq || 0,
+      today_mfg_yymmdd: targetYymmdd,
+      sequences,
       parts_count: db.parts.filter((pt) => pt.model_id === m.id).length,
       batches_count: db.serialBatches.filter((b) => b.model_id === m.id).length,
     };
@@ -523,12 +547,16 @@ ownerRouter.get('/inventory/overview', ownerOnly, (_req, res) => {
       warehouse_good: wh.good_qty,
       warehouse_defective: wh.defective_qty,
       good_given_total: by_centre.reduce((s, c) => s + c.good_received, 0),
+      defective_pending_owner_total: by_centre.reduce((s, c) => s + c.defective_qty, 0),
       defective_received_total: by_centre.reduce((s, c) => s + c.defective_returned_owner, 0),
       by_centre,
     };
   });
   const centre_sync = db.centres.map((ce) => {
     const rows = db.centreStock.filter((cs) => cs.centre_id === ce.id);
+    const pendingFromTech = db.techStock
+      .filter((ts) => ts.centre_id === ce.id)
+      .reduce((s, t) => s + (t.defective_qty || 0), 0);
     return {
       centre_id: ce.id,
       centre_name: ce.name,
@@ -536,6 +564,7 @@ ownerRouter.get('/inventory/overview', ownerOnly, (_req, res) => {
       good_given_total: rows.reduce((s, r) => s + r.good_received, 0),
       centre_good_on_hand: rows.reduce((s, r) => s + r.good_qty, 0),
       good_issued_tech_total: rows.reduce((s, r) => s + r.good_issued_tech, 0),
+      defective_pending_from_tech: pendingFromTech,
       centre_defective_pending_return: rows.reduce((s, r) => s + r.defective_qty, 0),
       defective_received_from_centre: rows.reduce((s, r) => s + r.defective_returned_owner, 0),
     };
@@ -766,14 +795,14 @@ ownerRouter.post('/users', ownerOnly, (req: AuthRequest, res) => {
   const b = req.body || {};
   const name = String(b.name || '').trim();
   const email = String(b.email || '').trim().toLowerCase();
-  const role = String(b.role || '') as 'centre_admin' | 'technician' | 'customer_care';
+  const role = String(b.role || '') as 'centre_admin' | 'technician';
   const password = String(b.password || '');
   if (!name || !email || !email.includes('@')) {
     res.status(400).json({ detail: 'Valid Name and Email ID are required' });
     return;
   }
-  if (role !== 'centre_admin' && role !== 'technician' && role !== 'customer_care') {
-    res.status(400).json({ detail: 'Role must be centre_admin, technician, or customer_care' });
+  if (role !== 'centre_admin' && role !== 'technician') {
+    res.status(400).json({ detail: 'Role must be centre_admin or technician' });
     return;
   }
   if (password.length < 6) {
@@ -803,6 +832,8 @@ ownerRouter.post('/users', ownerOnly, (req: AuthRequest, res) => {
     password_hash: hashPassword(password),
     role,
     centre_id: centreId,
+    specialization: b.specialization ? String(b.specialization).trim() : (role === 'technician' ? 'General Appliances' : null),
+    joining_date: b.joining_date ? String(b.joining_date).trim() : todayIso(),
     is_blocked: false,
     totp_secret: null,
     created_at: nowIso(),
@@ -847,6 +878,8 @@ ownerRouter.put('/users/:uid', ownerOnly, (req: AuthRequest, res) => {
   }
   if ('name' in b && b.name) u.name = String(b.name).trim();
   if ('mobile' in b) u.mobile = b.mobile ? String(b.mobile).trim() : null;
+  if ('specialization' in b) u.specialization = b.specialization ? String(b.specialization).trim() : null;
+  if ('joining_date' in b) u.joining_date = b.joining_date ? String(b.joining_date).trim() : null;
   if ('role' in b && b.role && u.role !== 'owner') {
     u.role = b.role;
   }
@@ -1048,19 +1081,6 @@ ownerRouter.post('/centres', ownerOnly, (req: AuthRequest, res, next) => {
       }
     }
 
-    const techFeeLocal =
-      b.tech_fee_local !== undefined && b.tech_fee_local !== '' ? Number(b.tech_fee_local) : 100;
-    const techFeeOutside =
-      b.tech_fee_outside !== undefined && b.tech_fee_outside !== '' ? Number(b.tech_fee_outside) : 180;
-    if (!Number.isFinite(techFeeLocal) || techFeeLocal < 0 || techFeeLocal > 180) {
-      res.status(400).json({ detail: 'tech_fee_local must be between 0 and 180' });
-      return;
-    }
-    if (!Number.isFinite(techFeeOutside) || techFeeOutside < 0 || techFeeOutside > 300) {
-      res.status(400).json({ detail: 'tech_fee_outside must be between 0 and 300' });
-      return;
-    }
-
     const c = {
       id: nextId('centres'),
       name,
@@ -1072,8 +1092,8 @@ ownerRouter.post('/centres', ownerOnly, (req: AuthRequest, res, next) => {
       mobile: b.mobile || null,
       email: b.email || (adminEmail || null),
       active: b.active !== false,
-      tech_fee_local: Math.round(techFeeLocal),
-      tech_fee_outside: Math.round(techFeeOutside),
+      tech_fee_local: 0,
+      tech_fee_outside: 0,
     };
     db.centres.push(c);
 
@@ -1144,22 +1164,6 @@ ownerRouter.put('/centres/:cid', ownerOnly, (req: AuthRequest, res) => {
     return;
   }
   const b = req.body || {};
-  if ('tech_fee_local' in b) {
-    const val = Number(b.tech_fee_local);
-    if (!Number.isFinite(val) || val < 0 || val > 180) {
-      res.status(400).json({ detail: 'tech_fee_local must be between 0 and 180' });
-      return;
-    }
-    c.tech_fee_local = Math.round(val);
-  }
-  if ('tech_fee_outside' in b) {
-    const val = Number(b.tech_fee_outside);
-    if (!Number.isFinite(val) || val < 0 || val > 300) {
-      res.status(400).json({ detail: 'tech_fee_outside must be between 0 and 300' });
-      return;
-    }
-    c.tech_fee_outside = Math.round(val);
-  }
   for (const k of [
     'name',
     'city',
@@ -1569,6 +1573,12 @@ ownerRouter.get('/complaints/:cid', staffPlusTech, (req: AuthRequest, res) => {
 });
 
 ownerRouter.post('/complaints/:cid/assign-technician', staffRole, (req: AuthRequest, res) => {
+  if (req.user!.role === 'owner') {
+    res.status(403).json({
+      detail: 'Complaints are managed exclusively by the assigned Service Centre Manager',
+    });
+    return;
+  }
   const c = db.complaints.find((x) => x.id === Number(req.params.cid));
   if (!c) {
     res.status(404).json({ detail: 'Complaint not found' });
@@ -1613,6 +1623,12 @@ ownerRouter.post('/complaints/:cid/assign-technician', staffRole, (req: AuthRequ
 });
 
 ownerRouter.post('/complaints/:cid/start', staffPlusTech, (req: AuthRequest, res) => {
+  if (req.user!.role === 'owner') {
+    res.status(403).json({
+      detail: 'Complaints are managed exclusively by the assigned Service Centre Manager',
+    });
+    return;
+  }
   const c = db.complaints.find((x) => x.id === Number(req.params.cid));
   if (!c) {
     res.status(404).json({ detail: 'Complaint not found' });
@@ -1778,6 +1794,12 @@ ownerRouter.post(
   requireRole('owner', 'centre_admin', 'technician'),
   (req: AuthRequest, res, next) => {
     try {
+      if (req.user!.role === 'owner') {
+        res.status(403).json({
+          detail: 'Happy Code verification is completed by the Service Centre Manager',
+        });
+        return;
+      }
       const c = db.complaints.find((x) => x.id === Number(req.params.cid));
       if (!c) {
         res.status(404).json({ detail: 'Complaint not found' });

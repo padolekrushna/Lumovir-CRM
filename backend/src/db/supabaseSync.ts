@@ -1,0 +1,1352 @@
+import crypto from 'node:crypto';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { isTestRuntime } from '../env.js';
+import {
+  consumePinDirectoryDirty,
+  db,
+  PIN_DIRECTORY,
+  seedDemoData,
+  setCounter,
+} from '../store.js';
+import { getSupabaseAdmin, isSupabaseConfigured } from './supabase.js';
+
+function cleanDate(val: unknown): string | null {
+  if (val === null || val === undefined) return null;
+  const s = String(val).trim();
+  if (!s) return null;
+  return s.slice(0, 10);
+}
+
+function cleanStr(val: unknown): string | null {
+  if (val === null || val === undefined) return null;
+  return String(val);
+}
+
+function cleanNum(val: unknown, fallback = 0): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function maxIdOf(rows: Array<{ id: number }>): number {
+  let max = 0;
+  for (const r of rows) {
+    if (typeof r.id === 'number' && r.id > max) max = r.id;
+  }
+  return max;
+}
+
+async function fetchAllRows<T = Record<string, any>>(
+  client: SupabaseClient,
+  table: string,
+  orderBy?: string
+): Promise<T[]> {
+  const out: T[] = [];
+  const pageSize = 1000;
+  let from = 0;
+  while (true) {
+    let query = client.from(table).select('*').range(from, from + pageSize - 1);
+    if (orderBy) {
+      query = query.order(orderBy, { ascending: true });
+    }
+    const { data, error } = await query;
+    if (error) {
+      throw new Error(`Supabase fetch failed (${table}): ${error.message}`);
+    }
+    const rows = (data || []) as T[];
+    out.push(...rows);
+    if (rows.length < pageSize) break;
+    from += pageSize;
+  }
+  return out;
+}
+
+async function upsertChunks(
+  client: SupabaseClient,
+  table: string,
+  rows: Array<Record<string, unknown>>,
+  onConflict = 'id'
+): Promise<void> {
+  if (!rows.length) return;
+  const chunkSize = 500;
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const chunk = rows.slice(i, i + chunkSize);
+    const { error } = await client.from(table).upsert(chunk, { onConflict });
+    if (error) {
+      throw new Error(`Supabase upsert failed (${table}): ${error.message}`);
+    }
+  }
+}
+
+async function reconcileDeletedIds(
+  client: SupabaseClient,
+  table: string,
+  keepIds: number[]
+): Promise<void> {
+  const { data, error } = await client.from(table).select('id');
+  if (error) {
+    throw new Error(`Supabase id check failed (${table}): ${error.message}`);
+  }
+  const keepSet = new Set(keepIds);
+  const toDelete = (data || [])
+    .map((r: { id: number }) => Number(r.id))
+    .filter((id) => Number.isFinite(id) && !keepSet.has(id));
+  if (toDelete.length > 0) {
+    const { error: delError } = await client.from(table).delete().in('id', toDelete);
+    if (delError) {
+      throw new Error(`Supabase delete failed (${table}): ${delError.message}`);
+    }
+  }
+}
+
+function buildSnapshotPayload(includePinDirectory: boolean) {
+  const tables: Array<{ table: string; rows: Array<Record<string, unknown>>; onConflict?: string }> =
+    [];
+
+  if (includePinDirectory) {
+    tables.push({
+      table: 'pin_directory',
+      onConflict: 'pin_code',
+      rows: Object.entries(PIN_DIRECTORY).map(([pin_code, info]) => ({
+        pin_code,
+        city: info.city,
+        district: info.district,
+        state: info.state || 'Maharashtra',
+        area: info.area || null,
+      })),
+    });
+  }
+
+  tables.push(
+    {
+      table: 'products',
+      rows: db.products.map((p) => ({
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        default_warranty_months: p.default_warranty_months,
+        motor_warranty_months: p.motor_warranty_months ?? null,
+        electrical_warranty_months: p.electrical_warranty_months ?? null,
+        active: Boolean(p.active),
+      })),
+    },
+    {
+      table: 'product_ranges',
+      rows: db.ranges.map((r) => ({
+        id: r.id,
+        product_id: r.product_id,
+        code: r.code,
+        name: r.name,
+        active: Boolean(r.active),
+        created_at: r.created_at,
+      })),
+    },
+    {
+      table: 'product_models',
+      rows: db.models.map((m) => ({
+        id: m.id,
+        product_id: m.product_id,
+        range_id: m.range_id ?? null,
+        code: m.code,
+        name: m.name,
+        series: m.series,
+        size: m.size ?? null,
+        colour: m.colour ?? null,
+        warranty_months: m.warranty_months ?? null,
+        motor_warranty_months: m.motor_warranty_months ?? null,
+        electrical_warranty_months: m.electrical_warranty_months ?? null,
+        active: Boolean(m.active),
+      })),
+    },
+    {
+      table: 'serial_batches',
+      rows: db.serialBatches.map((b) => ({
+        id: b.id,
+        batch_no: b.batch_no,
+        model_id: b.model_id,
+        range_id: b.range_id ?? null,
+        series: b.series,
+        mfg_date: cleanDate(b.mfg_date),
+        quantity: b.quantity,
+        seq_start: b.seq_start ?? null,
+        seq_end: b.seq_end ?? null,
+        created_by: b.created_by ?? null,
+        created_at: b.created_at,
+      })),
+    },
+    {
+      table: 'serials',
+      rows: db.serials.map((s) => ({
+        id: s.id,
+        serial_no: s.serial_no,
+        model_id: s.model_id,
+        series: s.series,
+        batch_id: s.batch_id ?? null,
+        mfg_date: cleanDate(s.mfg_date),
+        status: s.status,
+        cancel_reason: s.cancel_reason ?? null,
+        created_at: s.created_at,
+      })),
+    },
+    {
+      table: 'serial_sequences',
+      onConflict: 'model_id,series,mfg_yymmdd',
+      rows: db.serialSequences.map((sq) => ({
+        model_id: sq.model_id,
+        series: sq.series,
+        mfg_yymmdd: sq.mfg_yymmdd,
+        last_seq: sq.last_seq,
+      })),
+    },
+    {
+      table: 'centres',
+      rows: db.centres.map((c) => ({
+        id: c.id,
+        name: c.name,
+        city: c.city ?? null,
+        district: c.district ?? null,
+        state: c.state ?? 'Maharashtra',
+        pin_code: c.pin_code ?? null,
+        address: c.address ?? null,
+        mobile: c.mobile ?? null,
+        email: c.email ?? null,
+        tech_fee_local: c.tech_fee_local ?? 100,
+        tech_fee_outside: c.tech_fee_outside ?? 180,
+        active: Boolean(c.active),
+      })),
+    },
+    {
+      table: 'pin_mappings',
+      rows: db.pinMappings.map((pm) => ({
+        id: pm.id,
+        pin_code: pm.pin_code,
+        centre_id: pm.centre_id,
+        distance_band: pm.distance_band,
+        city: pm.city ?? null,
+        district: pm.district ?? null,
+        state: pm.state ?? null,
+        area: pm.area ?? null,
+        active: Boolean(pm.active),
+      })),
+    },
+    {
+      table: 'dealers',
+      rows: db.dealers.map((d) => ({
+        id: d.id,
+        name: d.name,
+        mobile: d.mobile ?? null,
+        shop_name: d.shop_name ?? null,
+        district: d.district ?? null,
+        city: d.city ?? null,
+        state: d.state ?? null,
+        pin_code: d.pin_code ?? null,
+        address: d.address ?? null,
+      })),
+    },
+    {
+      table: 'staff_users',
+      rows: db.staffUsers.map((u) => ({
+        id: u.id,
+        user_code: u.user_code,
+        name: u.name,
+        email: u.email,
+        mobile: u.mobile ?? null,
+        password_hash: u.password_hash ?? null,
+        role: u.role,
+        centre_id: u.centre_id ?? null,
+        specialization: u.specialization ?? null,
+        joining_date: cleanDate(u.joining_date),
+        is_blocked: Boolean(u.is_blocked),
+        totp_secret: u.totp_secret ?? null,
+        created_at: u.created_at,
+      })),
+    },
+    {
+      table: 'customers',
+      rows: db.customers.map((cu) => ({
+        id: cu.id,
+        name: cu.name,
+        mobile: cu.mobile,
+        house: cu.house ?? null,
+        area: cu.area ?? null,
+        city: cu.city ?? null,
+        district: cu.district ?? null,
+        state: cu.state ?? null,
+        pin_code: cu.pin_code ?? null,
+        created_at: cu.created_at,
+      })),
+    },
+    {
+      table: 'warranties',
+      rows: db.warranties.map((w) => ({
+        id: w.id,
+        serial_id: w.serial_id,
+        customer_id: w.customer_id,
+        dealer_id: w.dealer_id ?? null,
+        purchase_date: cleanDate(w.purchase_date),
+        invoice_no: w.invoice_no ?? null,
+        expiry_date: cleanDate(w.expiry_date),
+        motor_expiry_date: cleanDate(w.motor_expiry_date),
+        electrical_expiry_date: cleanDate(w.electrical_expiry_date),
+        photo_product_url: w.photo_product_url ?? null,
+        photo_serial_url: w.photo_serial_url ?? null,
+        photo_card_url: w.photo_card_url ?? null,
+        status: w.status,
+        manual_verified: Boolean(w.manual_verified),
+        manual_verified_by: w.manual_verified_by ?? null,
+        manual_verified_at: w.manual_verified_at ?? null,
+        transferred_from_customer_id: w.transferred_from_customer_id ?? null,
+        transfer_reason: w.transfer_reason ?? null,
+        transfer_date: w.transfer_date ?? null,
+        transfer_history: w.transfer_history ?? [],
+        created_at: w.created_at,
+      })),
+    },
+    {
+      table: 'problems',
+      rows: db.problems.map((pr) => ({
+        id: pr.id,
+        product_id: pr.product_id,
+        label: pr.label,
+        active: Boolean(pr.active),
+      })),
+    },
+    {
+      table: 'complaints',
+      rows: db.complaints.map((c) => ({
+        id: c.id,
+        complaint_no: c.complaint_no,
+        serial_id: c.serial_id,
+        warranty_id: c.warranty_id ?? null,
+        customer_id: c.customer_id,
+        centre_id: c.centre_id ?? null,
+        technician_id: c.technician_id ?? null,
+        problem_id: c.problem_id ?? null,
+        problem_text: c.problem_text ?? null,
+        media_urls: c.media_urls ?? [],
+        status: c.status,
+        sla_deadline: c.sla_deadline ?? null,
+        sla_hours: c.sla_hours ?? null,
+        distance_band: c.distance_band ?? null,
+        service_address: c.service_address ?? null,
+        house: c.house ?? null,
+        area: c.area ?? null,
+        city: c.city ?? null,
+        district: c.district ?? null,
+        state: c.state ?? null,
+        pin_code: c.pin_code ?? null,
+        created_at: c.created_at,
+        closed_at: c.closed_at ?? null,
+        delay_reason: c.delay_reason ?? null,
+        cancel_reason: c.cancel_reason ?? null,
+        reopen_reason: c.reopen_reason ?? null,
+        no_spare_reason: c.no_spare_reason ?? null,
+        happy_code_hash: c.happy_code_hash ?? null,
+        happy_code_attempts: c.happy_code_attempts ?? 0,
+        happy_code_blocked_until: c.happy_code_blocked_until ?? null,
+        alternate_mobile: c.alternate_mobile ?? null,
+        alternate_mobile_history: c.alternate_mobile_history ?? [],
+        created_via: c.created_via || 'website',
+      })),
+    },
+    {
+      table: 'complaint_events',
+      rows: db.complaintEvents.map((ev) => ({
+        id: ev.id,
+        complaint_id: ev.complaint_id,
+        step: ev.step,
+        note: ev.note ?? null,
+        actor_name: ev.actor_name ?? null,
+        created_at: ev.created_at,
+      })),
+    },
+    {
+      table: 'service_reports',
+      rows: db.serviceReports.map((sr) => ({
+        id: sr.id,
+        complaint_id: sr.complaint_id,
+        problem_found: sr.problem_found ?? null,
+        work_done: sr.work_done ?? null,
+        remarks: sr.remarks ?? null,
+        completion_datetime: sr.completion_datetime ?? null,
+        entered_by: sr.entered_by ?? null,
+        entered_by_role: sr.entered_by_role ?? null,
+        created_at: sr.created_at,
+      })),
+    },
+    {
+      table: 'parts',
+      rows: db.parts.map((pt) => ({
+        id: pt.id,
+        model_id: pt.model_id ?? null,
+        code: pt.code ?? null,
+        name: pt.name,
+        category: pt.category ?? null,
+        unit: pt.unit || 'pcs',
+      })),
+    },
+    {
+      table: 'part_usages',
+      rows: db.partUsages.map((pu) => ({
+        id: pu.id,
+        complaint_id: pu.complaint_id,
+        part_id: pu.part_id,
+        qty: pu.qty,
+        used_by: pu.used_by ?? null,
+        technician_id: pu.technician_id ?? null,
+        defective_collected: pu.defective_collected ?? true,
+        defective_submitted_to_centre: pu.defective_submitted_to_centre ?? true,
+        created_at: pu.created_at,
+      })),
+    },
+    {
+      table: 'warehouse_stock',
+      onConflict: 'part_id',
+      rows: db.warehouseStock.map((ws) => ({
+        part_id: ws.part_id,
+        good_qty: ws.good_qty,
+        defective_qty: ws.defective_qty,
+      })),
+    },
+    {
+      table: 'warehouse_purchases',
+      rows: db.warehousePurchases.map((wp) => ({
+        id: wp.id,
+        part_id: wp.part_id,
+        qty_good: wp.qty_good,
+        qty_defective: wp.qty_defective,
+        entered_by: wp.entered_by ?? null,
+        created_at: wp.created_at,
+      })),
+    },
+    {
+      table: 'centre_stock',
+      onConflict: 'centre_id,part_id',
+      rows: db.centreStock.map((cs) => ({
+        centre_id: cs.centre_id,
+        part_id: cs.part_id,
+        good_qty: cs.good_qty,
+        defective_qty: cs.defective_qty,
+        good_received: cs.good_received,
+        good_issued_tech: cs.good_issued_tech,
+        defective_received_tech: cs.defective_received_tech,
+        defective_returned_owner: cs.defective_returned_owner,
+      })),
+    },
+    {
+      table: 'technician_stock',
+      onConflict: 'technician_id,part_id',
+      rows: db.techStock.map((ts) => ({
+        technician_id: ts.technician_id,
+        centre_id: ts.centre_id,
+        part_id: ts.part_id,
+        good_qty: ts.good_qty,
+        good_received: ts.good_received,
+        defective_qty: ts.defective_qty ?? 0,
+        defective_handed_back: ts.defective_handed_back,
+      })),
+    },
+    {
+      table: 'stock_requests',
+      rows: db.stockRequests.map((req) => ({
+        id: req.id,
+        centre_id: req.centre_id,
+        part_id: req.part_id,
+        qty: req.qty,
+        status: req.status,
+        created_by: req.created_by ?? null,
+        created_at: req.created_at,
+      })),
+    },
+    {
+      table: 'challans',
+      rows: db.challans.map((ch) => ({
+        id: ch.id,
+        challan_no: ch.challan_no,
+        type: ch.type,
+        centre_id: ch.centre_id,
+        part_id: ch.part_id,
+        qty_good: ch.qty_good,
+        qty_defective: ch.qty_defective,
+        status: ch.status,
+        related_request_id: ch.related_request_id ?? null,
+        created_by: ch.created_by ?? null,
+        revision_history: ch.revision_history ?? [],
+        created_at: ch.created_at,
+      })),
+    },
+    {
+      table: 'discrepancy_reports',
+      rows: db.discrepancyReports.map((dr) => ({
+        id: dr.id,
+        challan_id: dr.challan_id ?? null,
+        expected_qty: dr.expected_qty,
+        received_qty: dr.received_qty,
+        note: dr.note ?? null,
+        status: dr.status,
+        created_at: dr.created_at,
+      })),
+    },
+    {
+      table: 'replacements',
+      rows: db.replacements.map((rp) => ({
+        id: rp.id,
+        complaint_id: rp.complaint_id,
+        old_serial_id: rp.old_serial_id,
+        new_serial_id: rp.new_serial_id ?? null,
+        reason: rp.reason ?? null,
+        photos: rp.photos ?? null,
+        inspection: rp.inspection ?? null,
+        status: rp.status,
+        decided_by: rp.decided_by ?? null,
+        created_at: rp.created_at,
+      })),
+    },
+    {
+      table: 'payments',
+      rows: db.payments.map((pay) => ({
+        id: pay.id,
+        complaint_id: pay.complaint_id,
+        centre_id: pay.centre_id,
+        amount: pay.amount,
+        gross_amount: pay.gross_amount,
+        technician_id: pay.technician_id ?? null,
+        technician_deduction: pay.technician_deduction,
+        net_centre_amount: pay.net_centre_amount,
+        tech_payout_status: pay.tech_payout_status,
+        tech_payment_mode: pay.tech_payment_mode ?? null,
+        tech_reference_id: pay.tech_reference_id ?? null,
+        tech_paid_at: pay.tech_paid_at ?? null,
+        status: pay.status,
+        mode: pay.mode ?? null,
+        reference_id: pay.reference_id ?? null,
+        approved_by: pay.approved_by ?? null,
+        paid_by: pay.paid_by ?? null,
+        is_demo_sample: Boolean(pay.is_demo_sample),
+        created_at: pay.created_at,
+      })),
+    },
+    {
+      table: 'feedback',
+      rows: db.feedback.map((fb) => ({
+        id: fb.id,
+        complaint_id: fb.complaint_id,
+        centre_id: fb.centre_id,
+        stars: fb.stars,
+        comment: fb.comment ?? null,
+        source: fb.source || 'website',
+        created_at: fb.created_at,
+      })),
+    },
+    {
+      table: 'notifications',
+      rows: db.notifications.map((nf) => ({
+        id: nf.id,
+        channel: nf.channel,
+        recipient_mobile: nf.recipient_mobile,
+        event: nf.event,
+        message: nf.message ?? null,
+        status: nf.status,
+        complaint_id: nf.complaint_id ?? null,
+        created_at: nf.created_at,
+      })),
+    },
+    {
+      table: 'alerts',
+      rows: db.alerts.map((al) => ({
+        id: al.id,
+        type: al.type,
+        title: al.title,
+        related_type: al.related_type ?? null,
+        related_id: al.related_id ?? null,
+        is_read: Boolean(al.is_read),
+        created_at: al.created_at,
+      })),
+    },
+    {
+      table: 'activity_log',
+      rows: db.activityLog.map((act) => ({
+        id: act.id,
+        actor_name: act.actor_name ?? null,
+        actor_role: act.actor_role ?? null,
+        action: act.action,
+        related_type: act.related_type ?? null,
+        related_id: act.related_id ?? null,
+        old_value: act.old_value ?? null,
+        new_value: act.new_value ?? null,
+        created_at: act.created_at,
+      })),
+    },
+    {
+      table: 'settings',
+      onConflict: 'key',
+      rows: Array.from(db.settings.values()).map((st) => ({
+        key: st.key,
+        value: st.value ?? null,
+        updated_by: st.updated_by ?? null,
+        updated_at: st.updated_at,
+      })),
+    },
+    {
+      table: 'backup_snapshots',
+      rows: db.backups.map((bk) => ({
+        id: bk.id,
+        backup_no: bk.backup_no,
+        type: bk.type,
+        status: bk.status,
+        size_kb: bk.size_kb,
+        checksum: bk.checksum,
+        record_counts: bk.record_counts ?? {},
+        created_by: bk.created_by,
+        last_restore_test_at: bk.last_restore_test_at ?? null,
+        snapshot_json: bk.snapshot_json || '',
+        created_at: bk.created_at,
+      })),
+    }
+  );
+
+  return tables;
+}
+
+const SYNC_TIERS: string[][] = [
+  ['pin_directory', 'products', 'centres', 'dealers', 'customers', 'settings', 'backup_snapshots'],
+  ['product_ranges', 'staff_users', 'pin_mappings', 'problems'],
+  ['product_models'],
+  ['serial_batches', 'parts'],
+  [
+    'serials',
+    'serial_sequences',
+    'warehouse_stock',
+    'warehouse_purchases',
+    'centre_stock',
+    'technician_stock',
+    'stock_requests',
+  ],
+  ['warranties', 'challans'],
+  ['complaints', 'discrepancy_reports'],
+  [
+    'complaint_events',
+    'service_reports',
+    'part_usages',
+    'replacements',
+    'payments',
+    'feedback',
+    'notifications',
+    'alerts',
+    'activity_log',
+  ],
+];
+
+export async function syncDbToSupabase(includePinDirectory = false): Promise<void> {
+  if (isTestRuntime()) return;
+  const client = getSupabaseAdmin();
+  if (!client) return;
+
+  const tables = buildSnapshotPayload(includePinDirectory);
+  const byName = new Map(tables.map((t) => [t.table, t]));
+
+  for (const tier of SYNC_TIERS) {
+    const items = tier
+      .map((name) => byName.get(name))
+      .filter((item): item is NonNullable<typeof item> => Boolean(item && item.rows.length > 0));
+    if (items.length > 0) {
+      await Promise.all(
+        items.map((item) => upsertChunks(client, item.table, item.rows, item.onConflict || 'id'))
+      );
+    }
+  }
+
+  // Reconcile tables that support row deletion via UI/API
+  await Promise.all([
+    reconcileDeletedIds(
+      client,
+      'pin_mappings',
+      db.pinMappings.map((pm) => pm.id)
+    ),
+    reconcileDeletedIds(
+      client,
+      'staff_users',
+      db.staffUsers.map((u) => u.id)
+    ),
+  ]);
+}
+
+async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
+  const [
+    pinDir,
+    products,
+    ranges,
+    models,
+    serialBatches,
+    serials,
+    serialSequences,
+    centres,
+    pinMappings,
+    dealers,
+    staffUsers,
+    customers,
+    warranties,
+    problems,
+    complaints,
+    complaintEvents,
+    serviceReports,
+    parts,
+    partUsages,
+    warehouseStock,
+    warehousePurchases,
+    centreStock,
+    techStock,
+    stockRequests,
+    challans,
+    discrepancyReports,
+    replacements,
+    payments,
+    feedback,
+    notifications,
+    alerts,
+    activityLog,
+    settings,
+    backups,
+  ] = await Promise.all([
+    fetchAllRows(client, 'pin_directory'),
+    fetchAllRows(client, 'products', 'id'),
+    fetchAllRows(client, 'product_ranges', 'id'),
+    fetchAllRows(client, 'product_models', 'id'),
+    fetchAllRows(client, 'serial_batches', 'id'),
+    fetchAllRows(client, 'serials', 'id'),
+    fetchAllRows(client, 'serial_sequences', 'id'),
+    fetchAllRows(client, 'centres', 'id'),
+    fetchAllRows(client, 'pin_mappings', 'id'),
+    fetchAllRows(client, 'dealers', 'id'),
+    fetchAllRows(client, 'staff_users', 'id'),
+    fetchAllRows(client, 'customers', 'id'),
+    fetchAllRows(client, 'warranties', 'id'),
+    fetchAllRows(client, 'problems', 'id'),
+    fetchAllRows(client, 'complaints', 'id'),
+    fetchAllRows(client, 'complaint_events', 'id'),
+    fetchAllRows(client, 'service_reports', 'id'),
+    fetchAllRows(client, 'parts', 'id'),
+    fetchAllRows(client, 'part_usages', 'id'),
+    fetchAllRows(client, 'warehouse_stock'),
+    fetchAllRows(client, 'warehouse_purchases', 'id'),
+    fetchAllRows(client, 'centre_stock'),
+    fetchAllRows(client, 'technician_stock'),
+    fetchAllRows(client, 'stock_requests', 'id'),
+    fetchAllRows(client, 'challans', 'id'),
+    fetchAllRows(client, 'discrepancy_reports', 'id'),
+    fetchAllRows(client, 'replacements', 'id'),
+    fetchAllRows(client, 'payments', 'id'),
+    fetchAllRows(client, 'feedback', 'id'),
+    fetchAllRows(client, 'notifications', 'id'),
+    fetchAllRows(client, 'alerts', 'id'),
+    fetchAllRows(client, 'activity_log', 'id'),
+    fetchAllRows(client, 'settings'),
+    fetchAllRows(client, 'backup_snapshots', 'id'),
+  ]);
+
+  for (const row of pinDir) {
+    const pin = String(row.pin_code || '').trim();
+    if (pin) {
+      PIN_DIRECTORY[pin] = {
+        city: String(row.city || ''),
+        district: String(row.district || ''),
+        state: String(row.state || 'Maharashtra'),
+        area: String(row.area || ''),
+      };
+    }
+  }
+
+  db.products = products.map((r) => ({
+    id: Number(r.id),
+    code: String(r.code),
+    name: String(r.name),
+    default_warranty_months: cleanNum(r.default_warranty_months, 24),
+    motor_warranty_months: r.motor_warranty_months !== null ? Number(r.motor_warranty_months) : null,
+    electrical_warranty_months:
+      r.electrical_warranty_months !== null ? Number(r.electrical_warranty_months) : null,
+    active: Boolean(r.active),
+  }));
+
+  db.ranges = ranges.map((r) => ({
+    id: Number(r.id),
+    product_id: Number(r.product_id),
+    code: String(r.code),
+    name: String(r.name),
+    active: Boolean(r.active),
+    created_at: String(r.created_at),
+  }));
+
+  db.models = models.map((r) => ({
+    id: Number(r.id),
+    product_id: Number(r.product_id),
+    range_id: r.range_id !== null ? Number(r.range_id) : null,
+    code: String(r.code),
+    name: String(r.name),
+    series: String(r.series),
+    size: cleanStr(r.size),
+    colour: cleanStr(r.colour),
+    warranty_months: r.warranty_months !== null ? Number(r.warranty_months) : null,
+    motor_warranty_months: r.motor_warranty_months !== null ? Number(r.motor_warranty_months) : null,
+    electrical_warranty_months:
+      r.electrical_warranty_months !== null ? Number(r.electrical_warranty_months) : null,
+    active: Boolean(r.active),
+  }));
+
+  db.serialBatches = serialBatches.map((r) => ({
+    id: Number(r.id),
+    batch_no: String(r.batch_no),
+    model_id: Number(r.model_id),
+    range_id: r.range_id !== null ? Number(r.range_id) : null,
+    series: String(r.series),
+    mfg_date: cleanDate(r.mfg_date),
+    quantity: Number(r.quantity),
+    seq_start: r.seq_start !== null ? Number(r.seq_start) : undefined,
+    seq_end: r.seq_end !== null ? Number(r.seq_end) : undefined,
+    created_by: cleanStr(r.created_by),
+    created_at: String(r.created_at),
+  }));
+
+  db.serials = serials.map((r) => ({
+    id: Number(r.id),
+    serial_no: String(r.serial_no),
+    model_id: Number(r.model_id),
+    series: String(r.series),
+    batch_id: r.batch_id !== null ? Number(r.batch_id) : null,
+    mfg_date: cleanDate(r.mfg_date),
+    status: r.status as 'active' | 'registered' | 'cancelled',
+    cancel_reason: cleanStr(r.cancel_reason),
+    created_at: String(r.created_at),
+  }));
+
+  db.serialSequences = serialSequences.map((r) => ({
+    model_id: Number(r.model_id),
+    series: String(r.series),
+    mfg_yymmdd: String(r.mfg_yymmdd),
+    last_seq: Number(r.last_seq),
+  }));
+
+  db.centres = centres.map((r) => ({
+    id: Number(r.id),
+    name: String(r.name),
+    city: cleanStr(r.city),
+    district: cleanStr(r.district),
+    state: cleanStr(r.state),
+    pin_code: cleanStr(r.pin_code),
+    address: cleanStr(r.address),
+    mobile: cleanStr(r.mobile),
+    email: cleanStr(r.email),
+    tech_fee_local: r.tech_fee_local !== null ? Number(r.tech_fee_local) : 100,
+    tech_fee_outside: r.tech_fee_outside !== null ? Number(r.tech_fee_outside) : 180,
+    active: Boolean(r.active),
+  }));
+
+  db.pinMappings = pinMappings.map((r) => ({
+    id: Number(r.id),
+    pin_code: String(r.pin_code),
+    centre_id: Number(r.centre_id),
+    distance_band: (r.distance_band || 'local') as 'local' | 'outside' | 'far',
+    city: cleanStr(r.city),
+    district: cleanStr(r.district),
+    state: cleanStr(r.state),
+    area: cleanStr(r.area),
+    active: Boolean(r.active),
+  }));
+
+  db.dealers = dealers.map((r) => ({
+    id: Number(r.id),
+    name: String(r.name),
+    mobile: cleanStr(r.mobile),
+    shop_name: cleanStr(r.shop_name),
+    district: cleanStr(r.district),
+    city: cleanStr(r.city),
+    state: cleanStr(r.state),
+    pin_code: cleanStr(r.pin_code),
+    address: cleanStr(r.address),
+  }));
+
+  db.staffUsers = staffUsers.map((r) => ({
+    id: Number(r.id),
+    user_code: String(r.user_code),
+    name: String(r.name),
+    email: String(r.email),
+    mobile: cleanStr(r.mobile),
+    password_hash: cleanStr(r.password_hash),
+    role: r.role as 'owner' | 'centre_admin' | 'technician' | 'customer_care',
+    centre_id: r.centre_id !== null ? Number(r.centre_id) : null,
+    specialization: cleanStr(r.specialization),
+    joining_date: cleanDate(r.joining_date),
+    is_blocked: Boolean(r.is_blocked),
+    totp_secret: cleanStr(r.totp_secret),
+    created_at: String(r.created_at),
+  }));
+
+  db.customers = customers.map((r) => ({
+    id: Number(r.id),
+    name: String(r.name),
+    mobile: String(r.mobile),
+    house: cleanStr(r.house),
+    area: cleanStr(r.area),
+    city: cleanStr(r.city),
+    district: cleanStr(r.district),
+    state: cleanStr(r.state),
+    pin_code: cleanStr(r.pin_code),
+    created_at: String(r.created_at),
+  }));
+
+  db.warranties = warranties.map((r) => ({
+    id: Number(r.id),
+    serial_id: Number(r.serial_id),
+    customer_id: Number(r.customer_id),
+    dealer_id: r.dealer_id !== null ? Number(r.dealer_id) : null,
+    purchase_date: String(r.purchase_date),
+    invoice_no: cleanStr(r.invoice_no),
+    expiry_date: String(r.expiry_date),
+    motor_expiry_date: cleanDate(r.motor_expiry_date),
+    electrical_expiry_date: cleanDate(r.electrical_expiry_date),
+    photo_product_url: cleanStr(r.photo_product_url),
+    photo_serial_url: cleanStr(r.photo_serial_url),
+    photo_card_url: cleanStr(r.photo_card_url),
+    status: r.status as 'active' | 'expired' | 'transferred',
+    manual_verified: Boolean(r.manual_verified),
+    manual_verified_by: cleanStr(r.manual_verified_by),
+    manual_verified_at: cleanStr(r.manual_verified_at),
+    transferred_from_customer_id:
+      r.transferred_from_customer_id !== null ? Number(r.transferred_from_customer_id) : null,
+    transfer_reason: cleanStr(r.transfer_reason),
+    transfer_date: cleanStr(r.transfer_date),
+    transfer_history: Array.isArray(r.transfer_history) ? r.transfer_history : [],
+    created_at: String(r.created_at),
+  }));
+
+  db.problems = problems.map((r) => ({
+    id: Number(r.id),
+    product_id: Number(r.product_id),
+    label: String(r.label),
+    active: Boolean(r.active),
+  }));
+
+  db.complaints = complaints.map((r) => ({
+    id: Number(r.id),
+    complaint_no: String(r.complaint_no),
+    serial_id: Number(r.serial_id),
+    warranty_id: r.warranty_id !== null ? Number(r.warranty_id) : null,
+    customer_id: Number(r.customer_id),
+    centre_id: r.centre_id !== null ? Number(r.centre_id) : null,
+    technician_id: r.technician_id !== null ? Number(r.technician_id) : null,
+    problem_id: r.problem_id !== null ? Number(r.problem_id) : null,
+    problem_text: cleanStr(r.problem_text),
+    media_urls: Array.isArray(r.media_urls) ? r.media_urls : [],
+    status: String(r.status),
+    sla_deadline: cleanStr(r.sla_deadline),
+    sla_hours: r.sla_hours !== null ? Number(r.sla_hours) : null,
+    distance_band: cleanStr(r.distance_band),
+    service_address: cleanStr(r.service_address),
+    house: cleanStr(r.house),
+    area: cleanStr(r.area),
+    city: cleanStr(r.city),
+    district: cleanStr(r.district),
+    state: cleanStr(r.state),
+    pin_code: cleanStr(r.pin_code),
+    created_at: String(r.created_at),
+    closed_at: cleanStr(r.closed_at),
+    delay_reason: cleanStr(r.delay_reason),
+    cancel_reason: cleanStr(r.cancel_reason),
+    reopen_reason: cleanStr(r.reopen_reason),
+    no_spare_reason: cleanStr(r.no_spare_reason),
+    happy_code_hash: cleanStr(r.happy_code_hash),
+    happy_code_attempts: cleanNum(r.happy_code_attempts, 0),
+    happy_code_blocked_until: cleanStr(r.happy_code_blocked_until),
+    alternate_mobile: cleanStr(r.alternate_mobile),
+    alternate_mobile_history: Array.isArray(r.alternate_mobile_history)
+      ? r.alternate_mobile_history
+      : [],
+    created_via: String(r.created_via || 'website'),
+  }));
+
+  db.complaintEvents = complaintEvents.map((r) => ({
+    id: Number(r.id),
+    complaint_id: Number(r.complaint_id),
+    step: String(r.step),
+    note: cleanStr(r.note),
+    actor_name: cleanStr(r.actor_name),
+    created_at: String(r.created_at),
+  }));
+
+  db.serviceReports = serviceReports.map((r) => ({
+    id: Number(r.id),
+    complaint_id: Number(r.complaint_id),
+    problem_found: cleanStr(r.problem_found),
+    work_done: cleanStr(r.work_done),
+    remarks: cleanStr(r.remarks),
+    completion_datetime: cleanStr(r.completion_datetime),
+    entered_by: cleanStr(r.entered_by),
+    entered_by_role: cleanStr(r.entered_by_role),
+    created_at: String(r.created_at),
+  }));
+
+  db.parts = parts.map((r) => ({
+    id: Number(r.id),
+    model_id: r.model_id !== null ? Number(r.model_id) : null,
+    code: cleanStr(r.code),
+    name: String(r.name),
+    category: cleanStr(r.category),
+    unit: String(r.unit || 'pcs'),
+  }));
+
+  db.partUsages = partUsages.map((r) => ({
+    id: Number(r.id),
+    complaint_id: Number(r.complaint_id),
+    part_id: Number(r.part_id),
+    qty: Number(r.qty),
+    used_by: cleanStr(r.used_by),
+    technician_id: r.technician_id !== null ? Number(r.technician_id) : null,
+    defective_collected: r.defective_collected !== null ? Boolean(r.defective_collected) : true,
+    defective_submitted_to_centre:
+      r.defective_submitted_to_centre !== null ? Boolean(r.defective_submitted_to_centre) : true,
+    created_at: String(r.created_at),
+  }));
+
+  db.warehouseStock = warehouseStock.map((r) => ({
+    part_id: Number(r.part_id),
+    good_qty: cleanNum(r.good_qty, 0),
+    defective_qty: cleanNum(r.defective_qty, 0),
+  }));
+
+  db.warehousePurchases = warehousePurchases.map((r) => ({
+    id: Number(r.id),
+    part_id: Number(r.part_id),
+    qty_good: cleanNum(r.qty_good, 0),
+    qty_defective: cleanNum(r.qty_defective, 0),
+    entered_by: cleanStr(r.entered_by),
+    created_at: String(r.created_at),
+  }));
+
+  db.centreStock = centreStock.map((r) => ({
+    centre_id: Number(r.centre_id),
+    part_id: Number(r.part_id),
+    good_qty: cleanNum(r.good_qty, 0),
+    defective_qty: cleanNum(r.defective_qty, 0),
+    good_received: cleanNum(r.good_received, 0),
+    good_issued_tech: cleanNum(r.good_issued_tech, 0),
+    defective_received_tech: cleanNum(r.defective_received_tech, 0),
+    defective_returned_owner: cleanNum(r.defective_returned_owner, 0),
+  }));
+
+  db.techStock = techStock.map((r) => ({
+    technician_id: Number(r.technician_id),
+    centre_id: Number(r.centre_id),
+    part_id: Number(r.part_id),
+    good_qty: cleanNum(r.good_qty, 0),
+    good_received: cleanNum(r.good_received, 0),
+    defective_qty: cleanNum(r.defective_qty, 0),
+    defective_handed_back: cleanNum(r.defective_handed_back, 0),
+  }));
+
+  db.stockRequests = stockRequests.map((r) => ({
+    id: Number(r.id),
+    centre_id: Number(r.centre_id),
+    part_id: Number(r.part_id),
+    qty: Number(r.qty),
+    status: String(r.status),
+    created_by: cleanStr(r.created_by),
+    created_at: String(r.created_at),
+  }));
+
+  db.challans = challans.map((r) => ({
+    id: Number(r.id),
+    challan_no: String(r.challan_no),
+    type: r.type as 'transfer' | 'return',
+    centre_id: Number(r.centre_id),
+    part_id: Number(r.part_id),
+    qty_good: cleanNum(r.qty_good, 0),
+    qty_defective: cleanNum(r.qty_defective, 0),
+    status: String(r.status),
+    related_request_id: r.related_request_id !== null ? Number(r.related_request_id) : null,
+    created_by: cleanStr(r.created_by),
+    revision_history: Array.isArray(r.revision_history) ? r.revision_history : [],
+    created_at: String(r.created_at),
+  }));
+
+  db.discrepancyReports = discrepancyReports.map((r) => ({
+    id: Number(r.id),
+    challan_id: r.challan_id !== null ? Number(r.challan_id) : null,
+    expected_qty: cleanNum(r.expected_qty, 0),
+    received_qty: cleanNum(r.received_qty, 0),
+    note: cleanStr(r.note),
+    status: String(r.status),
+    created_at: String(r.created_at),
+  }));
+
+  db.replacements = replacements.map((r) => ({
+    id: Number(r.id),
+    complaint_id: Number(r.complaint_id),
+    old_serial_id: Number(r.old_serial_id),
+    new_serial_id: r.new_serial_id !== null ? Number(r.new_serial_id) : null,
+    reason: cleanStr(r.reason),
+    photos: Array.isArray(r.photos) ? r.photos : null,
+    inspection: cleanStr(r.inspection),
+    status: String(r.status),
+    decided_by: cleanStr(r.decided_by),
+    created_at: String(r.created_at),
+  }));
+
+  let normalizedPayments = false;
+  db.payments = payments.map((r) => {
+    const gross = cleanNum(r.gross_amount, cleanNum(r.amount, 0));
+    const techId = r.technician_id !== null ? Number(r.technician_id) : null;
+    if (cleanNum(r.technician_deduction, 0) !== 0 || cleanNum(r.net_centre_amount, 0) !== gross) {
+      normalizedPayments = true;
+    }
+    return {
+      id: Number(r.id),
+      complaint_id: Number(r.complaint_id),
+      centre_id: Number(r.centre_id),
+      amount: gross,
+      gross_amount: gross,
+      technician_id: techId,
+      technician_deduction: 0,
+      net_centre_amount: gross,
+      tech_payout_status:
+        (r.tech_payout_status && r.tech_payout_status !== 'na')
+          ? (r.tech_payout_status as 'pending' | 'paid' | 'na')
+          : (techId ? 'pending' : 'na'),
+      tech_payment_mode: cleanStr(r.tech_payment_mode),
+      tech_reference_id: cleanStr(r.tech_reference_id),
+      tech_paid_at: cleanStr(r.tech_paid_at),
+      status: (r.status || 'pending') as 'pending' | 'approved' | 'paid',
+      mode: cleanStr(r.mode),
+      reference_id: cleanStr(r.reference_id),
+      approved_by: cleanStr(r.approved_by),
+      paid_by: cleanStr(r.paid_by),
+      is_demo_sample: Boolean(r.is_demo_sample),
+      created_at: String(r.created_at),
+    };
+  });
+  if (normalizedPayments) {
+    scheduleSupabaseSync();
+  }
+
+  db.feedback = feedback.map((r) => ({
+    id: Number(r.id),
+    complaint_id: Number(r.complaint_id),
+    centre_id: Number(r.centre_id),
+    stars: Number(r.stars),
+    comment: cleanStr(r.comment),
+    source: String(r.source || 'website'),
+    created_at: String(r.created_at),
+  }));
+
+  db.notifications = notifications.map((r) => ({
+    id: Number(r.id),
+    channel: r.channel as 'sms' | 'whatsapp',
+    recipient_mobile: String(r.recipient_mobile),
+    event: String(r.event),
+    message: cleanStr(r.message),
+    status: String(r.status),
+    complaint_id: r.complaint_id !== null ? Number(r.complaint_id) : null,
+    created_at: String(r.created_at),
+  }));
+
+  db.alerts = alerts.map((r) => ({
+    id: Number(r.id),
+    type: String(r.type),
+    title: String(r.title),
+    related_type: cleanStr(r.related_type),
+    related_id: r.related_id !== null ? Number(r.related_id) : null,
+    is_read: Boolean(r.is_read),
+    created_at: String(r.created_at),
+  }));
+
+  db.activityLog = activityLog.map((r) => ({
+    id: Number(r.id),
+    actor_name: cleanStr(r.actor_name),
+    actor_role: cleanStr(r.actor_role),
+    action: String(r.action),
+    related_type: cleanStr(r.related_type),
+    related_id: r.related_id !== null ? Number(r.related_id) : null,
+    old_value: cleanStr(r.old_value),
+    new_value: cleanStr(r.new_value),
+    created_at: String(r.created_at),
+  }));
+
+  db.settings.clear();
+  for (const r of settings) {
+    db.settings.set(String(r.key), {
+      key: String(r.key),
+      value: cleanStr(r.value),
+      updated_by: cleanStr(r.updated_by),
+      updated_at: String(r.updated_at),
+    });
+  }
+
+  db.backups = backups.map((r) => ({
+    id: Number(r.id),
+    backup_no: String(r.backup_no),
+    type: r.type as 'daily_auto' | 'manual',
+    status: r.status as 'completed' | 'failed' | 'verified',
+    size_kb: cleanNum(r.size_kb, 0),
+    checksum: String(r.checksum),
+    record_counts:
+      r.record_counts && typeof r.record_counts === 'object' ? r.record_counts : {},
+    created_by: String(r.created_by),
+    last_restore_test_at: cleanStr(r.last_restore_test_at),
+    snapshot_json: String(r.snapshot_json || ''),
+    created_at: String(r.created_at),
+  }));
+
+  // Restore ID counters cleanly matching store.ts key names
+  setCounter('products', maxIdOf(db.products));
+  setCounter('ranges', maxIdOf(db.ranges));
+  setCounter('models', maxIdOf(db.models));
+  setCounter('serial_batches', maxIdOf(db.serialBatches));
+  setCounter('serials', maxIdOf(db.serials));
+  setCounter('centres', maxIdOf(db.centres));
+  setCounter('pin_mappings', maxIdOf(db.pinMappings));
+  setCounter('dealers', maxIdOf(db.dealers));
+  setCounter('staff_users', maxIdOf(db.staffUsers));
+  setCounter('customers', maxIdOf(db.customers));
+  setCounter('warranties', maxIdOf(db.warranties));
+  setCounter('problems', maxIdOf(db.problems));
+  setCounter('complaints', maxIdOf(db.complaints));
+  setCounter('complaint_events', maxIdOf(db.complaintEvents));
+  setCounter('service_reports', maxIdOf(db.serviceReports));
+  setCounter('parts', maxIdOf(db.parts));
+  setCounter('part_usages', maxIdOf(db.partUsages));
+  setCounter('warehouse_purchases', maxIdOf(db.warehousePurchases));
+  setCounter('stock_requests', maxIdOf(db.stockRequests));
+  setCounter('challans', maxIdOf(db.challans));
+  setCounter('discrepancy_reports', maxIdOf(db.discrepancyReports));
+  setCounter('replacements', maxIdOf(db.replacements));
+  setCounter('payments', maxIdOf(db.payments));
+  setCounter('feedback', maxIdOf(db.feedback));
+  setCounter('notifications', maxIdOf(db.notifications));
+  setCounter('alerts', maxIdOf(db.alerts));
+  setCounter('activity_log', maxIdOf(db.activityLog));
+  setCounter('backups', maxIdOf(db.backups));
+
+  // Restore sequential document numbers
+  let maxCompSeq = 141;
+  for (const c of db.complaints) {
+    const m = /-(\d+)$/.exec(c.complaint_no || '');
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (!Number.isNaN(n)) maxCompSeq = Math.max(maxCompSeq, n);
+    }
+  }
+  db.complaintSeq = maxCompSeq;
+
+  let maxChallanSeq = 0;
+  for (const ch of db.challans) {
+    const m = /-(\d+)$/.exec(ch.challan_no || '');
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (!Number.isNaN(n)) maxChallanSeq = Math.max(maxChallanSeq, n);
+    }
+  }
+  db.challanSeq = maxChallanSeq;
+
+  // Restore active plain happy codes from notifications when matching hash
+  db.plainHappyCodes.clear();
+  for (const c of db.complaints) {
+    if (!c.happy_code_hash || c.status === 'closed' || c.status === 'cancelled') continue;
+    const matchNotif = db.notifications
+      .slice()
+      .reverse()
+      .find((n) => n.complaint_id === c.id && n.message && /\b\d{6}\b/.test(n.message));
+    if (matchNotif?.message) {
+      const codeMatch = matchNotif.message.match(/\b(\d{6})\b/);
+      if (codeMatch) {
+        const candidate = codeMatch[1];
+        const hash = crypto.createHash('sha256').update(candidate).digest('hex');
+        if (hash === c.happy_code_hash) {
+          db.plainHappyCodes.set(c.id, candidate);
+        }
+      }
+    }
+  }
+}
+
+export async function initSupabaseSync(): Promise<{
+  mode: 'supabase-hydrated' | 'supabase-seeded' | 'in-memory';
+}> {
+  const shouldSeed =
+    (process.env.DEMO_MODE || 'true').toLowerCase() === 'true' &&
+    (process.env.SEED_DEMO || 'true').toLowerCase() === 'true';
+
+  if (isTestRuntime() || !isSupabaseConfigured()) {
+    if (shouldSeed) {
+      seedDemoData();
+    }
+    return { mode: 'in-memory' };
+  }
+
+  const client = getSupabaseAdmin()!;
+  try {
+    const { count, error } = await client
+      .from('products')
+      .select('id', { count: 'exact', head: true });
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    if ((count || 0) > 0) {
+      await hydrateFromSupabase(client);
+      console.log(
+        `Hydrated LUMOVIR CRM state from Supabase (${db.products.length} products, ${db.centres.length} centres, ${db.complaints.length} complaints).`
+      );
+      return { mode: 'supabase-hydrated' };
+    }
+
+    if (shouldSeed) {
+      seedDemoData();
+    }
+    await syncDbToSupabase(true);
+    console.log(
+      `Seeded and synced initial LUMOVIR CRM data to Supabase (${db.products.length} products, ${db.centres.length} centres, ${db.complaints.length} complaints).`
+    );
+    return { mode: 'supabase-seeded' };
+  } catch (err: any) {
+    console.error('Supabase init fallback to local memory:', err?.message || err);
+    if (shouldSeed && db.staffUsers.length === 0) {
+      seedDemoData();
+    }
+    return { mode: 'in-memory' };
+  }
+}
+
+let syncTimer: ReturnType<typeof setTimeout> | null = null;
+let syncChain: Promise<void> = Promise.resolve();
+let pendingSync = false;
+
+export function scheduleSupabaseSync(): void {
+  if (isTestRuntime() || !isSupabaseConfigured()) return;
+  pendingSync = true;
+  if (syncTimer) return;
+  syncTimer = setTimeout(() => {
+    syncTimer = null;
+    if (!pendingSync) return;
+    pendingSync = false;
+    const includePinDir = consumePinDirectoryDirty();
+    syncChain = syncChain
+      .then(() => syncDbToSupabase(includePinDir))
+      .catch((err) => {
+        console.error('Background Supabase sync failed:', err?.message || err);
+      });
+  }, 120);
+}
+
+export async function flushSupabaseSync(): Promise<void> {
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  if (pendingSync) {
+    pendingSync = false;
+    const includePinDir = consumePinDirectoryDirty();
+    syncChain = syncChain
+      .then(() => syncDbToSupabase(includePinDir))
+      .catch((err) => {
+        console.error('Flush Supabase sync failed:', err?.message || err);
+      });
+  }
+  await syncChain;
+}

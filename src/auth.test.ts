@@ -48,18 +48,19 @@ test('unauthenticated requests to protected role endpoints are strictly rejected
     assert.equal(authStatus.status, 200);
     assert.equal(authStatus.body.owner_claimed, true);
     assert.equal(authStatus.body.auth_mode, 'password');
+    assert.deepEqual(authStatus.body.allowed_roles, ['owner', 'centre_admin']);
     assert.equal('role_accounts' in authStatus.body, false);
     assert.equal('show_otp_on_screen' in authStatus.body, false);
   });
 });
 
-test('owner logs in directly via Role + Identifier + Password and provisioned centre admin logs in directly', async () => {
+test('owner and service centre manager sign in directly while technician and customer care portals are blocked (403)', async () => {
   await withServer(async (baseUrl) => {
     // Mismatched expected_role rejects cleanly (403)
     const wrongRoleLogin = await apiJson(baseUrl, '/api/v1/auth/staff/login', {
       method: 'POST',
       body: JSON.stringify({
-        expected_role: 'technician',
+        expected_role: 'centre_admin',
         identifier: 'LUM-OWN-001',
         password: 'Owner@Lumovir2026',
       }),
@@ -105,6 +106,8 @@ test('owner logs in directly via Role + Identifier + Password and provisioned ce
       headers: { Authorization: `Bearer ${ownLogin.body.access_token}` },
     });
     assert.equal(ownerDash.status, 200);
+    assert.ok(Array.isArray(ownerDash.body.centre_performance));
+    assert.ok('arrived' in ownerDash.body.centre_performance[0]);
 
     // Owner creates a new Service Centre + password-protected Centre Admin atomically
     const createdCentre = await apiJson(baseUrl, '/api/v1/centres', {
@@ -152,9 +155,9 @@ test('owner logs in directly via Role + Identifier + Password and provisioned ce
   });
 });
 
-test('all 4 roles sign in directly via Role + Credentials and enforce strict dashboard isolation', async () => {
+test('two-portal access blocks technician & customer care logins and enforces role isolation', async () => {
   await withServer(async (baseUrl) => {
-    // 1. Service Centre Manager (LUM-SC-001)
+    // 1. Service Centre Manager (LUM-SC-001) signs in directly
     const scLogin = await apiJson(baseUrl, '/api/v1/auth/staff/login', {
       method: 'POST',
       body: JSON.stringify({
@@ -181,8 +184,8 @@ test('all 4 roles sign in directly via Role + Credentials and enforce strict das
     });
     assert.equal(scTryTechDash.status, 403);
 
-    // 2. Technician (LUM-TECH-001) -> sees ONLY assigned job pipeline + available parts
-    const techLogin = await apiJson(baseUrl, '/api/v1/auth/staff/login', {
+    // 2. Technician (LUM-TECH-001) & Customer Care (LUM-CARE-001) portal logins are disabled (403)
+    const techWithRole = await apiJson(baseUrl, '/api/v1/auth/staff/login', {
       method: 'POST',
       body: JSON.stringify({
         expected_role: 'technician',
@@ -190,36 +193,18 @@ test('all 4 roles sign in directly via Role + Credentials and enforce strict das
         password: 'TechSuresh@2026',
       }),
     });
-    assert.equal(techLogin.status, 200);
-    const techToken = techLogin.body.access_token;
+    assert.equal(techWithRole.status, 403);
 
-    const techDash = await apiJson(baseUrl, '/api/v1/technician/dashboard', {
-      headers: { Authorization: `Bearer ${techToken}` },
+    const techNoRole = await apiJson(baseUrl, '/api/v1/auth/staff/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        identifier: 'LUM-TECH-001',
+        password: 'TechSuresh@2026',
+      }),
     });
-    assert.equal(techDash.status, 200);
-    assert.equal(typeof techDash.body.assigned_pending, 'number');
-    assert.equal(typeof techDash.body.in_progress, 'number');
-    assert.equal(typeof techDash.body.awaiting_happy_code, 'number');
-    assert.equal(typeof techDash.body.closed, 'number');
-    assert.ok(Array.isArray(techDash.body.available_parts));
-    assert.equal('payout_summary' in techDash.body, false);
-    assert.equal('technician_workload' in techDash.body, false);
-    assert.equal('rating' in techDash.body, false);
+    assert.equal(techNoRole.status, 403);
 
-    for (const forbiddenPath of [
-      '/api/v1/centre/dashboard',
-      '/api/v1/centre/payments',
-      '/api/v1/centre/complaints',
-      '/api/v1/dashboard/owner',
-    ]) {
-      const r = await apiJson(baseUrl, forbiddenPath, {
-        headers: { Authorization: `Bearer ${techToken}` },
-      });
-      assert.equal(r.status, 403, `Expected 403 for technician on ${forbiddenPath}`);
-    }
-
-    // 3. Customer Care (LUM-CARE-001) -> Care lookup + Phone complaint registration + Complaints queue
-    const careLogin = await apiJson(baseUrl, '/api/v1/auth/staff/login', {
+    const careWithRole = await apiJson(baseUrl, '/api/v1/auth/staff/login', {
       method: 'POST',
       body: JSON.stringify({
         expected_role: 'customer_care',
@@ -227,27 +212,20 @@ test('all 4 roles sign in directly via Role + Credentials and enforce strict das
         password: 'CareDesk@2026',
       }),
     });
-    assert.equal(careLogin.status, 200);
-    const careToken = careLogin.body.access_token;
+    assert.equal(careWithRole.status, 403);
 
-    const careSearch = await apiJson(baseUrl, '/api/v1/care/search?serial=LUM-PR-MCF-261118-0001', {
-      headers: { Authorization: `Bearer ${careToken}` },
+    const careNoRole = await apiJson(baseUrl, '/api/v1/auth/staff/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        identifier: 'LUM-CARE-001',
+        password: 'CareDesk@2026',
+      }),
     });
-    assert.equal(careSearch.status, 200);
-
-    const careComplaints = await apiJson(baseUrl, '/api/v1/complaints?page_size=10', {
-      headers: { Authorization: `Bearer ${careToken}` },
-    });
-    assert.equal(careComplaints.status, 200);
-
-    const careForbiddenOwner = await apiJson(baseUrl, '/api/v1/dashboard/owner', {
-      headers: { Authorization: `Bearer ${careToken}` },
-    });
-    assert.equal(careForbiddenOwner.status, 403);
+    assert.equal(careNoRole.status, 403);
   });
 });
 
-test('identifier+password login works across roles, care registers phone complaint, centre deactivation syncs PINs, tech stock avoids double deduction, and replacement approval syncs alerts/events', async () => {
+test('owner oversight blocks owner repair dispatch, centre executes spare & defective loop without double deduction, and replacement/centre deactivation sync', async () => {
   await withServer(async (baseUrl) => {
     async function loginWithoutRole(identifier: string, password: string) {
       const res = await apiJson(baseUrl, '/api/v1/auth/staff/login', {
@@ -262,21 +240,10 @@ test('identifier+password login works across roles, care registers phone complai
     assert.equal(ownAuth.user.role, 'owner');
     const scAuth = await loginWithoutRole('LUM-SC-001', 'AhilyaSC@2026');
     assert.equal(scAuth.user.role, 'centre_admin');
-    const techAuth = await loginWithoutRole('LUM-TECH-001', 'TechSuresh@2026');
-    assert.equal(techAuth.user.role, 'technician');
-    const careAuth = await loginWithoutRole('LUM-CARE-001', 'CareDesk@2026');
-    assert.equal(careAuth.user.role, 'customer_care');
 
-    // Customer Care search by Complaint Number + phone complaint registration
-    const byCompNo = await apiJson(baseUrl, '/api/v1/care/search?serial=LUM-CMP-2027-00148', {
-      headers: { Authorization: `Bearer ${careAuth.access_token}` },
-    });
-    assert.equal(byCompNo.status, 200);
-    assert.equal(byCompNo.body.complaints[0].complaint_no, 'LUM-CMP-2027-00148');
-
-    const carePhoneComp = await apiJson(baseUrl, '/api/v1/care/complaint', {
+    // Public complaint registration routes directly to mapped Service Centre
+    const pubComp = await apiJson(baseUrl, '/api/v1/public/complaint/register', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${careAuth.access_token}` },
       body: JSON.stringify({
         serial_no: 'LUM-PR-MCF-261118-0003',
         customer_name: 'Kiran Bhosale',
@@ -288,13 +255,32 @@ test('identifier+password login works across roles, care registers phone complai
         problem_text: 'Mixer unit not powering on',
       }),
     });
-    assert.equal(carePhoneComp.status, 200);
-    const careCreatedDetail = await apiJson(baseUrl, `/api/v1/complaints/${carePhoneComp.body.id}`, {
-      headers: { Authorization: `Bearer ${ownAuth.access_token}` },
-    });
-    assert.equal(careCreatedDetail.body.created_via, 'phone');
+    assert.equal(pubComp.status, 200);
+    assert.equal(pubComp.body.status, 'centre_assigned');
 
-    // Issue a spare part to Suresh and verify tech use-parts consumes from techStock without reducing centre good_qty again
+    // Owner cannot manage branch complaint technician dispatch or repair actions (403)
+    const techListRes = await apiJson(baseUrl, '/api/v1/centre/technicians', {
+      headers: { Authorization: `Bearer ${scAuth.access_token}` },
+    });
+    assert.equal(techListRes.status, 200);
+    const suresh = techListRes.body.items.find((u: any) => u.user_code === 'LUM-TECH-001');
+    assert.ok(suresh);
+
+    const ownerAssignTry = await apiJson(baseUrl, `/api/v1/complaints/${pubComp.body.id}/assign-technician`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownAuth.access_token}` },
+      body: JSON.stringify({ technician_id: suresh.id }),
+    });
+    assert.equal(ownerAssignTry.status, 403);
+
+    const ownerStartTry = await apiJson(baseUrl, `/api/v1/complaints/${pubComp.body.id}/start`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownAuth.access_token}` },
+      body: JSON.stringify({}),
+    });
+    assert.equal(ownerStartTry.status, 403);
+
+    // Centre Manager assigns tech -> issues good part -> uses part on job (collects defective on tech) -> receives defective to centre -> returns to Owner
     const scSearch = await apiJson(baseUrl, '/api/v1/centre/complaints?search=LUM-CMP-2027-00143', {
       headers: { Authorization: `Bearer ${scAuth.access_token}` },
     });
@@ -311,18 +297,18 @@ test('identifier+password login works across roles, care registers phone complai
       const issued = await apiJson(baseUrl, '/api/v1/centre/parts/issue-tech', {
         method: 'POST',
         headers: { Authorization: `Bearer ${scAuth.access_token}` },
-        body: JSON.stringify({ technician_id: techAuth.user.id, part_id: partId, qty: 1 }),
+        body: JSON.stringify({ technician_id: suresh.id, part_id: partId, qty: 1 }),
       });
       assert.equal(issued.status, 200);
       const afterIssueGood = issued.body.centre_stock.good_qty;
       assert.equal(afterIssueGood, preGood - 1);
 
-      const job = scSearch.body.items.find((x: any) => x.technician_id === techAuth.user.id);
+      const job = scSearch.body.items.find((x: any) => x.technician_id === suresh.id);
       if (job) {
-        const usedRes = await apiJson(baseUrl, `/api/v1/technician/jobs/${job.id}/use-parts`, {
+        const usedRes = await apiJson(baseUrl, `/api/v1/centre/complaints/${job.id}/use-parts`, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${techAuth.access_token}` },
-          body: JSON.stringify({ part_id: partId, qty: 1 }),
+          headers: { Authorization: `Bearer ${scAuth.access_token}` },
+          body: JSON.stringify({ part_id: partId, qty: 1, collect_defective: true, submit_defective_to_centre: false }),
         });
         assert.equal(usedRes.status, 200);
 
@@ -330,7 +316,23 @@ test('identifier+password login works across roles, care registers phone complai
           headers: { Authorization: `Bearer ${scAuth.access_token}` },
         });
         const postGood = postStock.body.items.find((x: any) => x.part_id === partId).good_qty;
-        assert.equal(postGood, afterIssueGood, 'Centre good_qty must NOT be double-deducted when technician uses their held stock');
+        assert.equal(postGood, afterIssueGood, 'Centre good_qty must NOT be double-deducted when using held tech stock');
+
+        const collectRes = await apiJson(baseUrl, '/api/v1/centre/parts/receive-defective-tech', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${scAuth.access_token}` },
+          body: JSON.stringify({ technician_id: suresh.id, part_id: partId, qty: 1 }),
+        });
+        assert.equal(collectRes.status, 200);
+        assert.ok(collectRes.body.centre_stock.defective_qty >= 1);
+
+        const retOwnerRes = await apiJson(baseUrl, '/api/v1/centre/parts/return-owner', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${scAuth.access_token}` },
+          body: JSON.stringify({ part_id: partId, qty: 1 }),
+        });
+        assert.equal(retOwnerRes.status, 200);
+        assert.ok(retOwnerRes.body.challan.challan_no);
       }
     }
 

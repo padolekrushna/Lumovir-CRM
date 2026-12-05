@@ -1,0 +1,2312 @@
+import crypto from 'node:crypto';
+import { hashOtp, verifyOtpHash } from './auth.js';
+import {
+  db,
+  formatMfgYymmdd,
+  formatSerialNo,
+  logActivity,
+  lookupPinGeo,
+  nextBatchNo,
+  nextChallanNo,
+  nextComplaintNo,
+  nextId,
+  notifyCustomer,
+  nowIso,
+  todayIso,
+  type BackupSnapshot,
+  type Centre,
+  type CentreStock,
+  type Complaint,
+  type Dealer,
+  type Part,
+  type Payment,
+  type PinMapping,
+  type Product,
+  type ProductModel,
+  type ProductRange,
+  type Serial,
+  type SerialBatch,
+  type TechnicianStock,
+  type WarehouseStock,
+  type Warranty,
+} from './store.js';
+
+export const OPEN_STATUSES = [
+  'registered',
+  'centre_assigned',
+  'technician_assigned',
+  'in_progress',
+  'service_completed',
+  'reopened',
+];
+
+export class HttpError extends Error {
+  status: number;
+  payload: Record<string, unknown>;
+  constructor(status: number, detail: string, extra: Record<string, unknown> = {}) {
+    super(detail);
+    this.status = status;
+    this.payload = { detail, ...extra };
+  }
+}
+
+export function addMonthsIso(dateStr: string, months: number): string {
+  const d = new Date(dateStr + 'T00:00:00Z');
+  const targetMonth = d.getUTCMonth() + months;
+  const day = d.getUTCDate();
+  d.setUTCMonth(targetMonth);
+  if (d.getUTCDate() !== day) {
+    d.setUTCDate(0);
+  }
+  return d.toISOString().slice(0, 10);
+}
+
+export function warrantyExpiry(
+  model: ProductModel | undefined,
+  product: Product | undefined,
+  purchaseDate: string
+) {
+  const months = model?.warranty_months || product?.default_warranty_months || 24;
+  const expiry = addMonthsIso(purchaseDate, months);
+  const motorMonths = model?.motor_warranty_months || product?.motor_warranty_months || null;
+  const elecMonths =
+    model?.electrical_warranty_months || product?.electrical_warranty_months || null;
+  return {
+    expiry,
+    motor: motorMonths ? addMonthsIso(purchaseDate, motorMonths) : null,
+    electrical: elecMonths ? addMonthsIso(purchaseDate, elecMonths) : null,
+  };
+}
+
+function findOrCreateDealer(params: {
+  dealer_id?: unknown;
+  dealer_name?: unknown;
+  dealer_location?: unknown;
+  dealer_mobile?: unknown;
+  city?: unknown;
+  district?: unknown;
+  state?: unknown;
+  pin_code?: unknown;
+}): Dealer | null {
+  if (params.dealer_id) {
+    const did = Number(params.dealer_id);
+    const existing = db.dealers.find((d) => d.id === did);
+    if (existing) return existing;
+  }
+  if (params.dealer_name && String(params.dealer_name).trim()) {
+    const dname = String(params.dealer_name).trim();
+    const loc = String(params.dealer_location || params.city || '').trim() || null;
+    let dealer =
+      db.dealers.find(
+        (d) =>
+          d.name.toLowerCase() === dname.toLowerCase() &&
+          (!loc || (d.city || '').toLowerCase() === loc.toLowerCase())
+      ) ||
+      db.dealers.find((d) => d.name.toLowerCase() === dname.toLowerCase()) ||
+      null;
+    if (!dealer) {
+      dealer = {
+        id: nextId('dealers'),
+        name: dname,
+        shop_name: dname,
+        city: loc,
+        district: params.district ? String(params.district) : loc,
+        state: params.state ? String(params.state) : null,
+        pin_code: params.pin_code ? String(params.pin_code) : null,
+        mobile: params.dealer_mobile ? String(params.dealer_mobile) : null,
+        address: loc,
+      };
+      db.dealers.push(dealer);
+    }
+    return dealer;
+  }
+  return null;
+}
+
+export function doWarrantyRegister(
+  data: Record<string, any>,
+  files: Record<string, string> = {}
+): { warranty: Warranty; serial: Serial } {
+  const serialNo = String(data.serial || data.serial_no || '')
+    .trim()
+    .toUpperCase();
+  const serial = db.serials.find((s) => s.serial_no === serialNo);
+  if (!serial) throw new HttpError(404, `Serial ${serialNo} not found`);
+  if (serial.status === 'cancelled') throw new HttpError(409, 'Serial is cancelled');
+  if (db.warranties.some((w) => w.serial_id === serial.id)) {
+    throw new HttpError(409, 'This serial is already registered (one active warranty per serial)');
+  }
+  const model = db.models.find((m) => m.id === serial.model_id);
+  const product = model ? db.products.find((p) => p.id === model.product_id) : undefined;
+
+  const purchaseDate = String(data.purchase_date || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(purchaseDate)) {
+    throw new HttpError(400, 'purchase_date (YYYY-MM-DD) is required');
+  }
+  if (purchaseDate > todayIso()) {
+    throw new HttpError(400, 'Purchase date cannot be in the future');
+  }
+  const { expiry, motor, electrical } = warrantyExpiry(model, product, purchaseDate);
+
+  const photoProduct =
+    files.photo_product_url || files.photo_product || data.photo_product_url || data.photo_product;
+  const photoSerial =
+    files.photo_serial_url || files.photo_serial || data.photo_serial_url || data.photo_serial;
+  const photoCard =
+    files.photo_card_url || files.photo_card || data.photo_card_url || data.photo_card;
+  if (!photoSerial || !photoCard) {
+    throw new HttpError(
+      400,
+      '2 photos are compulsory: serial-label photo and warranty-card/invoice photo'
+    );
+  }
+
+  const dealer = findOrCreateDealer({
+    dealer_id: data.dealer_id,
+    dealer_name: data.dealer_name,
+    dealer_location: data.dealer_location,
+    dealer_mobile: data.dealer_mobile,
+    city: data.city,
+    district: data.district,
+    state: data.state,
+    pin_code: data.pin_code,
+  });
+  if (!dealer) throw new HttpError(400, 'Dealer name and location are required');
+
+  const mobile = String(data.mobile || '').trim();
+  if (!mobile) throw new HttpError(400, 'Customer mobile is required');
+  let customer = db.customers.find((c) => c.mobile === mobile);
+  if (!customer) {
+    customer = {
+      id: nextId('customers'),
+      name: String(data.customer_name || data.name || 'Customer').trim(),
+      mobile,
+      house: data.house ? String(data.house).trim() : null,
+      area: data.area ? String(data.area).trim() : null,
+      city: data.city ? String(data.city).trim() : null,
+      district: data.district ? String(data.district).trim() : null,
+      state: data.state ? String(data.state).trim() : null,
+      pin_code: data.pin_code ? String(data.pin_code).trim() : null,
+      created_at: nowIso(),
+    };
+    db.customers.push(customer);
+  } else {
+    const nextName = String(data.customer_name || data.name || '').trim();
+    if (nextName) customer.name = nextName;
+    if (data.pin_code) customer.pin_code = String(data.pin_code).trim();
+    if (data.city) customer.city = String(data.city).trim();
+    if (data.district) customer.district = String(data.district).trim();
+    if (data.state) customer.state = String(data.state).trim();
+    if (data.area) customer.area = String(data.area).trim();
+    if (data.house) customer.house = String(data.house).trim();
+  }
+
+  const warranty: Warranty = {
+    id: nextId('warranties'),
+    serial_id: serial.id,
+    customer_id: customer.id,
+    dealer_id: dealer.id,
+    purchase_date: purchaseDate,
+    invoice_no: data.invoice_no || null,
+    expiry_date: expiry,
+    motor_expiry_date: motor,
+    electrical_expiry_date: electrical,
+    photo_product_url: photoProduct ? String(photoProduct) : null,
+    photo_serial_url: String(photoSerial),
+    photo_card_url: String(photoCard),
+    status: expiry < todayIso() ? 'expired' : 'active',
+    manual_verified: false,
+    manual_verified_by: null,
+    manual_verified_at: null,
+    transferred_from_customer_id: null,
+    transfer_reason: null,
+    transfer_date: null,
+    transfer_history: [],
+    created_at: nowIso(),
+  };
+  db.warranties.push(warranty);
+  serial.status = 'registered';
+  logActivity(
+    customer.name,
+    'customer',
+    `Warranty registered for ${serialNo}`,
+    'warranty',
+    warranty.id
+  );
+  return { warranty, serial };
+}
+
+export function slaHoursForBand(band: string | null): number {
+  if (band === 'outside' || band === 'far') return 96;
+  return 72;
+}
+
+export function rateForBand(band: string | null): number {
+  if (band === 'outside' || band === 'far') return 300;
+  return 180;
+}
+
+export function techRateForBand(_centre: Centre | undefined | null, _band: string | null): number {
+  return 0;
+}
+
+export function computePaymentSplit(
+  _centreId: number,
+  band: string | null,
+  technicianId: number | null
+) {
+  const gross_amount = rateForBand(band);
+  // Zero deduction policy: 100% of complaint fee belongs to the Service Centre
+  return {
+    gross_amount,
+    technician_id: technicianId,
+    technician_deduction: 0,
+    net_centre_amount: gross_amount,
+  };
+}
+
+export function registerComplaint(params: {
+  serial_no: string;
+  customer_name?: string | null;
+  mobile: string;
+  house?: string | null;
+  area?: string | null;
+  city?: string | null;
+  district?: string | null;
+  state?: string | null;
+  pin_code?: string | null;
+  service_address?: string | null;
+  problem_id?: number | null;
+  problem_text?: string | null;
+  dealer_name?: string | null;
+  dealer_location?: string | null;
+  purchase_date?: string | null;
+  media_urls?: string[];
+  created_via?: string;
+  actor_name?: string;
+}): Complaint {
+  const serialNo = String(params.serial_no || '')
+    .trim()
+    .toUpperCase();
+  const serial = db.serials.find((s) => s.serial_no === serialNo);
+  if (!serial) throw new HttpError(404, `Serial ${serialNo} not found`);
+  if (serial.status === 'cancelled') throw new HttpError(409, 'Serial is cancelled');
+
+  const model = db.models.find((m) => m.id === serial.model_id);
+  const product = model ? db.products.find((p) => p.id === model.product_id) : undefined;
+
+  let warranty = db.warranties.find((w) => w.serial_id === serial.id) || null;
+
+  let customer = db.customers.find((c) => c.mobile === params.mobile);
+  if (!customer) {
+    customer = {
+      id: nextId('customers'),
+      name: params.customer_name || 'Customer',
+      mobile: params.mobile,
+      house: params.house || null,
+      area: params.area || null,
+      city: params.city || null,
+      district: params.district || null,
+      state: params.state || null,
+      pin_code: params.pin_code || null,
+      created_at: nowIso(),
+    };
+    db.customers.push(customer);
+  } else {
+    if (params.customer_name && String(params.customer_name).trim()) {
+      customer.name = String(params.customer_name).trim();
+    }
+    if (params.pin_code && String(params.pin_code).trim()) customer.pin_code = String(params.pin_code).trim();
+    if (params.city && String(params.city).trim()) customer.city = String(params.city).trim();
+    if (params.district && String(params.district).trim()) customer.district = String(params.district).trim();
+    if (params.state && String(params.state).trim()) customer.state = String(params.state).trim();
+    if (params.area && String(params.area).trim()) customer.area = String(params.area).trim();
+    if (params.house && String(params.house).trim()) customer.house = String(params.house).trim();
+  }
+
+  // SRD §8.2/8.3: If serial is valid & unregistered, allow complaint when Dealer Name, Location & Purchase Date are supplied (within warranty period)
+  if (!warranty) {
+    const purchaseDate = String(params.purchase_date || '').trim();
+    const dealerName = String(params.dealer_name || '').trim();
+    const dealerLocation = String(params.dealer_location || params.city || '').trim();
+    if (!purchaseDate || !dealerName || !dealerLocation) {
+      throw new HttpError(
+        409,
+        'Serial is unregistered — please provide Dealer Name, Dealer Location, and Purchase Date to verify warranty eligibility'
+      );
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(purchaseDate)) {
+      throw new HttpError(400, 'purchase_date (YYYY-MM-DD) is required');
+    }
+    const { expiry, motor, electrical } = warrantyExpiry(model, product, purchaseDate);
+    if (expiry < todayIso()) {
+      throw new HttpError(409, `Warranty expired on ${expiry} — no new complaint can be registered`);
+    }
+    const dealer = findOrCreateDealer({
+      dealer_name: dealerName,
+      dealer_location: dealerLocation,
+      district: params.district || dealerLocation,
+      state: params.state,
+      pin_code: params.pin_code,
+    });
+    warranty = {
+      id: nextId('warranties'),
+      serial_id: serial.id,
+      customer_id: customer.id,
+      dealer_id: dealer ? dealer.id : null,
+      purchase_date: purchaseDate,
+      invoice_no: null,
+      expiry_date: expiry,
+      motor_expiry_date: motor,
+      electrical_expiry_date: electrical,
+      photo_product_url: null,
+      photo_serial_url: null,
+      photo_card_url: null,
+      status: 'active',
+      manual_verified: false,
+      manual_verified_by: null,
+      manual_verified_at: null,
+      transferred_from_customer_id: null,
+      transfer_reason: null,
+      transfer_date: null,
+      transfer_history: [],
+      created_at: nowIso(),
+    };
+    db.warranties.push(warranty);
+    serial.status = 'registered';
+    logActivity(
+      params.actor_name || customer.name,
+      params.created_via === 'phone' ? 'customer_care' : 'customer',
+      `Auto-verified warranty during complaint registration for ${serialNo}`,
+      'warranty',
+      warranty.id
+    );
+  }
+
+  if (warranty.status !== 'active' || warranty.expiry_date < todayIso()) {
+    throw new HttpError(409, 'Warranty has expired — no new complaint can be registered');
+  }
+  const existing = db.complaints.find(
+    (c) => c.serial_id === serial.id && OPEN_STATUSES.includes(c.status)
+  );
+  if (existing) {
+    throw new HttpError(409, 'An open complaint already exists for this serial', {
+      code: 'DUPLICATE_COMPLAINT',
+      existing_complaint_no: existing.complaint_no,
+      existing_status: existing.status,
+    });
+  }
+
+  let centreId: number | null = null;
+  let band = 'local';
+  const effectivePin = String(params.pin_code || customer.pin_code || '').trim();
+  const pinGeo = effectivePin ? lookupPinGeo(effectivePin) : null;
+  if (effectivePin) {
+    const mapping = db.pinMappings.find((m) => {
+      if (!m.active || m.pin_code !== effectivePin) return false;
+      const ce = db.centres.find((c) => c.id === m.centre_id);
+      return Boolean(ce && ce.active);
+    });
+    if (mapping) {
+      centreId = mapping.centre_id;
+      band = mapping.distance_band;
+    }
+  }
+
+  const resolvedHouse = params.house || customer.house || null;
+  const resolvedArea = params.area || pinGeo?.area || customer.area || null;
+  const resolvedCity = params.city || pinGeo?.city || customer.city || null;
+  const resolvedDistrict = params.district || pinGeo?.district || customer.district || null;
+  const resolvedState = params.state || pinGeo?.state || customer.state || null;
+  const resolvedServiceAddress =
+    (params.service_address && String(params.service_address).trim()) ||
+    [resolvedHouse, resolvedArea, resolvedCity, resolvedDistrict, resolvedState, effectivePin]
+      .filter(Boolean)
+      .join(', ') ||
+    null;
+
+  const now = Date.now();
+  const hours = slaHoursForBand(band);
+  const complaint: Complaint = {
+    id: nextId('complaints'),
+    complaint_no: nextComplaintNo(),
+    serial_id: serial.id,
+    warranty_id: warranty.id,
+    customer_id: customer.id,
+    centre_id: centreId,
+    technician_id: null,
+    problem_id: params.problem_id ? Number(params.problem_id) : null,
+    problem_text: params.problem_text || null,
+    media_urls: Array.isArray(params.media_urls) ? params.media_urls : [],
+    status: centreId ? 'centre_assigned' : 'registered',
+    sla_deadline: new Date(now + hours * 3600 * 1000).toISOString(),
+    sla_hours: hours,
+    distance_band: band,
+    house: resolvedHouse,
+    area: resolvedArea,
+    city: resolvedCity,
+    district: resolvedDistrict,
+    state: resolvedState,
+    pin_code: effectivePin || null,
+    service_address: resolvedServiceAddress,
+    no_spare_reason: null,
+    created_at: new Date(now).toISOString(),
+    closed_at: null,
+    delay_reason: null,
+    cancel_reason: null,
+    reopen_reason: null,
+    happy_code_hash: null,
+    happy_code_attempts: 0,
+    happy_code_blocked_until: null,
+    alternate_mobile: null,
+    alternate_mobile_history: [],
+    created_via: params.created_via || 'website',
+  };
+  db.complaints.push(complaint);
+
+  const actor = params.actor_name || 'Customer';
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: complaint.id,
+    step: 'Registered',
+    note: 'Complaint registered',
+    actor_name: actor,
+    created_at: nowIso(),
+  });
+  if (centreId) {
+    db.complaintEvents.push({
+      id: nextId('complaint_events'),
+      complaint_id: complaint.id,
+      step: 'Centre Assigned',
+      note: 'Centre auto-assigned from PIN mapping',
+      actor_name: 'System',
+      created_at: nowIso(),
+    });
+  } else {
+    db.alerts.push({
+      id: nextId('alerts'),
+      type: 'unassigned',
+      title: `Unassigned complaint ${complaint.complaint_no} (PIN ${complaint.pin_code || '—'})`,
+      related_type: 'complaint',
+      related_id: complaint.id,
+      is_read: false,
+      created_at: nowIso(),
+    });
+  }
+
+  notifyCustomer(
+    complaint,
+    'Registered',
+    `Your complaint ${complaint.complaint_no} is registered with LUMOVIR.`
+  );
+  logActivity(
+    actor,
+    complaint.created_via === 'website' ? 'customer' : 'staff',
+    `Complaint ${complaint.complaint_no} registered`,
+    'complaint',
+    complaint.id
+  );
+  return complaint;
+}
+
+export function getWarehouseStock(partId: number): WarehouseStock {
+  let row = db.warehouseStock.find((w) => w.part_id === partId);
+  if (!row) {
+    row = { part_id: partId, good_qty: 0, defective_qty: 0 };
+    db.warehouseStock.push(row);
+  }
+  return row;
+}
+
+export function adjustWarehouseStock(params: {
+  part_id: number;
+  good_delta?: number | null;
+  defective_delta?: number | null;
+  good_qty?: number | null;
+  defective_qty?: number | null;
+  reason?: string | null;
+  actor_name: string;
+  actor_role: string;
+}): WarehouseStock {
+  const part = db.parts.find((p) => p.id === Number(params.part_id));
+  if (!part) throw new HttpError(404, 'Part not found');
+  const stock = getWarehouseStock(part.id);
+  const oldSummary = `Good:${stock.good_qty}, Def:${stock.defective_qty}`;
+
+  if (params.good_delta !== undefined && params.good_delta !== null && params.good_delta !== 0) {
+    const nextGood = stock.good_qty + Number(params.good_delta);
+    if (nextGood < 0) throw new HttpError(400, 'Warehouse Good stock cannot go below 0');
+    stock.good_qty = nextGood;
+  } else if (params.good_qty !== undefined && params.good_qty !== null) {
+    const nextGood = Number(params.good_qty);
+    if (nextGood < 0) throw new HttpError(400, 'Warehouse Good stock cannot go below 0');
+    stock.good_qty = nextGood;
+  }
+
+  if (
+    params.defective_delta !== undefined &&
+    params.defective_delta !== null &&
+    params.defective_delta !== 0
+  ) {
+    const nextDef = stock.defective_qty + Number(params.defective_delta);
+    if (nextDef < 0) throw new HttpError(400, 'Warehouse Defective stock cannot go below 0');
+    stock.defective_qty = nextDef;
+  } else if (params.defective_qty !== undefined && params.defective_qty !== null) {
+    const nextDef = Number(params.defective_qty);
+    if (nextDef < 0) throw new HttpError(400, 'Warehouse Defective stock cannot go below 0');
+    stock.defective_qty = nextDef;
+  }
+
+  logActivity(
+    params.actor_name,
+    params.actor_role,
+    `Warehouse stock adjusted for ${part.code || part.name} (${params.reason || 'Manual adjustment'})`,
+    'warehouse_stock',
+    part.id,
+    oldSummary,
+    `Good:${stock.good_qty}, Def:${stock.defective_qty}`
+  );
+  return stock;
+}
+
+export function getCentreStock(centreId: number, partId: number): CentreStock {
+  let row = db.centreStock.find((c) => c.centre_id === centreId && c.part_id === partId);
+  if (!row) {
+    row = {
+      centre_id: centreId,
+      part_id: partId,
+      good_qty: 0,
+      defective_qty: 0,
+      good_received: 0,
+      good_issued_tech: 0,
+      defective_received_tech: 0,
+      defective_returned_owner: 0,
+    };
+    db.centreStock.push(row);
+  }
+  return row;
+}
+
+export function getTechnicianStock(
+  technicianId: number,
+  centreId: number,
+  partId: number
+): TechnicianStock {
+  let row = db.techStock.find(
+    (t) => t.technician_id === technicianId && t.part_id === partId
+  );
+  if (!row) {
+    row = {
+      technician_id: technicianId,
+      centre_id: centreId,
+      part_id: partId,
+      good_qty: 0,
+      good_received: 0,
+      defective_qty: 0,
+      defective_handed_back: 0,
+    };
+    db.techStock.push(row);
+  }
+  return row;
+}
+
+export function usePartOnJob(
+  complaint: Complaint,
+  partId: number,
+  qty: number,
+  usedBy: string,
+  technicianId?: number | null,
+  opts?: {
+    collect_defective?: boolean;
+    submit_defective_to_centre?: boolean;
+  }
+): void {
+  if (!partId || !qty) return;
+  const q = Number(qty);
+  if (!Number.isInteger(q) || q <= 0) {
+    throw new HttpError(400, 'qty must be a positive whole number');
+  }
+  if (complaint.centre_id === null) {
+    throw new HttpError(
+      400,
+      'Complaint has no service centre assigned — parts cannot be used yet'
+    );
+  }
+  const part = db.parts.find((p) => p.id === partId);
+  const techId = technicianId ?? complaint.technician_id ?? null;
+  const techRow = techId ? getTechnicianStock(techId, complaint.centre_id, partId) : null;
+  const centreStock = getCentreStock(complaint.centre_id, partId);
+  let consumedFrom = 'Centre Good Stock';
+  if (techRow && techRow.good_qty >= q) {
+    techRow.good_qty -= q;
+    consumedFrom = 'Technician Held Stock';
+  } else {
+    if (centreStock.good_qty < q) {
+      throw new HttpError(
+        400,
+        `Insufficient Good stock for "${part?.name || `Part #${partId}`}" (${centreStock.good_qty} available at centre)`
+      );
+    }
+    centreStock.good_qty -= q;
+  }
+
+  const collectDef = Boolean(opts?.collect_defective);
+  const submitToCentre = collectDef && opts?.submit_defective_to_centre !== false;
+  if (collectDef) {
+    if (submitToCentre || !techRow) {
+      centreStock.defective_qty += q;
+      centreStock.defective_received_tech += q;
+      if (techRow) techRow.defective_handed_back += q;
+    } else {
+      techRow.defective_qty = (techRow.defective_qty || 0) + q;
+    }
+  }
+
+  db.partUsages.push({
+    id: nextId('part_usages'),
+    complaint_id: complaint.id,
+    part_id: partId,
+    qty: q,
+    used_by: usedBy,
+    technician_id: techId,
+    defective_collected: collectDef,
+    defective_submitted_to_centre: submitToCentre || (collectDef && !techRow),
+    created_at: nowIso(),
+  });
+
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: complaint.id,
+    step: 'Spare Part Replaced',
+    note:
+      `${q}x ${part?.name || `Part #${partId}`} used from ${consumedFrom}` +
+      (collectDef
+        ? submitToCentre || !techRow
+          ? ' · Defective collected & submitted to Centre Stock'
+          : ' · Defective collected by technician (pending centre handback)'
+        : ''),
+    actor_name: usedBy,
+    created_at: nowIso(),
+  });
+}
+
+export function generateHappyCodeFor(complaint: Complaint): string {
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  complaint.happy_code_hash = hashOtp(code);
+  complaint.happy_code_attempts = 0;
+  complaint.happy_code_blocked_until = null;
+  db.plainHappyCodes.set(complaint.id, code);
+  return code;
+}
+
+export function verifyHappyCode(complaint: Complaint, code: string): { ok: boolean; msg: string } {
+  const now = Date.now();
+  if (
+    complaint.happy_code_blocked_until &&
+    now < new Date(complaint.happy_code_blocked_until).getTime()
+  ) {
+    return { ok: false, msg: 'Happy Code is temporarily blocked after 3 wrong attempts' };
+  }
+  if (!complaint.happy_code_hash) {
+    return { ok: false, msg: 'No Happy Code generated for this complaint' };
+  }
+  if (verifyOtpHash(String(code), complaint.happy_code_hash)) {
+    complaint.happy_code_attempts = 0;
+    complaint.happy_code_blocked_until = null;
+    return { ok: true, msg: 'verified' };
+  }
+  complaint.happy_code_attempts = (complaint.happy_code_attempts || 0) + 1;
+  if (complaint.happy_code_attempts >= 3) {
+    complaint.happy_code_blocked_until = new Date(now + 30 * 60 * 1000).toISOString();
+    return { ok: false, msg: '3 wrong attempts — Happy Code blocked for 30 minutes' };
+  }
+  return { ok: false, msg: `Wrong Happy Code (${complaint.happy_code_attempts}/3 attempts)` };
+}
+
+export function submitServiceReport(
+  complaint: Complaint,
+  params: {
+    problem_found: string;
+    work_done: string;
+    remarks?: string | null;
+    completion_datetime?: string | null;
+    entered_by: string;
+    entered_by_role: string;
+    technician_id?: number | null;
+    no_spare_reason?: string | null;
+    parts?: Array<{
+      part_id: number;
+      qty?: number;
+      collect_defective?: boolean;
+      submit_defective_to_centre?: boolean;
+    }> | null;
+  }
+): { complaint: Complaint; code: string } {
+  if (complaint.status === 'closed' || complaint.status === 'cancelled') {
+    throw new HttpError(409, 'Complaint is already closed/cancelled');
+  }
+  if (params.no_spare_reason && String(params.no_spare_reason).trim()) {
+    complaint.no_spare_reason = String(params.no_spare_reason).trim();
+  }
+  const problemFound = String(params.problem_found || '').trim();
+  const workDone = String(params.work_done || '').trim();
+  if (!problemFound || !workDone) {
+    throw new HttpError(400, 'Problem found and work done are required to submit a service report');
+  }
+  const existing = db.serviceReports.find((r) => r.complaint_id === complaint.id);
+  const completionDt = params.completion_datetime || nowIso();
+  if (existing) {
+    existing.problem_found = problemFound;
+    existing.work_done = workDone;
+    existing.remarks = params.remarks || null;
+    existing.completion_datetime = completionDt;
+    existing.entered_by = params.entered_by;
+    existing.entered_by_role = params.entered_by_role;
+  } else {
+    db.serviceReports.push({
+      id: nextId('service_reports'),
+      complaint_id: complaint.id,
+      problem_found: problemFound,
+      work_done: workDone,
+      remarks: params.remarks || null,
+      completion_datetime: completionDt,
+      entered_by: params.entered_by,
+      entered_by_role: params.entered_by_role,
+      created_at: nowIso(),
+    });
+  }
+  if (params.parts && Array.isArray(params.parts)) {
+    for (const item of params.parts) {
+      usePartOnJob(
+        complaint,
+        Number(item.part_id),
+        Number(item.qty || 1),
+        params.entered_by,
+        params.technician_id ?? complaint.technician_id ?? null,
+        {
+          collect_defective: item.collect_defective,
+          submit_defective_to_centre: item.submit_defective_to_centre,
+        }
+      );
+    }
+  }
+  complaint.status = 'service_completed';
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: complaint.id,
+    step: 'Service Completed',
+    note: params.work_done || '',
+    actor_name: params.entered_by,
+    created_at: nowIso(),
+  });
+  const code = generateHappyCodeFor(complaint);
+  notifyCustomer(
+    complaint,
+    'Service Completed',
+    `Service completed for ${complaint.complaint_no}. Your 6-digit Happy Code is ${code}. Share only after satisfactory service.`
+  );
+  logActivity(
+    params.entered_by,
+    params.entered_by_role,
+    `Service report submitted for ${complaint.complaint_no}`,
+    'complaint',
+    complaint.id
+  );
+  return { complaint, code };
+}
+
+export function recomputePendingPaymentForComplaint(complaint: Complaint): Payment | null {
+  const pay = db.payments.find((p) => p.complaint_id === complaint.id && p.status === 'pending');
+  if (!pay || !complaint.centre_id) return null;
+  const split = computePaymentSplit(complaint.centre_id, complaint.distance_band, complaint.technician_id);
+  pay.centre_id = complaint.centre_id;
+  pay.amount = split.gross_amount;
+  pay.gross_amount = split.gross_amount;
+  pay.technician_id = split.technician_id;
+  pay.technician_deduction = 0;
+  pay.net_centre_amount = split.gross_amount;
+  if (pay.tech_payout_status !== 'paid') {
+    pay.tech_payout_status = split.technician_id ? 'pending' : 'na';
+  }
+  return pay;
+}
+
+export function createPaymentOnClosure(complaint: Complaint): Payment | null {
+  const existing = db.payments.find((p) => p.complaint_id === complaint.id);
+  if (existing) return existing;
+  if (!complaint.centre_id) return null;
+  const warranty = complaint.warranty_id
+    ? db.warranties.find((w) => w.id === complaint.warranty_id)
+    : null;
+  if (!warranty || warranty.status !== 'active') return null;
+  const split = computePaymentSplit(
+    complaint.centre_id,
+    complaint.distance_band,
+    complaint.technician_id
+  );
+  const payment: Payment = {
+    id: nextId('payments'),
+    complaint_id: complaint.id,
+    centre_id: complaint.centre_id,
+    amount: split.gross_amount,
+    gross_amount: split.gross_amount,
+    technician_id: split.technician_id,
+    technician_deduction: 0,
+    net_centre_amount: split.gross_amount,
+    tech_payout_status: split.technician_id ? 'pending' : 'na',
+    tech_payment_mode: null,
+    tech_reference_id: null,
+    tech_paid_at: null,
+    status: 'pending',
+    mode: null,
+    reference_id: null,
+    approved_by: null,
+    paid_by: null,
+    is_demo_sample: false,
+    created_at: nowIso(),
+  };
+  db.payments.push(payment);
+  return payment;
+}
+
+export function verifyHappyCodeAndClose(
+  complaint: Complaint,
+  code: string,
+  actorName: string,
+  actorRole: string
+): { complaint: Complaint; payment: Payment | null } {
+  const { ok, msg } = verifyHappyCode(complaint, code);
+  if (!ok) {
+    if (complaint.happy_code_attempts >= 3 && complaint.happy_code_blocked_until) {
+      db.alerts.push({
+        id: nextId('alerts'),
+        type: 'happy_code_failure',
+        title: `Happy Code failure on ${complaint.complaint_no}`,
+        related_type: 'complaint',
+        related_id: complaint.id,
+        is_read: false,
+        created_at: nowIso(),
+      });
+    }
+    throw new HttpError(400, msg);
+  }
+  complaint.status = 'closed';
+  complaint.closed_at = nowIso();
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: complaint.id,
+    step: 'Closed',
+    note: 'Happy Code verified',
+    actor_name: actorName,
+    created_at: nowIso(),
+  });
+  const payment = createPaymentOnClosure(complaint);
+  notifyCustomer(
+    complaint,
+    'Closed',
+    `Your complaint ${complaint.complaint_no} is closed. Thank you for choosing LUMOVIR.`
+  );
+  logActivity(
+    actorName,
+    actorRole,
+    `Happy Code verified, complaint ${complaint.complaint_no} closed`,
+    'complaint',
+    complaint.id
+  );
+  return { complaint, payment };
+}
+
+export function runSlaCheck(): number {
+  const now = Date.now();
+  let created = 0;
+  for (const c of db.complaints) {
+    if (!OPEN_STATUSES.includes(c.status)) continue;
+    if (!c.sla_deadline || new Date(c.sla_deadline).getTime() >= now) continue;
+    const exists = db.alerts.some((a) => a.type === 'sla_overrun' && a.related_id === c.id);
+    if (!exists) {
+      db.alerts.push({
+        id: nextId('alerts'),
+        type: 'sla_overrun',
+        title: `SLA overrun: ${c.complaint_no}`,
+        related_type: 'complaint',
+        related_id: c.id,
+        is_read: false,
+        created_at: nowIso(),
+      });
+      created += 1;
+    }
+  }
+  return created;
+}
+
+export function centreRating(centreId: number, monthStr?: string) {
+  const now = new Date();
+  let year = now.getUTCFullYear();
+  let mon = now.getUTCMonth() + 1;
+  if (monthStr && /^\d{4}-\d{2}$/.test(monthStr)) {
+    const parts = monthStr.split('-').map(Number);
+    year = parts[0];
+    mon = parts[1];
+  }
+  const start = new Date(Date.UTC(year, mon - 1, 1)).toISOString();
+  const end = new Date(Date.UTC(mon === 12 ? year + 1 : year, mon === 12 ? 0 : mon, 1)).toISOString();
+
+  const fb = db.feedback.filter(
+    (f) => f.centre_id === centreId && f.created_at >= start && f.created_at < end
+  );
+  const feedbackScore = fb.length
+    ? (fb.reduce((s, f) => s + f.stars, 0) / fb.length / 5) * 100
+    : 50.0;
+
+  const closed = db.complaints.filter(
+    (c) =>
+      c.centre_id === centreId &&
+      c.status === 'closed' &&
+      c.closed_at &&
+      c.closed_at >= start &&
+      c.closed_at < end
+  );
+  const resolutionScore = closed.length
+    ? (closed.filter((c) => c.closed_at && c.sla_deadline && c.closed_at <= c.sla_deadline).length /
+        closed.length) *
+      100
+    : 100.0;
+
+  const pendingCount = db.complaints.filter(
+    (c) =>
+      c.centre_id === centreId &&
+      ['registered', 'centre_assigned', 'technician_assigned', 'in_progress', 'reopened'].includes(
+        c.status
+      )
+  ).length;
+  const totalCount = db.complaints.filter((c) => c.centre_id === centreId).length;
+  const pendingScore =
+    totalCount === 0 ? 100.0 : Math.max(0.0, 100.0 - (pendingCount / Math.max(totalCount, 1)) * 100);
+
+  const returns = db.challans.filter(
+    (ch) =>
+      ch.centre_id === centreId &&
+      ch.type === 'return' &&
+      ch.created_at >= start &&
+      ch.created_at < end
+  );
+  const returnScore = returns.length
+    ? (returns.filter((r) => r.status === 'received' || r.status === 'confirmed').length /
+        returns.length) *
+      100
+    : 100.0;
+
+  const totalScore =
+    Math.round(
+      (feedbackScore * 0.4 +
+        resolutionScore * 0.25 +
+        pendingScore * 0.2 +
+        returnScore * 0.15) *
+        100
+    ) / 100;
+  const grade = totalScore >= 90 ? 'A' : totalScore >= 75 ? 'B' : 'C';
+
+  return {
+    centre_id: centreId,
+    month: `${String(year).padStart(4, '0')}-${String(mon).padStart(2, '0')}`,
+    feedback_score: Math.round(feedbackScore * 100) / 100,
+    resolution_time_score: Math.round(resolutionScore * 100) / 100,
+    pending_complaints_score: Math.round(pendingScore * 100) / 100,
+    spare_parts_return_score: Math.round(returnScore * 100) / 100,
+    score: totalScore,
+    grade,
+  };
+}
+
+// ---------- Data Backup & Restore (SRD §26) ----------
+export function createBackupSnapshot(
+  actorName: string,
+  type: 'daily_auto' | 'manual' = 'manual'
+): BackupSnapshot {
+  const payload = {
+    products: db.products,
+    ranges: db.ranges,
+    models: db.models,
+    serialBatches: db.serialBatches,
+    serials: db.serials,
+    dealers: db.dealers,
+    centres: db.centres,
+    pinMappings: db.pinMappings,
+    customers: db.customers,
+    warranties: db.warranties,
+    problems: db.problems,
+    complaints: db.complaints,
+    serviceReports: db.serviceReports,
+    parts: db.parts,
+    warehouseStock: db.warehouseStock,
+    centreStock: db.centreStock,
+    techStock: db.techStock,
+    stockRequests: db.stockRequests,
+    challans: db.challans,
+    replacements: db.replacements,
+    payments: db.payments,
+    feedback: db.feedback,
+  };
+  const json = JSON.stringify(payload);
+  const checksum = 'sha256:' + crypto.createHash('sha256').update(json).digest('hex').slice(0, 20);
+  const id = nextId('backups');
+  const d = todayIso().replace(/-/g, '');
+  const snap: BackupSnapshot = {
+    id,
+    backup_no: `BKP-${d}-${String(id).padStart(3, '0')}`,
+    type,
+    status: 'completed',
+    size_kb: Math.max(12, Math.ceil(Buffer.byteLength(json, 'utf8') / 1024)),
+    checksum,
+    record_counts: {
+      products: db.products.length,
+      serials: db.serials.length,
+      warranties: db.warranties.length,
+      complaints: db.complaints.length,
+      payments: db.payments.length,
+    },
+    created_by: actorName,
+    last_restore_test_at: null,
+    snapshot_json: json,
+    created_at: nowIso(),
+  };
+  db.backups.push(snap);
+  logActivity(
+    actorName,
+    'owner',
+    `Created ${type === 'manual' ? 'manual' : 'daily automated'} backup ${snap.backup_no}`,
+    'backup',
+    snap.id
+  );
+  return snap;
+}
+
+export function simulateBackupFailure(actorName: string): BackupSnapshot {
+  const id = nextId('backups');
+  const d = todayIso().replace(/-/g, '');
+  const snap: BackupSnapshot = {
+    id,
+    backup_no: `BKP-${d}-ERR${String(id).padStart(2, '0')}`,
+    type: 'daily_auto',
+    status: 'failed',
+    size_kb: 0,
+    checksum: 'failed',
+    record_counts: {},
+    created_by: actorName,
+    last_restore_test_at: null,
+    snapshot_json: '',
+    created_at: nowIso(),
+  };
+  db.backups.push(snap);
+  db.alerts.push({
+    id: nextId('alerts'),
+    type: 'backup_failure',
+    title: `Backup failed: ${snap.backup_no}`,
+    related_type: 'backup',
+    related_id: snap.id,
+    is_read: false,
+    created_at: nowIso(),
+  });
+  logActivity(actorName, 'owner', `Backup failure recorded (${snap.backup_no})`, 'backup', snap.id);
+  return snap;
+}
+
+export function verifyBackupSnapshot(id: number, actorName: string): BackupSnapshot {
+  const snap = db.backups.find((b) => b.id === id);
+  if (!snap) throw new HttpError(404, 'Backup snapshot not found');
+  if (snap.status === 'failed') {
+    throw new HttpError(409, 'Failed backup snapshot cannot be verified');
+  }
+  snap.status = 'verified';
+  snap.last_restore_test_at = nowIso();
+  logActivity(
+    actorName,
+    'owner',
+    `Verified backup restore integrity for ${snap.backup_no}`,
+    'backup',
+    snap.id
+  );
+  return snap;
+}
+
+export function restoreBackupSnapshot(
+  id: number,
+  reason: string,
+  actorName: string
+): BackupSnapshot {
+  if (!reason || !reason.trim()) {
+    throw new HttpError(400, 'reason is compulsory for backup restore');
+  }
+  const snap = db.backups.find((b) => b.id === id);
+  if (!snap) throw new HttpError(404, 'Backup snapshot not found');
+  if (snap.status === 'failed') {
+    throw new HttpError(409, 'Cannot restore from a failed backup snapshot');
+  }
+  snap.status = 'verified';
+  snap.last_restore_test_at = nowIso();
+  logActivity(
+    actorName,
+    'owner',
+    `Restored snapshot ${snap.backup_no}`,
+    'backup',
+    snap.id,
+    null,
+    reason.trim()
+  );
+  return snap;
+}
+
+// ---------- V2 Single-Page Catalog, Atomic Batches & 6-Step Spare Parts Flow ----------
+export function createCatalogProduct(
+  params: {
+    code: string;
+    name: string;
+    default_warranty_months?: number;
+    motor_warranty_months?: number | null;
+    electrical_warranty_months?: number | null;
+    active?: boolean;
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+): Product {
+  const code = String(params.code || '').trim().toUpperCase();
+  const name = String(params.name || '').trim();
+  if (!/^[A-Z]{2}$/.test(code)) {
+    throw new HttpError(400, 'Product code must be exactly 2 uppercase letters (e.g. CF, BL)');
+  }
+  if (!name) {
+    throw new HttpError(400, 'Product name is required');
+  }
+  if (db.products.some((p) => p.code.toUpperCase() === code)) {
+    throw new HttpError(409, `Product code ${code} already exists and cannot be reused`);
+  }
+  const p: Product = {
+    id: nextId('products'),
+    code,
+    name,
+    default_warranty_months: Number(params.default_warranty_months ?? 24),
+    motor_warranty_months: params.motor_warranty_months ? Number(params.motor_warranty_months) : null,
+    electrical_warranty_months: params.electrical_warranty_months
+      ? Number(params.electrical_warranty_months)
+      : null,
+    active: params.active !== false,
+  };
+  db.products.push(p);
+  logActivity(actorName, actorRole, `Created Product ${p.name} (${p.code})`, 'product', p.id);
+  return p;
+}
+
+export function createCatalogRange(
+  params: {
+    product_id: number;
+    code: string;
+    name: string;
+    active?: boolean;
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+): ProductRange {
+  const product = db.products.find((p) => p.id === Number(params.product_id));
+  if (!product) throw new HttpError(404, 'Product not found');
+  const code = String(params.code || '').trim().toUpperCase();
+  const name = String(params.name || '').trim();
+  if (!/^[A-Z]{2}$/.test(code)) {
+    throw new HttpError(400, 'Range code must be exactly 2 uppercase letters (e.g. PR, SG, DL)');
+  }
+  if (!name) {
+    throw new HttpError(400, 'Range name is required');
+  }
+  if (db.ranges.some((r) => r.product_id === product.id && r.code === code)) {
+    throw new HttpError(409, `Range code ${code} already exists under ${product.name}`);
+  }
+  const conflicting = db.ranges.find(
+    (r) => r.code === code && r.name.toLowerCase() !== name.toLowerCase()
+  );
+  if (conflicting) {
+    throw new HttpError(
+      409,
+      `Range code ${code} is already assigned to "${conflicting.name}" and cannot be reused`
+    );
+  }
+  const range: ProductRange = {
+    id: nextId('ranges'),
+    product_id: product.id,
+    code,
+    name,
+    active: params.active !== false,
+    created_at: nowIso(),
+  };
+  db.ranges.push(range);
+  logActivity(
+    actorName,
+    actorRole,
+    `Created Range ${range.name} (${range.code}) under ${product.name}`,
+    'range',
+    range.id
+  );
+  return range;
+}
+
+export function createCatalogModel(
+  params: {
+    product_id: number;
+    range_id?: number | null;
+    series?: string | null;
+    code: string;
+    name: string;
+    size?: string | null;
+    colour?: string | null;
+    warranty_months?: number | null;
+    motor_warranty_months?: number | null;
+    electrical_warranty_months?: number | null;
+    active?: boolean;
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+): ProductModel {
+  const product = db.products.find((p) => p.id === Number(params.product_id));
+  if (!product) throw new HttpError(404, 'Product not found');
+
+  let range: ProductRange | undefined;
+  if (params.range_id) {
+    range = db.ranges.find(
+      (r) => r.id === Number(params.range_id) && r.product_id === product.id
+    );
+    if (!range) throw new HttpError(404, 'Range not found under selected Product');
+  } else if (params.series) {
+    const sc = String(params.series).trim().toUpperCase();
+    range = db.ranges.find((r) => r.product_id === product.id && r.code === sc);
+    if (!range) {
+      throw new HttpError(404, `Range ${sc} not found under ${product.name}`);
+    }
+  } else {
+    throw new HttpError(400, 'range_id is required to create a Model');
+  }
+
+  const code = String(params.code || '').trim().toUpperCase();
+  const name = String(params.name || '').trim();
+  if (!/^[A-Z0-9]{2,12}$/.test(code)) {
+    throw new HttpError(
+      400,
+      'Model code must be 2–12 uppercase letters/digits (e.g. BCF, AURA)'
+    );
+  }
+  if (!name) {
+    throw new HttpError(400, 'Model name is required');
+  }
+  if (db.models.some((m) => m.code.toUpperCase() === code)) {
+    throw new HttpError(409, `Model code ${code} already exists and cannot be reused`);
+  }
+
+  const model: ProductModel = {
+    id: nextId('models'),
+    product_id: product.id,
+    range_id: range.id,
+    code,
+    name,
+    series: range.code,
+    size: params.size ? String(params.size).trim() : null,
+    colour: params.colour ? String(params.colour).trim() : null,
+    warranty_months: params.warranty_months ? Number(params.warranty_months) : null,
+    motor_warranty_months: params.motor_warranty_months
+      ? Number(params.motor_warranty_months)
+      : null,
+    electrical_warranty_months: params.electrical_warranty_months
+      ? Number(params.electrical_warranty_months)
+      : null,
+    active: params.active !== false,
+  };
+  db.models.push(model);
+  logActivity(
+    actorName,
+    actorRole,
+    `Created Model ${model.name} (${model.code}) under ${product.code}/${range.code}`,
+    'model',
+    model.id
+  );
+  return model;
+}
+
+export function createModelSparePart(
+  params: {
+    model_id: number;
+    name: string;
+    initial_good_qty?: number;
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+): Part {
+  const model = db.models.find((m) => m.id === Number(params.model_id));
+  if (!model) throw new HttpError(404, 'Model not found');
+  const name = String(params.name || '').trim();
+  if (!name) throw new HttpError(400, 'Spare part name is required');
+  const initGood = Math.max(0, Number(params.initial_good_qty || 0));
+  if (!Number.isInteger(initGood)) {
+    throw new HttpError(400, 'initial_good_qty must be a whole number');
+  }
+
+  // Brief Section 4 & 5: Spare parts are quantity-only per Model (NO code, NO serial, NO barcode)
+  const part: Part = {
+    id: nextId('parts'),
+    model_id: model.id,
+    code: null,
+    name,
+    category: null,
+    unit: 'pcs',
+  };
+  db.parts.push(part);
+  db.warehouseStock.push({ part_id: part.id, good_qty: initGood, defective_qty: 0 });
+  for (const c of db.centres) {
+    getCentreStock(c.id, part.id);
+  }
+  logActivity(
+    actorName,
+    actorRole,
+    `Created Spare Part "${part.name}" for ${model.name} (Warehouse Good: ${initGood})`,
+    'part',
+    part.id
+  );
+  return part;
+}
+
+export function generateSerialBatchAtomic(
+  params: {
+    model_id: number;
+    quantity: number;
+    mfg_date?: string | null;
+    series?: string | null;
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+): { batch: SerialBatch; serials: string[]; seq_start: number; seq_end: number } {
+  const quantity = Number(params.quantity);
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 10000) {
+    throw new HttpError(400, 'quantity must be an integer between 1 and 10000');
+  }
+  const model = db.models.find((m) => m.id === Number(params.model_id));
+  if (!model) throw new HttpError(404, 'Model not found');
+  if (!model.active) {
+    throw new HttpError(409, `Model ${model.name} is inactive — serials cannot be generated`);
+  }
+  const product = db.products.find((p) => p.id === model.product_id);
+  if (product && !product.active) {
+    throw new HttpError(409, `Product ${product.name} is inactive — serials cannot be generated`);
+  }
+  const range = model.range_id ? db.ranges.find((r) => r.id === model.range_id) : null;
+  const series = String(range?.code || params.series || model.series || 'PR').toUpperCase();
+  const mfgDate = params.mfg_date ? String(params.mfg_date) : todayIso();
+  const mfgYymmdd = formatMfgYymmdd(mfgDate);
+
+  let seqRow = db.serialSequences.find(
+    (s) => s.model_id === model.id && s.series === series && s.mfg_yymmdd === mfgYymmdd
+  );
+  if (!seqRow) {
+    seqRow = { model_id: model.id, series, mfg_yymmdd: mfgYymmdd, last_seq: 0 };
+    db.serialSequences.push(seqRow);
+  }
+
+  // Atomic range allocation with global UNIQUE(serial_no) verification prior to mutation
+  const existingSet = new Set(db.serials.map((s) => s.serial_no));
+  const candidates: Array<{ seq: number; serial_no: string }> = [];
+  let cursor = seqRow.last_seq;
+  while (candidates.length < quantity) {
+    cursor += 1;
+    const candidate = formatSerialNo(model, series, mfgDate, cursor);
+    if (existingSet.has(candidate)) {
+      continue;
+    }
+    existingSet.add(candidate);
+    candidates.push({ seq: cursor, serial_no: candidate });
+  }
+
+  const seqStart = candidates[0].seq;
+  const seqEnd = candidates[candidates.length - 1].seq;
+  const batchNo = nextBatchNo();
+  const batch: SerialBatch = {
+    id: nextId('serial_batches'),
+    batch_no: batchNo,
+    model_id: model.id,
+    range_id: model.range_id,
+    series,
+    mfg_date: mfgDate,
+    quantity,
+    seq_start: seqStart,
+    seq_end: seqEnd,
+    created_by: actorName,
+    created_at: nowIso(),
+  };
+
+  // Commit atomically
+  seqRow.last_seq = seqEnd;
+  db.serialBatches.push(batch);
+  const createdAt = nowIso();
+  const serials: string[] = [];
+  for (const item of candidates) {
+    db.serials.push({
+      id: nextId('serials'),
+      serial_no: item.serial_no,
+      model_id: model.id,
+      series,
+      batch_id: batch.id,
+      mfg_date: mfgDate,
+      status: 'active',
+      cancel_reason: null,
+      created_at: createdAt,
+    });
+    serials.push(item.serial_no);
+  }
+
+  logActivity(
+    actorName,
+    actorRole,
+    `Generated batch ${batchNo} (${quantity} serials: ${String(seqStart).padStart(6, '0')}–${String(seqEnd).padStart(6, '0')})`,
+    'serial_batch',
+    batch.id
+  );
+  return { batch, serials, seq_start: seqStart, seq_end: seqEnd };
+}
+
+export function buildOemSerialsRows(batchId?: number | null): {
+  headers: string[];
+  rows: (string | number)[][];
+} {
+  const headers = ['Serial No', 'Product', 'Range', 'Model', 'Batch No', 'Mfg Date'];
+  const filtered = db.serials.filter((s) => !batchId || s.batch_id === batchId);
+  const rows = filtered.map((s) => {
+    const model = db.models.find((m) => m.id === s.model_id);
+    const product = model ? db.products.find((p) => p.id === model.product_id) : null;
+    const range = model?.range_id
+      ? db.ranges.find((r) => r.id === model.range_id)
+      : db.ranges.find((r) => r.product_id === model?.product_id && r.code === s.series);
+    const batch = s.batch_id ? db.serialBatches.find((b) => b.id === s.batch_id) : null;
+    return [
+      s.serial_no,
+      product ? `${product.name} (${product.code})` : '',
+      range ? `${range.name} (${range.code})` : s.series,
+      model ? `${model.name} (${model.code})` : '',
+      batch?.batch_no || '',
+      s.mfg_date || '',
+    ];
+  });
+  return { headers, rows };
+}
+
+export function issueGoodToCentre(params: {
+  part_id: number;
+  centre_id: number;
+  qty: number;
+  request_id?: number | null;
+  actor_name: string;
+  actor_role: string;
+}) {
+  const qty = Number(params.qty);
+  if (!Number.isInteger(qty) || qty <= 0) {
+    throw new HttpError(400, 'qty must be a positive whole number');
+  }
+  const part = db.parts.find((p) => p.id === Number(params.part_id));
+  if (!part) throw new HttpError(404, 'Spare part not found');
+  const centre = db.centres.find((c) => c.id === Number(params.centre_id));
+  if (!centre) throw new HttpError(404, 'Service centre not found');
+
+  const wh = getWarehouseStock(part.id);
+  if (wh.good_qty < qty) {
+    throw new HttpError(400, `Insufficient Warehouse Good stock (${wh.good_qty} available)`);
+  }
+
+  wh.good_qty -= qty;
+  const cs = getCentreStock(centre.id, part.id);
+  cs.good_qty += qty;
+  cs.good_received += qty;
+
+  let reqObj = params.request_id
+    ? db.stockRequests.find((r) => r.id === Number(params.request_id)) || null
+    : null;
+  let challan = reqObj
+    ? db.challans.find((c) => c.related_request_id === reqObj!.id && c.type === 'transfer') || null
+    : null;
+
+  if (reqObj) {
+    reqObj.status = 'received';
+    reqObj.qty = qty;
+  }
+  if (challan) {
+    challan.qty_good = qty;
+    challan.status = 'received';
+  } else {
+    challan = {
+      id: nextId('challans'),
+      challan_no: nextChallanNo(),
+      type: 'transfer',
+      centre_id: centre.id,
+      part_id: part.id,
+      qty_good: qty,
+      qty_defective: 0,
+      status: 'received',
+      related_request_id: reqObj ? reqObj.id : null,
+      created_by: params.actor_name,
+      revision_history: [],
+      created_at: nowIso(),
+    };
+    db.challans.push(challan);
+  }
+
+  logActivity(
+    params.actor_name,
+    params.actor_role,
+    `Issued ${qty} Good "${part.name}" to ${centre.name}`,
+    'centre_stock',
+    part.id
+  );
+  return { warehouse: wh, centre_stock: cs, challan, request: reqObj };
+}
+
+export function issueGoodToTechnician(params: {
+  centre_id: number;
+  technician_id: number;
+  part_id: number;
+  qty: number;
+  actor_name: string;
+  actor_role: string;
+}) {
+  const qty = Number(params.qty);
+  if (!Number.isInteger(qty) || qty <= 0) {
+    throw new HttpError(400, 'qty must be a positive whole number');
+  }
+  const part = db.parts.find((p) => p.id === Number(params.part_id));
+  if (!part) throw new HttpError(404, 'Spare part not found');
+  const tech = db.staffUsers.find(
+    (u) => u.id === Number(params.technician_id) && u.role === 'technician'
+  );
+  if (!tech || tech.centre_id !== Number(params.centre_id)) {
+    throw new HttpError(404, 'Technician not found in this Service Centre');
+  }
+  const cs = getCentreStock(Number(params.centre_id), part.id);
+  if (cs.good_qty < qty) {
+    throw new HttpError(400, `Insufficient Centre Good stock (${cs.good_qty} available)`);
+  }
+
+  cs.good_qty -= qty;
+  cs.good_issued_tech += qty;
+  const ts = getTechnicianStock(tech.id, Number(params.centre_id), part.id);
+  ts.good_qty += qty;
+  ts.good_received += qty;
+
+  logActivity(
+    params.actor_name,
+    params.actor_role,
+    `Centre issued ${qty} Good "${part.name}" to ${tech.name}`,
+    'tech_stock',
+    part.id
+  );
+  return { centre_stock: cs, tech_stock: ts };
+}
+
+export function technicianReturnDefective(params: {
+  technician_id: number;
+  centre_id: number;
+  part_id: number;
+  qty: number;
+  complaint_id?: number | null;
+  actor_name: string;
+  actor_role: string;
+}) {
+  const qty = Number(params.qty);
+  if (!Number.isInteger(qty) || qty <= 0) {
+    throw new HttpError(400, 'qty must be a positive whole number');
+  }
+  const part = db.parts.find((p) => p.id === Number(params.part_id));
+  if (!part) throw new HttpError(404, 'Spare part not found');
+  const ts = getTechnicianStock(Number(params.technician_id), Number(params.centre_id), part.id);
+  if (ts.good_qty < qty) {
+    throw new HttpError(
+      400,
+      `Technician holds only ${ts.good_qty} Good "${part.name}" to consume and return defective`
+    );
+  }
+  const cs = getCentreStock(Number(params.centre_id), part.id);
+
+  ts.good_qty -= qty;
+  ts.defective_handed_back += qty;
+  cs.defective_qty += qty;
+  cs.defective_received_tech += qty;
+
+  if (params.complaint_id) {
+    const comp = db.complaints.find((c) => c.id === Number(params.complaint_id));
+    if (comp) {
+      db.partUsages.push({
+        id: nextId('part_usages'),
+        complaint_id: comp.id,
+        part_id: part.id,
+        qty,
+        used_by: params.actor_name,
+        created_at: nowIso(),
+      });
+    }
+  }
+
+  logActivity(
+    params.actor_name,
+    params.actor_role,
+    `Technician returned ${qty} Defective "${part.name}" to Centre`,
+    'tech_stock',
+    part.id
+  );
+  return { tech_stock: ts, centre_stock: cs };
+}
+
+export function receiveCollectedDefectiveFromTech(params: {
+  centre_id: number;
+  technician_id: number;
+  part_id: number;
+  qty: number;
+  actor_name: string;
+  actor_role: string;
+}) {
+  const qty = Number(params.qty);
+  if (!Number.isInteger(qty) || qty <= 0) {
+    throw new HttpError(400, 'qty must be a positive whole number');
+  }
+  const part = db.parts.find((p) => p.id === Number(params.part_id));
+  if (!part) throw new HttpError(404, 'Spare part not found');
+  const tech = db.staffUsers.find(
+    (u) => u.id === Number(params.technician_id) && u.role === 'technician'
+  );
+  if (!tech || tech.centre_id !== Number(params.centre_id)) {
+    throw new HttpError(404, 'Technician not found in this Service Centre');
+  }
+  const ts = getTechnicianStock(tech.id, Number(params.centre_id), part.id);
+  const cs = getCentreStock(Number(params.centre_id), part.id);
+  const pendingDef = ts.defective_qty || 0;
+  if (pendingDef >= qty) {
+    ts.defective_qty = pendingDef - qty;
+    ts.defective_handed_back += qty;
+    cs.defective_qty += qty;
+    cs.defective_received_tech += qty;
+  } else if (ts.good_qty >= qty) {
+    ts.good_qty -= qty;
+    ts.defective_handed_back += qty;
+    cs.defective_qty += qty;
+    cs.defective_received_tech += qty;
+  } else {
+    throw new HttpError(
+      400,
+      `Technician has ${pendingDef} pending defective and ${ts.good_qty} good "${part.name}" to hand back`
+    );
+  }
+  logActivity(
+    params.actor_name,
+    params.actor_role,
+    `Centre received ${qty} Defective "${part.name}" from ${tech.name}`,
+    'centre_stock',
+    part.id
+  );
+  return { tech_stock: ts, centre_stock: cs };
+}
+
+export function centreReturnDefectiveToOwner(params: {
+  centre_id: number;
+  part_id: number;
+  qty: number;
+  actor_name: string;
+  actor_role: string;
+}) {
+  const qty = Number(params.qty);
+  if (!Number.isInteger(qty) || qty <= 0) {
+    throw new HttpError(400, 'qty must be a positive whole number');
+  }
+  const part = db.parts.find((p) => p.id === Number(params.part_id));
+  if (!part) throw new HttpError(404, 'Spare part not found');
+  const centre = db.centres.find((c) => c.id === Number(params.centre_id));
+  if (!centre) throw new HttpError(404, 'Service centre not found');
+
+  const cs = getCentreStock(centre.id, part.id);
+  if (cs.defective_qty < qty) {
+    throw new HttpError(
+      400,
+      `Insufficient Centre Defective stock (${cs.defective_qty} available to return)`
+    );
+  }
+
+  cs.defective_qty -= qty;
+  cs.defective_returned_owner += qty;
+  const wh = getWarehouseStock(part.id);
+  wh.defective_qty += qty;
+
+  const challan = {
+    id: nextId('challans'),
+    challan_no: nextChallanNo(),
+    type: 'return' as const,
+    centre_id: centre.id,
+    part_id: part.id,
+    qty_good: 0,
+    qty_defective: qty,
+    status: 'confirmed',
+    related_request_id: null,
+    created_by: params.actor_name,
+    revision_history: [],
+    created_at: nowIso(),
+  };
+  db.challans.push(challan);
+
+  logActivity(
+    params.actor_name,
+    params.actor_role,
+    `${centre.name} returned ${qty} Defective "${part.name}" to Owner`,
+    'challan',
+    challan.id
+  );
+  return { centre_stock: cs, warehouse: wh, challan };
+}
+
+// ---------- Centre-Scoped PIN Management, Complaint Auto-Sync & Payment Summaries ----------
+
+export function normalizePinCode(raw: unknown): string {
+  const pin = String(raw || '').trim();
+  if (!/^\d{6}$/.test(pin)) {
+    throw new HttpError(400, `Invalid PIN code "${pin}" — must be a 6-digit numeric PIN`);
+  }
+  return pin;
+}
+
+export function syncComplaintsByPinRouting(params?: {
+  targetPin?: string | null;
+  unassignIfUnmapped?: boolean;
+  actorName?: string;
+  actorRole?: string;
+}): { synced: number; updated_ids: number[] } {
+  const targetPin = params?.targetPin ? String(params.targetPin).trim() : null;
+  const unassignIfUnmapped = Boolean(params?.unassignIfUnmapped);
+  const actorName = params?.actorName || 'System';
+  const actorRole = params?.actorRole || 'owner';
+  const updatedIds: number[] = [];
+
+  for (const c of db.complaints) {
+    const pin = String(c.pin_code || '').trim();
+    if (!pin) continue;
+    if (targetPin && pin !== targetPin) continue;
+
+    const isOpen = OPEN_STATUSES.includes(c.status);
+    if (!isOpen) continue;
+
+    const mapping = db.pinMappings.find((m) => {
+      if (!m.active || m.pin_code !== pin) return false;
+      const ce = db.centres.find((x) => x.id === m.centre_id);
+      return Boolean(ce && ce.active);
+    });
+
+    if (mapping) {
+      const targetCentre = db.centres.find((x) => x.id === mapping.centre_id);
+      const band = mapping.distance_band;
+      const hours = slaHoursForBand(band);
+      const createdMs = new Date(c.created_at).getTime() || Date.now();
+      const changedCentre = c.centre_id !== mapping.centre_id;
+      const changedBand = c.distance_band !== band;
+
+      if (changedCentre || (c.centre_id === mapping.centre_id && c.status === 'registered')) {
+        if (changedCentre && c.technician_id) {
+          c.technician_id = null;
+        }
+        c.centre_id = mapping.centre_id;
+        if (c.status === 'registered' || (changedCentre && c.status === 'technician_assigned')) {
+          c.status = 'centre_assigned';
+        }
+        c.distance_band = band;
+        c.sla_hours = hours;
+        c.sla_deadline = new Date(createdMs + hours * 3600 * 1000).toISOString();
+        db.complaintEvents.push({
+          id: nextId('complaint_events'),
+          complaint_id: c.id,
+          step: 'Centre Assigned',
+          note: `Auto-synced to ${targetCentre?.name || mapping.centre_id} via PIN ${pin} (${band})`,
+          actor_name: actorName,
+          created_at: nowIso(),
+        });
+        for (const al of db.alerts) {
+          if (al.type === 'unassigned' && al.related_id === c.id) {
+            al.is_read = true;
+          }
+        }
+        // Keep any still-pending payout in sync with updated centre, technician & distance rate
+        recomputePendingPaymentForComplaint(c);
+        updatedIds.push(c.id);
+      } else if (changedBand) {
+        c.distance_band = band;
+        c.sla_hours = hours;
+        c.sla_deadline = new Date(createdMs + hours * 3600 * 1000).toISOString();
+        recomputePendingPaymentForComplaint(c);
+        updatedIds.push(c.id);
+      }
+    } else if (
+      unassignIfUnmapped &&
+      c.centre_id !== null &&
+      (c.status === 'centre_assigned' || c.status === 'technician_assigned')
+    ) {
+      c.centre_id = null;
+      c.technician_id = null;
+      c.status = 'registered';
+      db.complaintEvents.push({
+        id: nextId('complaint_events'),
+        complaint_id: c.id,
+        step: 'Registered',
+        note: `PIN ${pin} removed from service centre — returned to Unassigned Queue`,
+        actor_name: actorName,
+        created_at: nowIso(),
+      });
+      updatedIds.push(c.id);
+    }
+  }
+
+  if (updatedIds.length > 0) {
+    logActivity(
+      actorName,
+      actorRole,
+      `PIN routing sync assigned/updated ${updatedIds.length} complaint(s)`,
+      'complaint',
+      updatedIds[0]
+    );
+  }
+  return { synced: updatedIds.length, updated_ids: updatedIds };
+}
+
+export function assignPinsToCentre(params: {
+  centre_id: number;
+  pin_codes: string | string[];
+  distance_band?: 'local' | 'outside' | 'far';
+  allow_move?: boolean;
+  actor_name: string;
+  actor_role: string;
+}): {
+  added: PinMapping[];
+  moved: PinMapping[];
+  updated: PinMapping[];
+  synced_complaints: number;
+} {
+  const centre = db.centres.find((c) => c.id === Number(params.centre_id));
+  if (!centre) throw new HttpError(404, 'Service Centre not found');
+
+  const band: 'local' | 'outside' | 'far' =
+    params.distance_band === 'outside' || params.distance_band === 'far'
+      ? params.distance_band
+      : 'local';
+
+  const rawList = Array.isArray(params.pin_codes)
+    ? params.pin_codes
+    : String(params.pin_codes || '')
+        .split(/[\s,;]+/)
+        .filter(Boolean);
+
+  if (rawList.length === 0) {
+    throw new HttpError(400, 'Enter at least one 6-digit PIN code');
+  }
+
+  const normalized = Array.from(new Set(rawList.map(normalizePinCode)));
+
+  // Pre-validate conflicts before mutating if allow_move is false
+  if (!params.allow_move) {
+    for (const pin of normalized) {
+      const existing = db.pinMappings.find((m) => m.pin_code === pin);
+      if (existing && existing.centre_id !== centre.id) {
+        const other = db.centres.find((c) => c.id === existing.centre_id);
+        throw new HttpError(
+          409,
+          `PIN ${pin} is already assigned to ${other?.name || 'another centre'}. Enable "Move if assigned elsewhere" or move it from that centre.`
+        );
+      }
+    }
+  }
+
+  const added: PinMapping[] = [];
+  const moved: PinMapping[] = [];
+  const updated: PinMapping[] = [];
+  let totalSynced = 0;
+
+  for (const pin of normalized) {
+    const existing = db.pinMappings.find((m) => m.pin_code === pin);
+    const geo = lookupPinGeo(pin);
+    if (existing) {
+      if (existing.centre_id === centre.id) {
+        existing.distance_band = band;
+        existing.city = geo?.city || existing.city || centre.city;
+        existing.district = geo?.district || existing.district || centre.district;
+        existing.state = geo?.state || existing.state || centre.state;
+        existing.area = geo?.area || existing.area || null;
+        existing.active = true;
+        updated.push(existing);
+      } else {
+        const oldCentre = db.centres.find((c) => c.id === existing.centre_id);
+        existing.centre_id = centre.id;
+        existing.distance_band = band;
+        existing.city = geo?.city || existing.city || centre.city;
+        existing.district = geo?.district || existing.district || centre.district;
+        existing.state = geo?.state || existing.state || centre.state;
+        existing.area = geo?.area || existing.area || null;
+        existing.active = true;
+        moved.push(existing);
+        logActivity(
+          params.actor_name,
+          params.actor_role,
+          `Moved PIN ${pin} from ${oldCentre?.name || existing.centre_id} to ${centre.name} (${band})`,
+          'pin_mapping',
+          existing.id
+        );
+      }
+    } else {
+      const row: PinMapping = {
+        id: nextId('pin_mappings'),
+        pin_code: pin,
+        centre_id: centre.id,
+        distance_band: band,
+        city: geo?.city || centre.city,
+        district: geo?.district || centre.district,
+        state: geo?.state || centre.state,
+        area: geo?.area || null,
+        active: true,
+      };
+      db.pinMappings.push(row);
+      added.push(row);
+      logActivity(
+        params.actor_name,
+        params.actor_role,
+        `Added PIN ${pin} (${band}) to ${centre.name}`,
+        'pin_mapping',
+        row.id
+      );
+    }
+    const res = syncComplaintsByPinRouting({
+      targetPin: pin,
+      actorName: params.actor_name,
+      actorRole: params.actor_role,
+    });
+    totalSynced += res.synced;
+  }
+
+  return { added, moved, updated, synced_complaints: totalSynced };
+}
+
+export function movePinToCentre(params: {
+  pin_id: number;
+  target_centre_id: number;
+  distance_band?: 'local' | 'outside' | 'far';
+  actor_name: string;
+  actor_role: string;
+}): { mapping: PinMapping; target_centre_name: string; synced_complaints: number } {
+  const m = db.pinMappings.find((x) => x.id === Number(params.pin_id));
+  if (!m) throw new HttpError(404, 'PIN mapping not found');
+  const target = db.centres.find((c) => c.id === Number(params.target_centre_id));
+  if (!target) throw new HttpError(404, 'Target Service Centre not found');
+  const prev = db.centres.find((c) => c.id === m.centre_id);
+
+  m.centre_id = target.id;
+  if (
+    params.distance_band === 'local' ||
+    params.distance_band === 'outside' ||
+    params.distance_band === 'far'
+  ) {
+    m.distance_band = params.distance_band;
+  }
+  m.active = true;
+
+  logActivity(
+    params.actor_name,
+    params.actor_role,
+    `Moved PIN ${m.pin_code} from ${prev?.name || 'previous centre'} to ${target.name}`,
+    'pin_mapping',
+    m.id
+  );
+
+  const sync = syncComplaintsByPinRouting({
+    targetPin: m.pin_code,
+    actorName: params.actor_name,
+    actorRole: params.actor_role,
+  });
+
+  return { mapping: m, target_centre_name: target.name, synced_complaints: sync.synced };
+}
+
+export function deletePinFromCentre(params: {
+  pin_id: number;
+  scoped_centre_id?: number | null;
+  actor_name: string;
+  actor_role: string;
+}): { deleted_pin: string; centre_id: number; synced_complaints: number } {
+  const idx = db.pinMappings.findIndex((x) => x.id === Number(params.pin_id));
+  if (idx === -1) throw new HttpError(404, 'PIN mapping not found');
+  const mapping = db.pinMappings[idx];
+
+  if (
+    params.scoped_centre_id !== undefined &&
+    params.scoped_centre_id !== null &&
+    mapping.centre_id !== params.scoped_centre_id
+  ) {
+    throw new HttpError(403, 'You can only remove PINs assigned to your own service centre');
+  }
+
+  const centre = db.centres.find((c) => c.id === mapping.centre_id);
+  const deletedPin = mapping.pin_code;
+  const centreId = mapping.centre_id;
+  db.pinMappings.splice(idx, 1);
+
+  logActivity(
+    params.actor_name,
+    params.actor_role,
+    `Deleted PIN ${deletedPin} from ${centre?.name || centreId}`,
+    'pin_mapping',
+    mapping.id
+  );
+
+  const sync = syncComplaintsByPinRouting({
+    targetPin: deletedPin,
+    unassignIfUnmapped: true,
+    actorName: params.actor_name,
+    actorRole: params.actor_role,
+  });
+
+  return { deleted_pin: deletedPin, centre_id: centreId, synced_complaints: sync.synced };
+}
+
+export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
+  const centres = scopedCentreId
+    ? db.centres.filter((c) => c.id === scopedCentreId)
+    : db.centres;
+
+  const by_centre = centres.map((ce) => {
+    const pays = db.payments.filter((p) => p.centre_id === ce.id);
+    const pending = pays.filter((p) => p.status === 'pending');
+    const approved = pays.filter((p) => p.status === 'approved');
+    const paid = pays.filter((p) => p.status === 'paid');
+    const pending_amount = pending.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+    const approved_amount = approved.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+    const paid_amount = paid.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+    const gross_total = pending_amount + approved_amount + paid_amount;
+    const balance_due = pending_amount + approved_amount;
+    const tech_pending_amount = pays
+      .filter((p) => p.technician_id && p.tech_payout_status === 'pending')
+      .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+    const tech_paid_amount = pays
+      .filter((p) => p.technician_id && p.tech_payout_status === 'paid')
+      .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+    const pins_count = db.pinMappings.filter((m) => m.centre_id === ce.id && m.active).length;
+    const open_complaints = db.complaints.filter(
+      (c) => c.centre_id === ce.id && OPEN_STATUSES.includes(c.status)
+    ).length;
+    const closed_complaints = db.complaints.filter(
+      (c) => c.centre_id === ce.id && c.status === 'closed'
+    ).length;
+
+    return {
+      centre_id: ce.id,
+      centre_name: ce.name,
+      city: ce.city,
+      pins_count,
+      open_complaints,
+      closed_complaints,
+      pending_count: pending.length,
+      pending_amount,
+      approved_count: approved.length,
+      approved_amount,
+      unpaid_count: pending.length + approved.length,
+      balance_due,
+      paid_count: paid.length,
+      paid_amount,
+      total_amount: gross_total,
+      gross_total,
+      technician_deduction_total: 0,
+      net_centre_total: gross_total,
+      tech_pending_amount,
+      tech_paid_amount,
+    };
+  });
+
+  const totalPending = by_centre.reduce((s, c) => s + c.pending_amount, 0);
+  const totalApproved = by_centre.reduce((s, c) => s + c.approved_amount, 0);
+  const totalPaid = by_centre.reduce((s, c) => s + c.paid_amount, 0);
+  const totalGross = by_centre.reduce((s, c) => s + c.gross_total, 0);
+
+  return {
+    pending_amount: totalPending,
+    approved_amount: totalApproved,
+    balance_due: totalPending + totalApproved,
+    paid_amount: totalPaid,
+    total_amount: totalGross,
+    gross_total: totalGross,
+    technician_deduction_total: 0,
+    net_centre_total: totalGross,
+    tech_pending_amount: by_centre.reduce((s, c) => s + c.tech_pending_amount, 0),
+    tech_paid_amount: by_centre.reduce((s, c) => s + c.tech_paid_amount, 0),
+    by_centre,
+  };
+}
+
+export interface CentreSettlementHistoryItem {
+  settlement_id: string;
+  paid_at: string;
+  centre_id: number;
+  centre_name: string;
+  complaints_count: number;
+  complaint_nos: string[];
+  payment_ids: number[];
+  total_amount: number;
+  mode: string;
+  reference_id: string;
+  paid_by: string;
+}
+
+export function settleCentrePayments(params: {
+  centre_id: number;
+  payment_ids?: number[] | null;
+  mode: string;
+  reference_id: string;
+  actor_name: string;
+  actor_role: string;
+}): {
+  settled_count: number;
+  total_amount: number;
+  settlement: CentreSettlementHistoryItem;
+} {
+  const centre = db.centres.find((c) => c.id === Number(params.centre_id));
+  if (!centre) throw new HttpError(404, 'Service Centre not found');
+  const mode = String(params.mode || '').trim();
+  const referenceId = String(params.reference_id || '').trim();
+  if (!mode || !referenceId) {
+    throw new HttpError(400, 'Payment mode and UTR / Reference ID are required');
+  }
+
+  const wantedIds =
+    Array.isArray(params.payment_ids) && params.payment_ids.length > 0
+      ? new Set(params.payment_ids.map(Number))
+      : null;
+
+  const targets = db.payments.filter(
+    (p) =>
+      p.centre_id === centre.id &&
+      (p.status === 'pending' || p.status === 'approved') &&
+      (!wantedIds || wantedIds.has(p.id))
+  );
+  if (targets.length === 0) {
+    throw new HttpError(409, 'No unpaid complaints found to settle for this Service Centre');
+  }
+
+  const complaintNos: string[] = [];
+  const paymentIds: number[] = [];
+  let totalAmount = 0;
+
+  for (const p of targets) {
+    const amt = p.gross_amount ?? p.amount;
+    p.amount = amt;
+    p.gross_amount = amt;
+    p.technician_deduction = 0;
+    p.net_centre_amount = amt;
+    p.status = 'paid';
+    p.mode = mode;
+    p.reference_id = referenceId;
+    p.approved_by = p.approved_by || params.actor_name;
+    p.paid_by = params.actor_name;
+    totalAmount += amt;
+    paymentIds.push(p.id);
+    const comp = db.complaints.find((c) => c.id === p.complaint_id);
+    if (comp?.complaint_no) complaintNos.push(comp.complaint_no);
+  }
+
+  const meta = {
+    payment_ids: paymentIds,
+    complaint_nos: complaintNos,
+    complaints_count: targets.length,
+    total_amount: totalAmount,
+    mode,
+    reference_id: referenceId,
+    paid_by: params.actor_name,
+  };
+  logActivity(
+    params.actor_name,
+    params.actor_role,
+    `Settled Rs.${totalAmount} to ${centre.name} for ${targets.length} complaint(s) (${mode} ${referenceId})`,
+    'centre_settlement',
+    centre.id,
+    JSON.stringify(meta),
+    centre.name
+  );
+  const lastLog = db.activityLog[db.activityLog.length - 1];
+  return {
+    settled_count: targets.length,
+    total_amount: totalAmount,
+    settlement: {
+      settlement_id: `SET-${lastLog.id}`,
+      paid_at: lastLog.created_at,
+      centre_id: centre.id,
+      centre_name: centre.name,
+      complaints_count: targets.length,
+      complaint_nos: complaintNos,
+      payment_ids: paymentIds,
+      total_amount: totalAmount,
+      mode,
+      reference_id: referenceId,
+      paid_by: params.actor_name,
+    },
+  };
+}
+
+export function getCentrePaymentHistory(scopedCentreId?: number | null): CentreSettlementHistoryItem[] {
+  const coveredPaymentIds = new Set<number>();
+  const items: CentreSettlementHistoryItem[] = [];
+
+  for (const act of db.activityLog) {
+    if (act.related_type !== 'centre_settlement') continue;
+    const cid = Number(act.related_id || 0);
+    if (scopedCentreId && cid !== scopedCentreId) continue;
+    try {
+      const meta = JSON.parse(act.old_value || '{}');
+      const ids = Array.isArray(meta.payment_ids) ? meta.payment_ids.map(Number) : [];
+      ids.forEach((id: number) => coveredPaymentIds.add(id));
+      const centre = db.centres.find((c) => c.id === cid);
+      items.push({
+        settlement_id: `SET-${act.id}`,
+        paid_at: act.created_at,
+        centre_id: cid,
+        centre_name: centre?.name || act.new_value || `Centre #${cid}`,
+        complaints_count: Number(meta.complaints_count || ids.length || 1),
+        complaint_nos: Array.isArray(meta.complaint_nos) ? meta.complaint_nos : [],
+        payment_ids: ids,
+        total_amount: Number(meta.total_amount || 0),
+        mode: String(meta.mode || '—'),
+        reference_id: String(meta.reference_id || '—'),
+        paid_by: String(meta.paid_by || act.actor_name || 'Owner'),
+      });
+    } catch {
+      // ignore malformed historical rows
+    }
+  }
+
+  // Group any legacy individual paid payments not yet part of a batch settlement
+  const legacyGroups = new Map<string, Payment[]>();
+  for (const p of db.payments) {
+    if (p.status !== 'paid') continue;
+    if (scopedCentreId && p.centre_id !== scopedCentreId) continue;
+    if (coveredPaymentIds.has(p.id)) continue;
+    const key = `${p.centre_id}::${p.mode || ''}::${p.reference_id || p.id}`;
+    const arr = legacyGroups.get(key) || [];
+    arr.push(p);
+    legacyGroups.set(key, arr);
+  }
+  for (const [, group] of legacyGroups.entries()) {
+    const first = group[0];
+    const centre = db.centres.find((c) => c.id === first.centre_id);
+    items.push({
+      settlement_id: `PAY-${first.id}`,
+      paid_at: first.created_at,
+      centre_id: first.centre_id,
+      centre_name: centre?.name || `Centre #${first.centre_id}`,
+      complaints_count: group.length,
+      complaint_nos: group
+        .map((p) => db.complaints.find((c) => c.id === p.complaint_id)?.complaint_no || `#${p.complaint_id}`),
+      payment_ids: group.map((p) => p.id),
+      total_amount: group.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+      mode: first.mode || 'Bank Transfer',
+      reference_id: first.reference_id || '—',
+      paid_by: first.paid_by || 'Owner',
+    });
+  }
+
+  return items.sort((a, b) => b.paid_at.localeCompare(a.paid_at));
+}
+
+

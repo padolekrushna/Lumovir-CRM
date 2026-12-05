@@ -2,8 +2,10 @@ import crypto from 'node:crypto';
 import { hashOtp, verifyOtpHash } from './auth.js';
 import {
   db,
+  formatMfgYymmdd,
   formatSerialNo,
   logActivity,
+  lookupPinGeo,
   nextBatchNo,
   nextChallanNo,
   nextComplaintNo,
@@ -152,10 +154,10 @@ export function doWarrantyRegister(
     files.photo_serial_url || files.photo_serial || data.photo_serial_url || data.photo_serial;
   const photoCard =
     files.photo_card_url || files.photo_card || data.photo_card_url || data.photo_card;
-  if (!photoProduct || !photoSerial || !photoCard) {
+  if (!photoSerial || !photoCard) {
     throw new HttpError(
       400,
-      '3 photos are compulsory: product photo, serial-label photo, warranty-card/invoice photo'
+      '2 photos are compulsory: serial-label photo and warranty-card/invoice photo'
     );
   }
 
@@ -179,15 +181,24 @@ export function doWarrantyRegister(
       id: nextId('customers'),
       name: String(data.customer_name || data.name || 'Customer').trim(),
       mobile,
-      house: data.house || null,
-      area: data.area || null,
-      city: data.city || null,
-      district: data.district || null,
-      state: data.state || null,
-      pin_code: data.pin_code || null,
+      house: data.house ? String(data.house).trim() : null,
+      area: data.area ? String(data.area).trim() : null,
+      city: data.city ? String(data.city).trim() : null,
+      district: data.district ? String(data.district).trim() : null,
+      state: data.state ? String(data.state).trim() : null,
+      pin_code: data.pin_code ? String(data.pin_code).trim() : null,
       created_at: nowIso(),
     };
     db.customers.push(customer);
+  } else {
+    const nextName = String(data.customer_name || data.name || '').trim();
+    if (nextName) customer.name = nextName;
+    if (data.pin_code) customer.pin_code = String(data.pin_code).trim();
+    if (data.city) customer.city = String(data.city).trim();
+    if (data.district) customer.district = String(data.district).trim();
+    if (data.state) customer.state = String(data.state).trim();
+    if (data.area) customer.area = String(data.area).trim();
+    if (data.house) customer.house = String(data.house).trim();
   }
 
   const warranty: Warranty = {
@@ -200,7 +211,7 @@ export function doWarrantyRegister(
     expiry_date: expiry,
     motor_expiry_date: motor,
     electrical_expiry_date: electrical,
-    photo_product_url: String(photoProduct),
+    photo_product_url: photoProduct ? String(photoProduct) : null,
     photo_serial_url: String(photoSerial),
     photo_card_url: String(photoCard),
     status: expiry < todayIso() ? 'expired' : 'active',
@@ -235,29 +246,22 @@ export function rateForBand(band: string | null): number {
   return 180;
 }
 
-export function techRateForBand(centre: Centre | undefined | null, band: string | null): number {
-  const gross = rateForBand(band);
-  const raw =
-    band === 'outside' || band === 'far'
-      ? (centre?.tech_fee_outside ?? 180)
-      : (centre?.tech_fee_local ?? 100);
-  return Math.max(0, Math.min(gross, Math.round(Number(raw) || 0)));
+export function techRateForBand(_centre: Centre | undefined | null, _band: string | null): number {
+  return 0;
 }
 
 export function computePaymentSplit(
-  centreId: number,
+  _centreId: number,
   band: string | null,
   technicianId: number | null
 ) {
-  const centre = db.centres.find((c) => c.id === centreId);
   const gross_amount = rateForBand(band);
-  const technician_deduction = technicianId ? techRateForBand(centre, band) : 0;
-  const net_centre_amount = gross_amount - technician_deduction;
+  // Zero deduction policy: 100% of complaint fee belongs to the Service Centre
   return {
     gross_amount,
     technician_id: technicianId,
-    technician_deduction,
-    net_centre_amount,
+    technician_deduction: 0,
+    net_centre_amount: gross_amount,
   };
 }
 
@@ -271,6 +275,7 @@ export function registerComplaint(params: {
   district?: string | null;
   state?: string | null;
   pin_code?: string | null;
+  service_address?: string | null;
   problem_id?: number | null;
   problem_text?: string | null;
   dealer_name?: string | null;
@@ -307,6 +312,16 @@ export function registerComplaint(params: {
       created_at: nowIso(),
     };
     db.customers.push(customer);
+  } else {
+    if (params.customer_name && String(params.customer_name).trim()) {
+      customer.name = String(params.customer_name).trim();
+    }
+    if (params.pin_code && String(params.pin_code).trim()) customer.pin_code = String(params.pin_code).trim();
+    if (params.city && String(params.city).trim()) customer.city = String(params.city).trim();
+    if (params.district && String(params.district).trim()) customer.district = String(params.district).trim();
+    if (params.state && String(params.state).trim()) customer.state = String(params.state).trim();
+    if (params.area && String(params.area).trim()) customer.area = String(params.area).trim();
+    if (params.house && String(params.house).trim()) customer.house = String(params.house).trim();
   }
 
   // SRD §8.2/8.3: If serial is valid & unregistered, allow complaint when Dealer Name, Location & Purchase Date are supplied (within warranty period)
@@ -385,6 +400,7 @@ export function registerComplaint(params: {
   let centreId: number | null = null;
   let band = 'local';
   const effectivePin = String(params.pin_code || customer.pin_code || '').trim();
+  const pinGeo = effectivePin ? lookupPinGeo(effectivePin) : null;
   if (effectivePin) {
     const mapping = db.pinMappings.find((m) => {
       if (!m.active || m.pin_code !== effectivePin) return false;
@@ -396,6 +412,18 @@ export function registerComplaint(params: {
       band = mapping.distance_band;
     }
   }
+
+  const resolvedHouse = params.house || customer.house || null;
+  const resolvedArea = params.area || pinGeo?.area || customer.area || null;
+  const resolvedCity = params.city || pinGeo?.city || customer.city || null;
+  const resolvedDistrict = params.district || pinGeo?.district || customer.district || null;
+  const resolvedState = params.state || pinGeo?.state || customer.state || null;
+  const resolvedServiceAddress =
+    (params.service_address && String(params.service_address).trim()) ||
+    [resolvedHouse, resolvedArea, resolvedCity, resolvedDistrict, resolvedState, effectivePin]
+      .filter(Boolean)
+      .join(', ') ||
+    null;
 
   const now = Date.now();
   const hours = slaHoursForBand(band);
@@ -414,12 +442,14 @@ export function registerComplaint(params: {
     sla_deadline: new Date(now + hours * 3600 * 1000).toISOString(),
     sla_hours: hours,
     distance_band: band,
-    house: params.house || customer.house,
-    area: params.area || customer.area,
-    city: params.city || customer.city,
-    district: params.district || customer.district,
-    state: params.state || customer.state,
-    pin_code: params.pin_code || customer.pin_code,
+    house: resolvedHouse,
+    area: resolvedArea,
+    city: resolvedCity,
+    district: resolvedDistrict,
+    state: resolvedState,
+    pin_code: effectivePin || null,
+    service_address: resolvedServiceAddress,
+    no_spare_reason: null,
     created_at: new Date(now).toISOString(),
     closed_at: null,
     delay_reason: null,
@@ -572,6 +602,7 @@ export function getTechnicianStock(
       part_id: partId,
       good_qty: 0,
       good_received: 0,
+      defective_qty: 0,
       defective_handed_back: 0,
     };
     db.techStock.push(row);
@@ -584,32 +615,77 @@ export function usePartOnJob(
   partId: number,
   qty: number,
   usedBy: string,
-  technicianId?: number | null
+  technicianId?: number | null,
+  opts?: {
+    collect_defective?: boolean;
+    submit_defective_to_centre?: boolean;
+  }
 ): void {
   if (!partId || !qty) return;
+  const q = Number(qty);
+  if (!Number.isInteger(q) || q <= 0) {
+    throw new HttpError(400, 'qty must be a positive whole number');
+  }
   if (complaint.centre_id === null) {
     throw new HttpError(
       400,
       'Complaint has no service centre assigned — parts cannot be used yet'
     );
   }
-  const techId = technicianId ?? null;
+  const part = db.parts.find((p) => p.id === partId);
+  const techId = technicianId ?? complaint.technician_id ?? null;
   const techRow = techId ? getTechnicianStock(techId, complaint.centre_id, partId) : null;
-  if (techRow && techRow.good_qty >= qty) {
-    techRow.good_qty -= qty;
+  const centreStock = getCentreStock(complaint.centre_id, partId);
+  let consumedFrom = 'Centre Good Stock';
+  if (techRow && techRow.good_qty >= q) {
+    techRow.good_qty -= q;
+    consumedFrom = 'Technician Held Stock';
   } else {
-    const stock = getCentreStock(complaint.centre_id, partId);
-    if (stock.good_qty < qty) {
-      throw new HttpError(400, `Insufficient Good stock for part ${partId} at centre`);
+    if (centreStock.good_qty < q) {
+      throw new HttpError(
+        400,
+        `Insufficient Good stock for "${part?.name || `Part #${partId}`}" (${centreStock.good_qty} available at centre)`
+      );
     }
-    stock.good_qty -= qty;
+    centreStock.good_qty -= q;
   }
+
+  const collectDef = Boolean(opts?.collect_defective);
+  const submitToCentre = collectDef && opts?.submit_defective_to_centre !== false;
+  if (collectDef) {
+    if (submitToCentre || !techRow) {
+      centreStock.defective_qty += q;
+      centreStock.defective_received_tech += q;
+      if (techRow) techRow.defective_handed_back += q;
+    } else {
+      techRow.defective_qty = (techRow.defective_qty || 0) + q;
+    }
+  }
+
   db.partUsages.push({
     id: nextId('part_usages'),
     complaint_id: complaint.id,
     part_id: partId,
-    qty,
+    qty: q,
     used_by: usedBy,
+    technician_id: techId,
+    defective_collected: collectDef,
+    defective_submitted_to_centre: submitToCentre || (collectDef && !techRow),
+    created_at: nowIso(),
+  });
+
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: complaint.id,
+    step: 'Spare Part Replaced',
+    note:
+      `${q}x ${part?.name || `Part #${partId}`} used from ${consumedFrom}` +
+      (collectDef
+        ? submitToCentre || !techRow
+          ? ' · Defective collected & submitted to Centre Stock'
+          : ' · Defective collected by technician (pending centre handback)'
+        : ''),
+    actor_name: usedBy,
     created_at: nowIso(),
   });
 }
@@ -657,17 +733,31 @@ export function submitServiceReport(
     entered_by: string;
     entered_by_role: string;
     technician_id?: number | null;
-    parts?: Array<{ part_id: number; qty?: number }> | null;
+    no_spare_reason?: string | null;
+    parts?: Array<{
+      part_id: number;
+      qty?: number;
+      collect_defective?: boolean;
+      submit_defective_to_centre?: boolean;
+    }> | null;
   }
 ): { complaint: Complaint; code: string } {
   if (complaint.status === 'closed' || complaint.status === 'cancelled') {
     throw new HttpError(409, 'Complaint is already closed/cancelled');
   }
+  if (params.no_spare_reason && String(params.no_spare_reason).trim()) {
+    complaint.no_spare_reason = String(params.no_spare_reason).trim();
+  }
+  const problemFound = String(params.problem_found || '').trim();
+  const workDone = String(params.work_done || '').trim();
+  if (!problemFound || !workDone) {
+    throw new HttpError(400, 'Problem found and work done are required to submit a service report');
+  }
   const existing = db.serviceReports.find((r) => r.complaint_id === complaint.id);
   const completionDt = params.completion_datetime || nowIso();
   if (existing) {
-    existing.problem_found = params.problem_found;
-    existing.work_done = params.work_done;
+    existing.problem_found = problemFound;
+    existing.work_done = workDone;
     existing.remarks = params.remarks || null;
     existing.completion_datetime = completionDt;
     existing.entered_by = params.entered_by;
@@ -676,8 +766,8 @@ export function submitServiceReport(
     db.serviceReports.push({
       id: nextId('service_reports'),
       complaint_id: complaint.id,
-      problem_found: params.problem_found,
-      work_done: params.work_done,
+      problem_found: problemFound,
+      work_done: workDone,
       remarks: params.remarks || null,
       completion_datetime: completionDt,
       entered_by: params.entered_by,
@@ -692,7 +782,11 @@ export function submitServiceReport(
         Number(item.part_id),
         Number(item.qty || 1),
         params.entered_by,
-        params.technician_id ?? null
+        params.technician_id ?? complaint.technician_id ?? null,
+        {
+          collect_defective: item.collect_defective,
+          submit_defective_to_centre: item.submit_defective_to_centre,
+        }
       );
     }
   }
@@ -729,11 +823,10 @@ export function recomputePendingPaymentForComplaint(complaint: Complaint): Payme
   pay.amount = split.gross_amount;
   pay.gross_amount = split.gross_amount;
   pay.technician_id = split.technician_id;
-  pay.technician_deduction = split.technician_deduction;
-  pay.net_centre_amount = split.net_centre_amount;
+  pay.technician_deduction = 0;
+  pay.net_centre_amount = split.gross_amount;
   if (pay.tech_payout_status !== 'paid') {
-    pay.tech_payout_status =
-      split.technician_id && split.technician_deduction > 0 ? 'pending' : 'na';
+    pay.tech_payout_status = split.technician_id ? 'pending' : 'na';
   }
   return pay;
 }
@@ -758,10 +851,9 @@ export function createPaymentOnClosure(complaint: Complaint): Payment | null {
     amount: split.gross_amount,
     gross_amount: split.gross_amount,
     technician_id: split.technician_id,
-    technician_deduction: split.technician_deduction,
-    net_centre_amount: split.net_centre_amount,
-    tech_payout_status:
-      split.technician_id && split.technician_deduction > 0 ? 'pending' : 'na',
+    technician_deduction: 0,
+    net_centre_amount: split.gross_amount,
+    tech_payout_status: split.technician_id ? 'pending' : 'na',
     tech_payment_mode: null,
     tech_reference_id: null,
     tech_paid_at: null,
@@ -1303,10 +1395,13 @@ export function generateSerialBatchAtomic(
   const range = model.range_id ? db.ranges.find((r) => r.id === model.range_id) : null;
   const series = String(range?.code || params.series || model.series || 'PR').toUpperCase();
   const mfgDate = params.mfg_date ? String(params.mfg_date) : todayIso();
+  const mfgYymmdd = formatMfgYymmdd(mfgDate);
 
-  let seqRow = db.serialSequences.find((s) => s.model_id === model.id && s.series === series);
+  let seqRow = db.serialSequences.find(
+    (s) => s.model_id === model.id && s.series === series && s.mfg_yymmdd === mfgYymmdd
+  );
   if (!seqRow) {
-    seqRow = { model_id: model.id, series, last_seq: 0 };
+    seqRow = { model_id: model.id, series, mfg_yymmdd: mfgYymmdd, last_seq: 0 };
     db.serialSequences.push(seqRow);
   }
 
@@ -1559,6 +1654,55 @@ export function technicianReturnDefective(params: {
   return { tech_stock: ts, centre_stock: cs };
 }
 
+export function receiveCollectedDefectiveFromTech(params: {
+  centre_id: number;
+  technician_id: number;
+  part_id: number;
+  qty: number;
+  actor_name: string;
+  actor_role: string;
+}) {
+  const qty = Number(params.qty);
+  if (!Number.isInteger(qty) || qty <= 0) {
+    throw new HttpError(400, 'qty must be a positive whole number');
+  }
+  const part = db.parts.find((p) => p.id === Number(params.part_id));
+  if (!part) throw new HttpError(404, 'Spare part not found');
+  const tech = db.staffUsers.find(
+    (u) => u.id === Number(params.technician_id) && u.role === 'technician'
+  );
+  if (!tech || tech.centre_id !== Number(params.centre_id)) {
+    throw new HttpError(404, 'Technician not found in this Service Centre');
+  }
+  const ts = getTechnicianStock(tech.id, Number(params.centre_id), part.id);
+  const cs = getCentreStock(Number(params.centre_id), part.id);
+  const pendingDef = ts.defective_qty || 0;
+  if (pendingDef >= qty) {
+    ts.defective_qty = pendingDef - qty;
+    ts.defective_handed_back += qty;
+    cs.defective_qty += qty;
+    cs.defective_received_tech += qty;
+  } else if (ts.good_qty >= qty) {
+    ts.good_qty -= qty;
+    ts.defective_handed_back += qty;
+    cs.defective_qty += qty;
+    cs.defective_received_tech += qty;
+  } else {
+    throw new HttpError(
+      400,
+      `Technician has ${pendingDef} pending defective and ${ts.good_qty} good "${part.name}" to hand back`
+    );
+  }
+  logActivity(
+    params.actor_name,
+    params.actor_role,
+    `Centre received ${qty} Defective "${part.name}" from ${tech.name}`,
+    'centre_stock',
+    part.id
+  );
+  return { tech_stock: ts, centre_stock: cs };
+}
+
 export function centreReturnDefectiveToOwner(params: {
   centre_id: number;
   part_id: number;
@@ -1778,15 +1922,24 @@ export function assignPinsToCentre(params: {
 
   for (const pin of normalized) {
     const existing = db.pinMappings.find((m) => m.pin_code === pin);
+    const geo = lookupPinGeo(pin);
     if (existing) {
       if (existing.centre_id === centre.id) {
         existing.distance_band = band;
+        existing.city = geo?.city || existing.city || centre.city;
+        existing.district = geo?.district || existing.district || centre.district;
+        existing.state = geo?.state || existing.state || centre.state;
+        existing.area = geo?.area || existing.area || null;
         existing.active = true;
         updated.push(existing);
       } else {
         const oldCentre = db.centres.find((c) => c.id === existing.centre_id);
         existing.centre_id = centre.id;
         existing.distance_band = band;
+        existing.city = geo?.city || existing.city || centre.city;
+        existing.district = geo?.district || existing.district || centre.district;
+        existing.state = geo?.state || existing.state || centre.state;
+        existing.area = geo?.area || existing.area || null;
         existing.active = true;
         moved.push(existing);
         logActivity(
@@ -1803,6 +1956,10 @@ export function assignPinsToCentre(params: {
         pin_code: pin,
         centre_id: centre.id,
         distance_band: band,
+        city: geo?.city || centre.city,
+        district: geo?.district || centre.district,
+        state: geo?.state || centre.state,
+        area: geo?.area || null,
         active: true,
       };
       db.pinMappings.push(row);
@@ -1917,21 +2074,17 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
     const pending = pays.filter((p) => p.status === 'pending');
     const approved = pays.filter((p) => p.status === 'approved');
     const paid = pays.filter((p) => p.status === 'paid');
-    const pending_amount = pending.reduce((s, p) => s + p.amount, 0);
-    const approved_amount = approved.reduce((s, p) => s + p.amount, 0);
-    const paid_amount = paid.reduce((s, p) => s + p.amount, 0);
+    const pending_amount = pending.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+    const approved_amount = approved.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+    const paid_amount = paid.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
     const gross_total = pending_amount + approved_amount + paid_amount;
-    const technician_deduction_total = pays.reduce((s, p) => s + (p.technician_deduction ?? 0), 0);
-    const net_centre_total = pays.reduce(
-      (s, p) => s + (p.net_centre_amount ?? p.amount - (p.technician_deduction ?? 0)),
-      0
-    );
+    const balance_due = pending_amount + approved_amount;
     const tech_pending_amount = pays
-      .filter((p) => p.tech_payout_status === 'pending')
-      .reduce((s, p) => s + (p.technician_deduction ?? 0), 0);
+      .filter((p) => p.technician_id && p.tech_payout_status === 'pending')
+      .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
     const tech_paid_amount = pays
-      .filter((p) => p.tech_payout_status === 'paid')
-      .reduce((s, p) => s + (p.technician_deduction ?? 0), 0);
+      .filter((p) => p.technician_id && p.tech_payout_status === 'paid')
+      .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
     const pins_count = db.pinMappings.filter((m) => m.centre_id === ce.id && m.active).length;
     const open_complaints = db.complaints.filter(
       (c) => c.centre_id === ce.id && OPEN_STATUSES.includes(c.status)
@@ -1951,31 +2104,209 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
       pending_amount,
       approved_count: approved.length,
       approved_amount,
+      unpaid_count: pending.length + approved.length,
+      balance_due,
       paid_count: paid.length,
       paid_amount,
       total_amount: gross_total,
       gross_total,
-      technician_deduction_total,
-      net_centre_total,
+      technician_deduction_total: 0,
+      net_centre_total: gross_total,
       tech_pending_amount,
       tech_paid_amount,
-      tech_fee_local: ce.tech_fee_local ?? 100,
-      tech_fee_outside: ce.tech_fee_outside ?? 180,
     };
   });
 
+  const totalPending = by_centre.reduce((s, c) => s + c.pending_amount, 0);
+  const totalApproved = by_centre.reduce((s, c) => s + c.approved_amount, 0);
+  const totalPaid = by_centre.reduce((s, c) => s + c.paid_amount, 0);
+  const totalGross = by_centre.reduce((s, c) => s + c.gross_total, 0);
+
   return {
-    pending_amount: by_centre.reduce((s, c) => s + c.pending_amount, 0),
-    approved_amount: by_centre.reduce((s, c) => s + c.approved_amount, 0),
-    paid_amount: by_centre.reduce((s, c) => s + c.paid_amount, 0),
-    total_amount: by_centre.reduce((s, c) => s + c.total_amount, 0),
-    gross_total: by_centre.reduce((s, c) => s + c.gross_total, 0),
-    technician_deduction_total: by_centre.reduce((s, c) => s + c.technician_deduction_total, 0),
-    net_centre_total: by_centre.reduce((s, c) => s + c.net_centre_total, 0),
+    pending_amount: totalPending,
+    approved_amount: totalApproved,
+    balance_due: totalPending + totalApproved,
+    paid_amount: totalPaid,
+    total_amount: totalGross,
+    gross_total: totalGross,
+    technician_deduction_total: 0,
+    net_centre_total: totalGross,
     tech_pending_amount: by_centre.reduce((s, c) => s + c.tech_pending_amount, 0),
     tech_paid_amount: by_centre.reduce((s, c) => s + c.tech_paid_amount, 0),
     by_centre,
   };
+}
+
+export interface CentreSettlementHistoryItem {
+  settlement_id: string;
+  paid_at: string;
+  centre_id: number;
+  centre_name: string;
+  complaints_count: number;
+  complaint_nos: string[];
+  payment_ids: number[];
+  total_amount: number;
+  mode: string;
+  reference_id: string;
+  paid_by: string;
+}
+
+export function settleCentrePayments(params: {
+  centre_id: number;
+  payment_ids?: number[] | null;
+  mode: string;
+  reference_id: string;
+  actor_name: string;
+  actor_role: string;
+}): {
+  settled_count: number;
+  total_amount: number;
+  settlement: CentreSettlementHistoryItem;
+} {
+  const centre = db.centres.find((c) => c.id === Number(params.centre_id));
+  if (!centre) throw new HttpError(404, 'Service Centre not found');
+  const mode = String(params.mode || '').trim();
+  const referenceId = String(params.reference_id || '').trim();
+  if (!mode || !referenceId) {
+    throw new HttpError(400, 'Payment mode and UTR / Reference ID are required');
+  }
+
+  const wantedIds =
+    Array.isArray(params.payment_ids) && params.payment_ids.length > 0
+      ? new Set(params.payment_ids.map(Number))
+      : null;
+
+  const targets = db.payments.filter(
+    (p) =>
+      p.centre_id === centre.id &&
+      (p.status === 'pending' || p.status === 'approved') &&
+      (!wantedIds || wantedIds.has(p.id))
+  );
+  if (targets.length === 0) {
+    throw new HttpError(409, 'No unpaid complaints found to settle for this Service Centre');
+  }
+
+  const complaintNos: string[] = [];
+  const paymentIds: number[] = [];
+  let totalAmount = 0;
+
+  for (const p of targets) {
+    const amt = p.gross_amount ?? p.amount;
+    p.amount = amt;
+    p.gross_amount = amt;
+    p.technician_deduction = 0;
+    p.net_centre_amount = amt;
+    p.status = 'paid';
+    p.mode = mode;
+    p.reference_id = referenceId;
+    p.approved_by = p.approved_by || params.actor_name;
+    p.paid_by = params.actor_name;
+    totalAmount += amt;
+    paymentIds.push(p.id);
+    const comp = db.complaints.find((c) => c.id === p.complaint_id);
+    if (comp?.complaint_no) complaintNos.push(comp.complaint_no);
+  }
+
+  const meta = {
+    payment_ids: paymentIds,
+    complaint_nos: complaintNos,
+    complaints_count: targets.length,
+    total_amount: totalAmount,
+    mode,
+    reference_id: referenceId,
+    paid_by: params.actor_name,
+  };
+  logActivity(
+    params.actor_name,
+    params.actor_role,
+    `Settled Rs.${totalAmount} to ${centre.name} for ${targets.length} complaint(s) (${mode} ${referenceId})`,
+    'centre_settlement',
+    centre.id,
+    JSON.stringify(meta),
+    centre.name
+  );
+  const lastLog = db.activityLog[db.activityLog.length - 1];
+  return {
+    settled_count: targets.length,
+    total_amount: totalAmount,
+    settlement: {
+      settlement_id: `SET-${lastLog.id}`,
+      paid_at: lastLog.created_at,
+      centre_id: centre.id,
+      centre_name: centre.name,
+      complaints_count: targets.length,
+      complaint_nos: complaintNos,
+      payment_ids: paymentIds,
+      total_amount: totalAmount,
+      mode,
+      reference_id: referenceId,
+      paid_by: params.actor_name,
+    },
+  };
+}
+
+export function getCentrePaymentHistory(scopedCentreId?: number | null): CentreSettlementHistoryItem[] {
+  const coveredPaymentIds = new Set<number>();
+  const items: CentreSettlementHistoryItem[] = [];
+
+  for (const act of db.activityLog) {
+    if (act.related_type !== 'centre_settlement') continue;
+    const cid = Number(act.related_id || 0);
+    if (scopedCentreId && cid !== scopedCentreId) continue;
+    try {
+      const meta = JSON.parse(act.old_value || '{}');
+      const ids = Array.isArray(meta.payment_ids) ? meta.payment_ids.map(Number) : [];
+      ids.forEach((id: number) => coveredPaymentIds.add(id));
+      const centre = db.centres.find((c) => c.id === cid);
+      items.push({
+        settlement_id: `SET-${act.id}`,
+        paid_at: act.created_at,
+        centre_id: cid,
+        centre_name: centre?.name || act.new_value || `Centre #${cid}`,
+        complaints_count: Number(meta.complaints_count || ids.length || 1),
+        complaint_nos: Array.isArray(meta.complaint_nos) ? meta.complaint_nos : [],
+        payment_ids: ids,
+        total_amount: Number(meta.total_amount || 0),
+        mode: String(meta.mode || '—'),
+        reference_id: String(meta.reference_id || '—'),
+        paid_by: String(meta.paid_by || act.actor_name || 'Owner'),
+      });
+    } catch {
+      // ignore malformed historical rows
+    }
+  }
+
+  // Group any legacy individual paid payments not yet part of a batch settlement
+  const legacyGroups = new Map<string, Payment[]>();
+  for (const p of db.payments) {
+    if (p.status !== 'paid') continue;
+    if (scopedCentreId && p.centre_id !== scopedCentreId) continue;
+    if (coveredPaymentIds.has(p.id)) continue;
+    const key = `${p.centre_id}::${p.mode || ''}::${p.reference_id || p.id}`;
+    const arr = legacyGroups.get(key) || [];
+    arr.push(p);
+    legacyGroups.set(key, arr);
+  }
+  for (const [, group] of legacyGroups.entries()) {
+    const first = group[0];
+    const centre = db.centres.find((c) => c.id === first.centre_id);
+    items.push({
+      settlement_id: `PAY-${first.id}`,
+      paid_at: first.created_at,
+      centre_id: first.centre_id,
+      centre_name: centre?.name || `Centre #${first.centre_id}`,
+      complaints_count: group.length,
+      complaint_nos: group
+        .map((p) => db.complaints.find((c) => c.id === p.complaint_id)?.complaint_no || `#${p.complaint_id}`),
+      payment_ids: group.map((p) => p.id),
+      total_amount: group.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+      mode: first.mode || 'Bank Transfer',
+      reference_id: first.reference_id || '—',
+      paid_by: first.paid_by || 'Owner',
+    });
+  }
+
+  return items.sort((a, b) => b.paid_at.localeCompare(a.paid_at));
 }
 
 

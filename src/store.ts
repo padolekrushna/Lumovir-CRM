@@ -64,6 +64,7 @@ export interface Serial {
 export interface SerialSequence {
   model_id: number;
   series: string;
+  mfg_yymmdd: string;
   last_seq: number;
 }
 
@@ -94,11 +95,23 @@ export interface Centre {
   active: boolean;
 }
 
+export interface PinGeoInfo {
+  pin_code: string;
+  city: string;
+  district: string;
+  state: string;
+  area: string;
+}
+
 export interface PinMapping {
   id: number;
   pin_code: string;
   centre_id: number;
   distance_band: 'local' | 'outside' | 'far';
+  city?: string | null;
+  district?: string | null;
+  state?: string | null;
+  area?: string | null;
   active: boolean;
 }
 
@@ -111,6 +124,8 @@ export interface StaffUser {
   password_hash: string | null;
   role: 'owner' | 'centre_admin' | 'technician' | 'customer_care';
   centre_id: number | null;
+  specialization?: string | null;
+  joining_date?: string | null;
   is_blocked: boolean;
   totp_secret: string | null;
   created_at: string;
@@ -202,6 +217,8 @@ export interface Complaint {
   district: string | null;
   state: string | null;
   pin_code: string | null;
+  service_address?: string | null;
+  no_spare_reason?: string | null;
   created_at: string;
   closed_at: string | null;
   delay_reason: string | null;
@@ -242,6 +259,9 @@ export interface PartUsage {
   part_id: number;
   qty: number;
   used_by: string | null;
+  technician_id?: number | null;
+  defective_collected?: boolean;
+  defective_submitted_to_centre?: boolean;
   created_at: string;
 }
 
@@ -286,6 +306,7 @@ export interface TechnicianStock {
   part_id: number;
   good_qty: number;
   good_received: number;
+  defective_qty?: number;
   defective_handed_back: number;
 }
 
@@ -471,6 +492,13 @@ export function nextId(table: string): number {
   return n;
 }
 
+export function setCounter(table: string, maxId: number): void {
+  const cur = counters.get(table) || 0;
+  if (maxId > cur) {
+    counters.set(table, maxId);
+  }
+}
+
 export function nowIso(): string {
   return new Date().toISOString();
 }
@@ -479,18 +507,116 @@ export function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-export function formatSerialNo(model: ProductModel, series: string, mfgDate: string | null, seqNum: number): string {
-  const d = mfgDate ? new Date(mfgDate) : new Date();
+export const PIN_DIRECTORY: Record<string, Omit<PinGeoInfo, 'pin_code'>> = {
+  '414001': { city: 'Ahilyanagar', district: 'Ahilyanagar', state: 'Maharashtra', area: 'Station Road / Camp' },
+  '414002': { city: 'Ahilyanagar', district: 'Ahilyanagar', state: 'Maharashtra', area: 'Savedi / Pipeline Road' },
+  '414003': { city: 'Ahilyanagar', district: 'Ahilyanagar', state: 'Maharashtra', area: 'MIDC Ahilyanagar' },
+  '414201': { city: 'Shrigonda', district: 'Ahilyanagar', state: 'Maharashtra', area: 'Shrigonda Town' },
+  '411001': { city: 'Pune', district: 'Pune', state: 'Maharashtra', area: 'Pune Camp / MG Road' },
+  '411002': { city: 'Pune', district: 'Pune', state: 'Maharashtra', area: 'Kothrud / Deccan' },
+  '411005': { city: 'Pune', district: 'Pune', state: 'Maharashtra', area: 'Shivajinagar' },
+  '411014': { city: 'Pune', district: 'Pune', state: 'Maharashtra', area: 'Viman Nagar' },
+  '400001': { city: 'Mumbai', district: 'Mumbai', state: 'Maharashtra', area: 'Fort / GPO' },
+  '400002': { city: 'Mumbai', district: 'Mumbai', state: 'Maharashtra', area: 'Kalbadevi' },
+  '422001': { city: 'Nashik', district: 'Nashik', state: 'Maharashtra', area: 'Main Road / CBS' },
+  '422002': { city: 'Nashik', district: 'Nashik', state: 'Maharashtra', area: 'Panchavati' },
+  '413001': { city: 'Solapur', district: 'Solapur', state: 'Maharashtra', area: 'Station Road' },
+  '413512': { city: 'Latur', district: 'Latur', state: 'Maharashtra', area: 'MIDC Latur' },
+  '440001': { city: 'Nagpur', district: 'Nagpur', state: 'Maharashtra', area: 'Sitabuldi' },
+  '440002': { city: 'Nagpur', district: 'Nagpur', state: 'Maharashtra', area: 'Mahal' },
+  '431001': { city: 'Chhatrapati Sambhajinagar', district: 'Chhatrapati Sambhajinagar', state: 'Maharashtra', area: 'Kranti Chowk' },
+  '110001': { city: 'New Delhi', district: 'Central Delhi', state: 'Delhi', area: 'Connaught Place' },
+  '560001': { city: 'Bengaluru', district: 'Bengaluru Urban', state: 'Karnataka', area: 'MG Road' },
+};
+
+const PIN_PREFIX3_MAP: Record<string, { city: string; district: string; state: string; area: string }> = {
+  '414': { city: 'Ahilyanagar', district: 'Ahilyanagar', state: 'Maharashtra', area: 'Ahilyanagar Zone' },
+  '411': { city: 'Pune', district: 'Pune', state: 'Maharashtra', area: 'Pune Zone' },
+  '412': { city: 'Pune', district: 'Pune', state: 'Maharashtra', area: 'Pune Rural Zone' },
+  '400': { city: 'Mumbai', district: 'Mumbai', state: 'Maharashtra', area: 'Mumbai Metro' },
+  '422': { city: 'Nashik', district: 'Nashik', state: 'Maharashtra', area: 'Nashik Zone' },
+  '413': { city: 'Solapur', district: 'Solapur', state: 'Maharashtra', area: 'Solapur Zone' },
+  '440': { city: 'Nagpur', district: 'Nagpur', state: 'Maharashtra', area: 'Nagpur Zone' },
+  '431': { city: 'Chhatrapati Sambhajinagar', district: 'Chhatrapati Sambhajinagar', state: 'Maharashtra', area: 'Marathwada Zone' },
+};
+
+export function lookupPinGeo(rawPin: unknown): PinGeoInfo | null {
+  const pin = String(rawPin || '').trim();
+  if (!/^\d{6}$/.test(pin)) return null;
+  if (PIN_DIRECTORY[pin]) {
+    return { pin_code: pin, ...PIN_DIRECTORY[pin] };
+  }
+  const p3 = pin.slice(0, 3);
+  if (PIN_PREFIX3_MAP[p3]) {
+    return { pin_code: pin, ...PIN_PREFIX3_MAP[p3] };
+  }
+  const p2 = Number(pin.slice(0, 2));
+  let state = '';
+  if (p2 >= 40 && p2 <= 44) state = 'Maharashtra';
+  else if (p2 === 11) state = 'Delhi';
+  else if (p2 >= 36 && p2 <= 39) state = 'Gujarat';
+  else if (p2 >= 30 && p2 <= 34) state = 'Rajasthan';
+  else if (p2 >= 56 && p2 <= 59) state = 'Karnataka';
+  else if (p2 >= 60 && p2 <= 64) state = 'Tamil Nadu';
+  else if (p2 >= 50 && p2 <= 53) state = 'Telangana / Andhra Pradesh';
+  else if (p2 >= 20 && p2 <= 28) state = 'Uttar Pradesh';
+  else if (p2 >= 70 && p2 <= 74) state = 'West Bengal';
+  else if (p2 >= 45 && p2 <= 48) state = 'Madhya Pradesh';
+  if (!state) return null;
+  return { pin_code: pin, city: '', district: '', state, area: '' };
+}
+
+let pinDirectoryDirty = false;
+
+export function cachePinDirectoryEntry(
+  pin: string,
+  entry: Omit<PinGeoInfo, 'pin_code'>
+): void {
+  const clean = String(pin || '').trim();
+  if (!/^\d{6}$/.test(clean)) return;
+  PIN_DIRECTORY[clean] = {
+    city: String(entry.city || '').trim(),
+    district: String(entry.district || '').trim(),
+    state: String(entry.state || '').trim(),
+    area: String(entry.area || '').trim(),
+  };
+  pinDirectoryDirty = true;
+}
+
+export function consumePinDirectoryDirty(): boolean {
+  const wasDirty = pinDirectoryDirty;
+  pinDirectoryDirty = false;
+  return wasDirty;
+}
+
+export function formatMfgYymmdd(mfgDate: string | null): string {
+  const raw = mfgDate ? String(mfgDate).trim() : '';
+  const exact = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+  if (exact) {
+    return `${exact[1].slice(-2)}${exact[2]}${exact[3]}`;
+  }
+  const d = raw ? new Date(raw) : new Date();
+  if (Number.isNaN(d.getTime())) {
+    const now = new Date();
+    return `${String(now.getUTCFullYear()).slice(-2)}${String(now.getUTCMonth() + 1).padStart(2, '0')}${String(now.getUTCDate()).padStart(2, '0')}`;
+  }
   const yy = String(d.getUTCFullYear()).slice(-2);
   const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
   const dd = String(d.getUTCDate()).padStart(2, '0');
-  return `LUM-${series}-${model.code}-${yy}${mm}${dd}-${String(seqNum).padStart(6, '0')}`;
+  return `${yy}${mm}${dd}`;
+}
+
+export function formatSerialNo(model: ProductModel, series: string, mfgDate: string | null, seqNum: number): string {
+  return `LUM-${series}-${model.code}-${formatMfgYymmdd(mfgDate)}-${String(seqNum).padStart(6, '0')}`;
 }
 
 export function nextSerial(model: ProductModel, series: string, mfgDate: string | null): string {
-  let seq = db.serialSequences.find((s) => s.model_id === model.id && s.series === series);
+  const yymmdd = formatMfgYymmdd(mfgDate);
+  let seq = db.serialSequences.find(
+    (s) => s.model_id === model.id && s.series === series && s.mfg_yymmdd === yymmdd
+  );
   if (!seq) {
-    seq = { model_id: model.id, series, last_seq: 0 };
+    seq = { model_id: model.id, series, mfg_yymmdd: yymmdd, last_seq: 0 };
     db.serialSequences.push(seq);
   }
   const existing = new Set(db.serials.map((s) => s.serial_no));
@@ -613,6 +739,11 @@ export function enrichComplaint(c: Complaint) {
   const slaRemainingHours = slaMs !== null ? Math.round(((slaMs - nowMs) / 3600000) * 10) / 10 : null;
   return {
     ...rest,
+    service_address:
+      c.service_address ||
+      [c.house, c.area, c.city, c.district, c.state, c.pin_code].filter(Boolean).join(', ') ||
+      null,
+    no_spare_reason: c.no_spare_reason || null,
     serial_no: serial?.serial_no || null,
     product_id: product?.id || null,
     product_name: product?.name || null,
@@ -791,11 +922,17 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     ['422001', 'Nashik', 'local'],
     ['422002', 'Nashik', 'outside'],
   ] as const) {
+    const geo = lookupPinGeo(pin);
+    const ce = centreObjs.get(city)!;
     db.pinMappings.push({
       id: nextId('pin_mappings'),
       pin_code: pin,
-      centre_id: centreObjs.get(city)!.id,
+      centre_id: ce.id,
       distance_band: band,
+      city: geo?.city || ce.city,
+      district: geo?.district || ce.district,
+      state: geo?.state || ce.state,
+      area: geo?.area || null,
       active: true,
     });
   }
@@ -847,12 +984,12 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
 
   const staffMap = new Map<string, StaffUser>();
   staffMap.set(owner.email, owner);
-  for (const [user_code, name, email, mobile, role, centreCity, rawPw] of [
-    ['LUM-SC-001', 'Ahilyanagar Centre Admin', 'centre.ahilyanagar@lumovir.demo', '9876500021', 'centre_admin', 'Ahilyanagar', 'AhilyaSC@2026'],
-    ['LUM-SC-002', 'Pune Centre Admin', 'centre.pune@lumovir.demo', '9876500022', 'centre_admin', 'Pune', 'PuneSC@2026'],
-    ['LUM-TECH-001', 'Suresh Jadhav', 'tech.suresh@lumovir.demo', '9876500031', 'technician', 'Ahilyanagar', 'TechSuresh@2026'],
-    ['LUM-TECH-002', 'Amol Shinde', 'tech.amol@lumovir.demo', '9876500032', 'technician', 'Pune', 'TechAmol@2026'],
-    ['LUM-CARE-001', 'Customer Care', 'care@lumovir.demo', '9876500041', 'customer_care', null, 'CareDesk@2026'],
+  for (const [user_code, name, email, mobile, role, centreCity, rawPw, spec, joinDt] of [
+    ['LUM-SC-001', 'Ahilyanagar Centre Admin', 'centre.ahilyanagar@lumovir.demo', '9876500021', 'centre_admin', 'Ahilyanagar', 'AhilyaSC@2026', 'Branch Manager', '2024-06-01'],
+    ['LUM-SC-002', 'Pune Centre Admin', 'centre.pune@lumovir.demo', '9876500022', 'centre_admin', 'Pune', 'PuneSC@2026', 'Branch Manager', '2024-06-15'],
+    ['LUM-TECH-001', 'Suresh Jadhav', 'tech.suresh@lumovir.demo', '9876500031', 'technician', 'Ahilyanagar', 'TechSuresh@2026', 'Ceiling Fans & Mixers', '2025-04-12'],
+    ['LUM-TECH-002', 'Amol Shinde', 'tech.amol@lumovir.demo', '9876500032', 'technician', 'Pune', 'TechAmol@2026', 'Induction & Home Appliances', '2025-07-01'],
+    ['LUM-CARE-001', 'Customer Care', 'care@lumovir.demo', '9876500041', 'customer_care', null, 'CareDesk@2026', null, null],
   ] as const) {
     const u: StaffUser = {
       id: nextId('staff_users'),
@@ -863,6 +1000,8 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
       password_hash: hashDemoPw(rawPw),
       role,
       centre_id: centreCity ? centreObjs.get(centreCity)!.id : null,
+      specialization: spec,
+      joining_date: joinDt,
       is_blocked: false,
       totp_secret: null,
       created_at: nowIso(),
@@ -972,7 +1111,7 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     db.serials.push(s);
     return s;
   });
-  db.serialSequences.push({ model_id: bcf.id, series: 'PR', last_seq: 5 });
+  db.serialSequences.push({ model_id: bcf.id, series: 'PR', mfg_yymmdd: '261116', last_seq: 5 });
 
   const batch2: SerialBatch = {
     id: nextId('serial_batches'),
@@ -1003,7 +1142,7 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     db.serials.push(s);
     return s;
   });
-  db.serialSequences.push({ model_id: mcf.id, series: 'PR', last_seq: 3 });
+  db.serialSequences.push({ model_id: mcf.id, series: 'PR', mfg_yymmdd: '261118', last_seq: 3 });
 
   const batch3: SerialBatch = {
     id: nextId('serial_batches'),
@@ -1034,7 +1173,7 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     db.serials.push(s);
     return s;
   });
-  db.serialSequences.push({ model_id: icf.id, series: 'PR', last_seq: 2 });
+  db.serialSequences.push({ model_id: icf.id, series: 'PR', mfg_yymmdd: '261120', last_seq: 2 });
 
   // Customers
   const cust1: Customer = {
@@ -1483,6 +1622,8 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     district: cust4.district,
     state: cust4.state,
     pin_code: '414002',
+    service_address: `${cust4.house}, ${cust4.area}, ${cust4.city}, ${cust4.state} - 414002`,
+    no_spare_reason: 'Remote receiver re-paired on site; no hardware part replaced',
     created_at: new Date(now - 22 * 3600 * 1000).toISOString(),
     closed_at: null,
     delay_reason: null,
@@ -1620,7 +1761,7 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
   };
   db.replacements.push(rep1);
 
-  // Payments (Gross centre payout with technician address-visit fee deducted -> Net Centre retained)
+  // Payments (Full centre payout per complaint rate — Rs.180 local / Rs.300 outside with zero technician deduction)
   db.payments.push(
     {
       id: nextId('payments'),
@@ -1629,8 +1770,8 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
       amount: 180,
       gross_amount: 180,
       technician_id: sureshId,
-      technician_deduction: 100,
-      net_centre_amount: 80,
+      technician_deduction: 0,
+      net_centre_amount: 180,
       tech_payout_status: 'pending',
       tech_payment_mode: null,
       tech_reference_id: null,
@@ -1650,8 +1791,8 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
       amount: 300,
       gross_amount: 300,
       technician_id: amolId,
-      technician_deduction: 180,
-      net_centre_amount: 120,
+      technician_deduction: 0,
+      net_centre_amount: 300,
       tech_payout_status: 'paid',
       tech_payment_mode: 'UPI',
       tech_reference_id: 'TECH-UPI-2026-01',

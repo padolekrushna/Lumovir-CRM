@@ -17,6 +17,8 @@ import {
   computeCentrePaymentSummaries,
   createModelSparePart,
   deletePinFromCentre,
+  generateHappyCodeFor,
+  getCentrePaymentHistory,
   getCentreStock,
   getTechnicianStock,
   getWarehouseStock,
@@ -24,7 +26,9 @@ import {
   issueGoodToTechnician,
   normalizePinCode,
   OPEN_STATUSES,
+  receiveCollectedDefectiveFromTech,
   recomputePendingPaymentForComplaint,
+  settleCentrePayments,
   submitServiceReport,
   syncComplaintsByPinRouting,
   technicianReturnDefective,
@@ -41,6 +45,7 @@ import {
   notifyCustomer,
   nowIso,
   paginate,
+  todayIso,
 } from '../store.js';
 
 const upload = multer({ storage: multer.memoryStorage() });
@@ -76,34 +81,30 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
 
   const branchPayments = db.payments.filter((p) => p.centre_id === cid);
   const compById = new Map(db.complaints.map((c) => [c.id, c]));
+  const paidAmt = branchPayments
+    .filter((p) => p.status === 'paid')
+    .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+  const pendingAmt = branchPayments
+    .filter((p) => p.status === 'pending' || p.status === 'approved')
+    .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
   const payoutSummary = {
     pending_count: branchPayments.filter((p) => p.status === 'pending').length,
     approved_count: branchPayments.filter((p) => p.status === 'approved').length,
     paid_count: branchPayments.filter((p) => p.status === 'paid').length,
-    pending_amount: branchPayments
-      .filter((p) => p.status === 'pending' || p.status === 'approved')
-      .reduce((s, p) => s + p.amount, 0),
-    paid_amount: branchPayments
-      .filter((p) => p.status === 'paid')
-      .reduce((s, p) => s + p.amount, 0),
-    gross_total: branchPayments.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
-    technician_deduction_total: branchPayments.reduce(
-      (s, p) => s + (p.technician_deduction ?? 0),
-      0
-    ),
-    net_centre_total: branchPayments.reduce(
-      (s, p) => s + (p.net_centre_amount ?? p.amount - (p.technician_deduction ?? 0)),
-      0
-    ),
+    pending_amount: pendingAmt,
+    balance_due: pendingAmt,
+    paid_amount: paidAmt,
+    gross_total: pendingAmt + paidAmt,
+    technician_deduction_total: 0,
+    net_centre_total: pendingAmt + paidAmt,
     tech_pending_amount: branchPayments
-      .filter((p) => p.tech_payout_status === 'pending')
-      .reduce((s, p) => s + (p.technician_deduction ?? 0), 0),
+      .filter((p) => p.technician_id && p.tech_payout_status === 'pending')
+      .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
     tech_paid_amount: branchPayments
-      .filter((p) => p.tech_payout_status === 'paid')
-      .reduce((s, p) => s + (p.technician_deduction ?? 0), 0),
-    tech_fee_local: centre?.tech_fee_local ?? 100,
-    tech_fee_outside: centre?.tech_fee_outside ?? 180,
+      .filter((p) => p.technician_id && p.tech_payout_status === 'paid')
+      .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
   };
+  const paymentHistory = getCentrePaymentHistory(cid);
 
   const branchTechs = db.staffUsers
     .filter((u) => u.centre_id === cid && u.role === 'technician')
@@ -112,18 +113,29 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
       const tPays = branchPayments.filter(
         (p) => (p.technician_id ?? compById.get(p.complaint_id)?.technician_id) === t.id
       );
+      const tStockRows = db.techStock.filter((ts) => ts.centre_id === cid && ts.technician_id === t.id);
+      const earningsTotal = tPays.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+      const earningsPending = tPays
+        .filter((p) => p.tech_payout_status === 'pending')
+        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+      const earningsPaid = tPays
+        .filter((p) => p.tech_payout_status === 'paid')
+        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
       return {
         id: t.id,
         user_code: t.user_code,
         name: t.name,
         mobile: t.mobile,
+        specialization: t.specialization || 'General Appliances',
+        joining_date: t.joining_date || t.created_at.slice(0, 10),
         is_blocked: t.is_blocked,
         active_jobs: tComps.filter((c) => OPEN_STATUSES.includes(c.status)).length,
         completed_jobs: tComps.filter((c) => c.status === 'closed').length,
-        deducted_earnings_total: tPays.reduce((s, p) => s + (p.technician_deduction ?? 0), 0),
-        deducted_earnings_pending: tPays
-          .filter((p) => p.tech_payout_status === 'pending')
-          .reduce((s, p) => s + (p.technician_deduction ?? 0), 0),
+        spares_held_qty: tStockRows.reduce((s, r) => s + (r.good_qty || 0), 0),
+        pending_defective_from_tech: tStockRows.reduce((s, r) => s + (r.defective_qty || 0), 0),
+        earnings_total: earningsTotal,
+        earnings_pending: earningsPending,
+        earnings_paid: earningsPaid,
       };
     });
 
@@ -149,13 +161,21 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
   const lowStockParts = sparePartsLedger.filter((r) => r.good_qty <= 5);
 
   const techAllocations = db.techStock
-    .filter((ts) => ts.centre_id === cid && (ts.good_qty > 0 || ts.good_received > 0 || ts.defective_handed_back > 0))
+    .filter(
+      (ts) =>
+        ts.centre_id === cid &&
+        (ts.good_qty > 0 ||
+          ts.good_received > 0 ||
+          (ts.defective_qty || 0) > 0 ||
+          ts.defective_handed_back > 0)
+    )
     .map((ts) => {
       const tech = db.staffUsers.find((u) => u.id === ts.technician_id);
       const part = db.parts.find((p) => p.id === ts.part_id);
       const mod = part?.model_id ? db.models.find((m) => m.id === part.model_id) : null;
       return {
         ...ts,
+        defective_qty: ts.defective_qty || 0,
         technician_name: tech?.name || null,
         part_name: part?.name || null,
         model_name: mod?.name || null,
@@ -171,6 +191,13 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
       ).length,
     }));
 
+  const totalGoodReceived = sparePartsLedger.reduce((s, r) => s + r.good_received, 0);
+  const totalGoodOnHand = sparePartsLedger.reduce((s, r) => s + r.good_qty, 0);
+  const totalGoodIssuedTech = sparePartsLedger.reduce((s, r) => s + r.good_issued_tech, 0);
+  const totalDefectivePendingOwner = sparePartsLedger.reduce((s, r) => s + r.defective_qty, 0);
+  const totalDefectiveReturnedOwner = sparePartsLedger.reduce((s, r) => s + r.defective_returned_owner, 0);
+  const totalDefectivePendingTech = techAllocations.reduce((s, r) => s + (r.defective_qty || 0), 0);
+
   res.json({
     centre_id: cid,
     centre_name: centre?.name || null,
@@ -182,63 +209,21 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
     technician_workload: branchTechs,
     pending_payments: payoutSummary.pending_count,
     payout_summary: payoutSummary,
+    payment_history: paymentHistory,
     pending_stock_requests: db.stockRequests.filter(
       (r) => r.centre_id === cid && r.status === 'requested'
     ).length,
+    total_good_received: totalGoodReceived,
+    total_good_on_hand: totalGoodOnHand,
+    total_good_issued_tech: totalGoodIssuedTech,
+    total_defective_pending_owner: totalDefectivePendingOwner,
+    total_defective_returned_owner: totalDefectiveReturnedOwner,
+    total_defective_pending_tech: totalDefectivePendingTech,
     low_stock_parts: lowStockParts,
     spare_parts_ledger: sparePartsLedger,
     tech_allocations: techAllocations,
     centre_pins: centrePins,
     rating,
-  });
-});
-
-centreRouter.put('/payout-rates', centreOnly, (req: AuthRequest, res) => {
-  const cid = getCentreId(req);
-  const centre = cid ? db.centres.find((ce) => ce.id === cid) : null;
-  if (!centre) {
-    res.status(404).json({ detail: 'Service Centre not found' });
-    return;
-  }
-  const b = req.body || {};
-  if (b.tech_fee_local === undefined && b.tech_fee_outside === undefined) {
-    res.status(400).json({ detail: 'Provide tech_fee_local and/or tech_fee_outside' });
-    return;
-  }
-  if (b.tech_fee_local !== undefined) {
-    const localFee = Number(b.tech_fee_local);
-    if (!Number.isFinite(localFee) || localFee < 0 || localFee > 180) {
-      res.status(400).json({ detail: 'tech_fee_local must be between 0 and 180' });
-      return;
-    }
-    centre.tech_fee_local = Math.round(localFee);
-  }
-  if (b.tech_fee_outside !== undefined) {
-    const outFee = Number(b.tech_fee_outside);
-    if (!Number.isFinite(outFee) || outFee < 0 || outFee > 300) {
-      res.status(400).json({ detail: 'tech_fee_outside must be between 0 and 300' });
-      return;
-    }
-    centre.tech_fee_outside = Math.round(outFee);
-  }
-  let syncedPending = 0;
-  for (const c of db.complaints) {
-    if (c.centre_id === centre.id) {
-      if (recomputePendingPaymentForComplaint(c)) syncedPending += 1;
-    }
-  }
-  logActivity(
-    req.user!.name,
-    req.user!.role,
-    `Updated technician fee deduction rates for ${centre.name} (Local Rs.${centre.tech_fee_local}, Outside Rs.${centre.tech_fee_outside})`,
-    'centre',
-    centre.id
-  );
-  res.json({
-    centre_id: centre.id,
-    tech_fee_local: centre.tech_fee_local ?? 100,
-    tech_fee_outside: centre.tech_fee_outside ?? 180,
-    synced_pending_payments: syncedPending,
   });
 });
 
@@ -368,9 +353,38 @@ centreRouter.get('/complaints', centreOnly, (req: AuthRequest, res) => {
 
 centreRouter.get('/technicians', centreOnly, (req: AuthRequest, res) => {
   const cid = getCentreId(req);
+  const branchComps = db.complaints.filter((c) => c.centre_id === cid);
+  const branchPayments = db.payments.filter((p) => p.centre_id === cid);
+  const compById = new Map(db.complaints.map((c) => [c.id, c]));
   const rows = db.staffUsers
     .filter((u) => u.centre_id === cid && u.role === 'technician')
-    .map((u) => ({ ...u, password_hash: '***' }));
+    .map((u) => {
+      const tComps = branchComps.filter((c) => c.technician_id === u.id);
+      const tPays = branchPayments.filter(
+        (p) => (p.technician_id ?? compById.get(p.complaint_id)?.technician_id) === u.id
+      );
+      const tStock = db.techStock.filter((ts) => ts.centre_id === cid && ts.technician_id === u.id);
+      const earningsTotal = tPays.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+      const earningsPending = tPays
+        .filter((p) => p.tech_payout_status === 'pending')
+        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+      const earningsPaid = tPays
+        .filter((p) => p.tech_payout_status === 'paid')
+        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+      return {
+        ...u,
+        password_hash: '***',
+        specialization: u.specialization || 'General Appliances',
+        joining_date: u.joining_date || u.created_at.slice(0, 10),
+        active_jobs: tComps.filter((c) => OPEN_STATUSES.includes(c.status)).length,
+        completed_jobs: tComps.filter((c) => c.status === 'closed').length,
+        spares_held_qty: tStock.reduce((s, r) => s + (r.good_qty || 0), 0),
+        pending_defective_from_tech: tStock.reduce((s, r) => s + (r.defective_qty || 0), 0),
+        earnings_total: earningsTotal,
+        earnings_pending: earningsPending,
+        earnings_paid: earningsPaid,
+      };
+    });
   res.json({ items: rows });
 });
 
@@ -408,6 +422,8 @@ centreRouter.post('/technicians', centreOnly, (req: AuthRequest, res) => {
     password_hash: hashPassword(password),
     role: 'technician' as const,
     centre_id: cid,
+    specialization: b.specialization ? String(b.specialization).trim() : 'General Appliances',
+    joining_date: b.joining_date ? String(b.joining_date).trim() : todayIso(),
     is_blocked: false,
     totp_secret: null,
     created_at: nowIso(),
@@ -439,8 +455,8 @@ centreRouter.put('/technicians/:tid', centreOnly, (req: AuthRequest, res) => {
     }
     u.email = nextEmail;
   }
-  for (const k of ['name', 'mobile'] as const) {
-    if (k in b && b[k] !== undefined) (u as any)[k] = String(b[k]).trim();
+  for (const k of ['name', 'mobile', 'specialization', 'joining_date'] as const) {
+    if (k in b && b[k] !== undefined) (u as any)[k] = b[k] ? String(b[k]).trim() : null;
   }
   if (b.password && String(b.password).length > 0) {
     if (String(b.password).length < 6) {
@@ -521,6 +537,76 @@ centreRouter.post('/complaints/:cid/assign-technician', centreOnly, (req: AuthRe
   res.json(enrichComplaint(c));
 });
 
+centreRouter.post('/complaints/:cid/start', centreOnly, (req: AuthRequest, res) => {
+  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+  if (!c) {
+    res.status(404).json({ detail: 'Complaint not found' });
+    return;
+  }
+  const err = assertCentreAccess(req.user!, c.centre_id);
+  if (err) {
+    res.status(403).json({ detail: err });
+    return;
+  }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}` });
+    return;
+  }
+  if (!c.technician_id && req.body?.walk_in !== true) {
+    res.status(409).json({ detail: 'Assign a branch technician in Step 1 before starting the site visit' });
+    return;
+  }
+  c.status = 'in_progress';
+  const tech = c.technician_id ? db.staffUsers.find((u) => u.id === c.technician_id) : null;
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: c.id,
+    step: 'In Progress',
+    note: req.body?.note || (tech ? `${tech.name} inspecting product at customer address` : 'Technician started site visit'),
+    actor_name: req.user!.name,
+    created_at: nowIso(),
+  });
+  logActivity(req.user!.name, req.user!.role, `Marked ${c.complaint_no} In Progress`, 'complaint', c.id);
+  res.json(enrichComplaint(c));
+});
+
+centreRouter.post('/complaints/:cid/no-spare', centreOnly, (req: AuthRequest, res) => {
+  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+  if (!c) {
+    res.status(404).json({ detail: 'Complaint not found' });
+    return;
+  }
+  const err = assertCentreAccess(req.user!, c.centre_id);
+  if (err) {
+    res.status(403).json({ detail: err });
+    return;
+  }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}` });
+    return;
+  }
+  if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
+    res.status(409).json({ detail: 'Mark site visit In Progress (Step 2) before confirming spares' });
+    return;
+  }
+  const note = String(req.body?.no_spare_reason || req.body?.reason || '').trim();
+  if (!note) {
+    res.status(400).json({ detail: 'Confirmation note is required when no spare part is replaced' });
+    return;
+  }
+  c.no_spare_reason = note;
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: c.id,
+    step: 'Spares Checked',
+    note: `No spare part replaced: ${note}`,
+    actor_name: req.user!.name,
+    created_at: nowIso(),
+  });
+  logActivity(req.user!.name, req.user!.role, `Confirmed no spare needed on ${c.complaint_no}: ${note}`, 'complaint', c.id);
+  res.json({ ok: true, complaint: enrichComplaint(c) });
+});
+
 centreRouter.post('/complaints/:cid/service-report', centreOnly, (req: AuthRequest, res, next) => {
   try {
     const c = db.complaints.find((x) => x.id === Number(req.params.cid));
@@ -533,7 +619,27 @@ centreRouter.post('/complaints/:cid/service-report', centreOnly, (req: AuthReque
       res.status(403).json({ detail: err });
       return;
     }
+    if (c.status === 'closed' || c.status === 'cancelled') {
+      res.status(409).json({ detail: `Complaint is already ${c.status}` });
+      return;
+    }
+    if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
+      res.status(409).json({ detail: 'Mark site visit In Progress (Step 2) before submitting Service Report' });
+      return;
+    }
     const b = req.body || {};
+    const hasSpares =
+      db.partUsages.some((u) => u.complaint_id === c.id) ||
+      (Array.isArray(b.parts) && b.parts.length > 0);
+    const hasNoSpareConfirmation = Boolean(
+      c.no_spare_reason || (b.no_spare_reason && String(b.no_spare_reason).trim())
+    );
+    if (!hasSpares && !hasNoSpareConfirmation) {
+      res.status(409).json({
+        detail: 'Log spare part usage or confirm "No Spare Part Replaced" in Step 3 before Service Report',
+      });
+      return;
+    }
     const { complaint } = submitServiceReport(c, {
       problem_found: b.problem_found,
       work_done: b.work_done,
@@ -541,12 +647,14 @@ centreRouter.post('/complaints/:cid/service-report', centreOnly, (req: AuthReque
       completion_datetime: b.completion_datetime,
       entered_by: req.user!.name,
       entered_by_role: 'centre_admin',
+      technician_id: b.technician_id ? Number(b.technician_id) : c.technician_id,
+      no_spare_reason: b.no_spare_reason ? String(b.no_spare_reason).trim() : null,
       parts: b.parts,
     });
     res.json({
       complaint: enrichComplaint(complaint),
       happy_code_generated: true,
-      note: 'Happy Code sent to customer — never visible to centre or technician',
+      note: 'Happy Code sent to customer — enter customer 6-digit code to verify & close',
     });
   } catch (err) {
     next(err);
@@ -565,11 +673,111 @@ centreRouter.post('/complaints/:cid/use-parts', centreOnly, (req: AuthRequest, r
       res.status(403).json({ detail: err });
       return;
     }
-    usePartOnJob(c, Number(req.body?.part_id), Number(req.body?.qty || 1), req.user!.name);
-    res.json({ ok: true });
+    if (c.status === 'closed' || c.status === 'cancelled') {
+      res.status(409).json({ detail: `Cannot log parts on a ${c.status} complaint` });
+      return;
+    }
+    if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
+      res.status(409).json({ detail: 'Mark site visit In Progress (Step 2) before logging spare parts' });
+      return;
+    }
+    const b = req.body || {};
+    usePartOnJob(
+      c,
+      Number(b.part_id),
+      Number(b.qty || 1),
+      req.user!.name,
+      b.technician_id ? Number(b.technician_id) : c.technician_id,
+      {
+        collect_defective: b.collect_defective !== false,
+        submit_defective_to_centre: b.submit_defective_to_centre !== false,
+      }
+    );
+    res.json({ ok: true, complaint: enrichComplaint(c) });
   } catch (err) {
     next(err);
   }
+});
+
+centreRouter.post('/complaints/:cid/happy-code', centreOnly, (req: AuthRequest, res, next) => {
+  try {
+    const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+    if (!c) {
+      res.status(404).json({ detail: 'Complaint not found' });
+      return;
+    }
+    const err = assertCentreAccess(req.user!, c.centre_id);
+    if (err) {
+      res.status(403).json({ detail: err });
+      return;
+    }
+    if (c.status !== 'service_completed') {
+      res.status(409).json({
+        detail: 'Submit the Service Report (Step 4) before verifying the 6-digit Happy Code',
+      });
+      return;
+    }
+    const code = String(req.body?.code ?? req.body?.happy_code ?? '').trim();
+    const { complaint, payment } = verifyHappyCodeAndClose(c, code, req.user!.name, req.user!.role);
+    res.json({ complaint: enrichComplaint(complaint), payment, closed: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+centreRouter.post('/complaints/:cid/happy-code/reset', centreOnly, (req: AuthRequest, res) => {
+  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+  if (!c) {
+    res.status(404).json({ detail: 'Complaint not found' });
+    return;
+  }
+  const err = assertCentreAccess(req.user!, c.centre_id);
+  if (err) {
+    res.status(403).json({ detail: err });
+    return;
+  }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}` });
+    return;
+  }
+  const nextCode = generateHappyCodeFor(c);
+  notifyCustomer(
+    c,
+    'Happy Code Reset',
+    `New 6-digit Happy Code for ${c.complaint_no}: ${nextCode}. Share only after satisfactory service.`
+  );
+  logActivity(req.user!.name, req.user!.role, `Happy Code resent for ${c.complaint_no}`, 'complaint', c.id);
+  res.json({ ok: true, message: 'New 6-digit Happy Code sent to customer SMS/WhatsApp' });
+});
+
+centreRouter.post('/complaints/:cid/alternate-mobile', centreOnly, (req: AuthRequest, res) => {
+  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+  if (!c) {
+    res.status(404).json({ detail: 'Complaint not found' });
+    return;
+  }
+  const err = assertCentreAccess(req.user!, c.centre_id);
+  if (err) {
+    res.status(403).json({ detail: err });
+    return;
+  }
+  const mobile = String(req.body?.alternate_mobile || '').trim();
+  if (!mobile) {
+    res.status(400).json({ detail: 'alternate_mobile is required' });
+    return;
+  }
+  c.alternate_mobile = mobile;
+  if (!Array.isArray(c.alternate_mobile_history)) c.alternate_mobile_history = [];
+  c.alternate_mobile_history.push({ mobile, set_by: req.user!.name, created_at: nowIso() });
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: c.id,
+    step: 'Alternate Mobile',
+    note: `Alternate mobile logged: ${mobile}`,
+    actor_name: req.user!.name,
+    created_at: nowIso(),
+  });
+  res.json(enrichComplaint(c));
 });
 
 centreRouter.post('/stock/request', centreOnly, (req: AuthRequest, res) => {
@@ -611,6 +819,24 @@ centreRouter.post('/parts/issue-tech', centreOnly, (req: AuthRequest, res, next)
     const cid = getCentreId(req)!;
     const b = req.body || {};
     const out = issueGoodToTechnician({
+      centre_id: cid,
+      technician_id: Number(b.technician_id),
+      part_id: Number(b.part_id),
+      qty: Number(b.qty),
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+    res.json(out);
+  } catch (err) {
+    next(err);
+  }
+});
+
+centreRouter.post('/parts/receive-defective-tech', centreOnly, (req: AuthRequest, res, next) => {
+  try {
+    const cid = getCentreId(req)!;
+    const b = req.body || {};
+    const out = receiveCollectedDefectiveFromTech({
       centre_id: cid,
       technician_id: Number(b.technician_id),
       part_id: Number(b.part_id),
@@ -726,7 +952,7 @@ centreRouter.post('/replacements', centreOnly, upload.any(), (req: AuthRequest, 
 });
 
 centreRouter.get('/payments', centreOnly, (req: AuthRequest, res) => {
-  const cid = getCentreId(req);
+  const cid = getCentreId(req)!;
   const rows = db.payments
     .filter((p) => p.centre_id === cid)
     .sort((a, b) => b.id - a.id)
@@ -736,8 +962,6 @@ centreRouter.get('/payments', centreOnly, (req: AuthRequest, res) => {
       const techId = p.technician_id ?? comp?.technician_id ?? null;
       const tech = techId ? db.staffUsers.find((u) => u.id === techId) : null;
       const gross = p.gross_amount ?? p.amount;
-      const ded = p.technician_deduction ?? 0;
-      const net = p.net_centre_amount ?? gross - ded;
       return {
         ...p,
         complaint_no: comp?.complaint_no || null,
@@ -750,12 +974,22 @@ centreRouter.get('/payments', centreOnly, (req: AuthRequest, res) => {
         technician_id: techId,
         technician_name: tech?.name || null,
         gross_amount: gross,
-        technician_deduction: ded,
-        net_centre_amount: net,
-        tech_payout_status: p.tech_payout_status || (techId && ded > 0 ? 'pending' : 'na'),
+        technician_deduction: 0,
+        net_centre_amount: gross,
+        tech_payout_status:
+          p.tech_payout_status && p.tech_payout_status !== 'na'
+            ? p.tech_payout_status
+            : techId
+              ? 'pending'
+              : 'na',
       };
     });
-  res.json({ items: rows, total: rows.length });
+  res.json({
+    items: rows,
+    total: rows.length,
+    summary: computeCentrePaymentSummaries(cid),
+    payment_history: getCentrePaymentHistory(cid),
+  });
 });
 
 centreRouter.get('/statement', centreOnly, async (req: AuthRequest, res, next) => {
@@ -765,21 +999,19 @@ centreRouter.get('/statement', centreOnly, async (req: AuthRequest, res, next) =
     const rows = db.payments.filter((p) => p.centre_id === cid);
     const pdf = await simpleTablePdfBuffer(
       `LUMOVIR Payment Statement — ${month}`,
-      ['Complaint', 'Technician', 'Gross', 'Tech Deducted', 'Net Centre', 'Status', 'Mode / Ref'],
+      ['Complaint', 'Technician', 'Band', 'Centre Payout', 'Centre Status', 'Tech Payout', 'Mode / Ref'],
       rows.map((p) => {
         const comp = db.complaints.find((c) => c.id === p.complaint_id);
         const techId = p.technician_id ?? comp?.technician_id ?? null;
         const tech = techId ? db.staffUsers.find((u) => u.id === techId) : null;
         const gross = p.gross_amount ?? p.amount;
-        const ded = p.technician_deduction ?? 0;
-        const net = p.net_centre_amount ?? gross - ded;
         return [
           comp?.complaint_no || p.complaint_id,
-          tech?.name || 'Unassigned',
+          tech?.name || 'Walk-in / Desk',
+          comp?.distance_band || 'local',
           `Rs.${gross}`,
-          `Rs.${ded}`,
-          `Rs.${net}`,
           p.status,
+          techId ? p.tech_payout_status || 'pending' : 'N/A',
           [p.mode, p.reference_id].filter(Boolean).join(' ') || '—',
         ];
       })
@@ -873,7 +1105,6 @@ technicianRouter.get('/earnings', techOnly, (req: AuthRequest, res) => {
       const cust = comp ? db.customers.find((cu) => cu.id === comp.customer_id) : null;
       const centre = db.centres.find((ce) => ce.id === p.centre_id);
       const gross = p.gross_amount ?? p.amount;
-      const fee = p.technician_deduction ?? 0;
       return {
         id: p.id,
         payment_id: p.id,
@@ -887,9 +1118,10 @@ technicianRouter.get('/earnings', techOnly, (req: AuthRequest, res) => {
         distance_band: comp?.distance_band || 'local',
         centre_name: centre?.name || null,
         gross_amount: gross,
-        technician_fee: fee,
-        net_centre_amount: p.net_centre_amount ?? gross - fee,
-        tech_payout_status: p.tech_payout_status || (fee > 0 ? 'pending' : 'na'),
+        technician_fee: gross,
+        net_centre_amount: gross,
+        tech_payout_status:
+          p.tech_payout_status && p.tech_payout_status !== 'na' ? p.tech_payout_status : 'pending',
         tech_payment_mode: p.tech_payment_mode || null,
         tech_reference_id: p.tech_reference_id || null,
         tech_paid_at: p.tech_paid_at || null,
@@ -1675,8 +1907,6 @@ paymentsRouter.get('/', stockStaff, (req: AuthRequest, res) => {
     const techId = p.technician_id ?? comp?.technician_id ?? null;
     const tech = techId ? db.staffUsers.find((u) => u.id === techId) : null;
     const gross = p.gross_amount ?? p.amount;
-    const ded = p.technician_deduction ?? 0;
-    const net = p.net_centre_amount ?? gross - ded;
     return {
       ...p,
       complaint_no: comp?.complaint_no || null,
@@ -1690,9 +1920,14 @@ paymentsRouter.get('/', stockStaff, (req: AuthRequest, res) => {
       technician_id: techId,
       technician_name: tech?.name || null,
       gross_amount: gross,
-      technician_deduction: ded,
-      net_centre_amount: net,
-      tech_payout_status: p.tech_payout_status || (techId && ded > 0 ? 'pending' : 'na'),
+      technician_deduction: 0,
+      net_centre_amount: gross,
+      tech_payout_status:
+        p.tech_payout_status && p.tech_payout_status !== 'na'
+          ? p.tech_payout_status
+          : techId
+            ? 'pending'
+            : 'na',
     };
   });
 
@@ -1706,7 +1941,6 @@ paymentsRouter.get('/', stockStaff, (req: AuthRequest, res) => {
       centre_name: string;
       jobs_count: number;
       gross_generated: number;
-      total_deducted: number;
       tech_pending: number;
       tech_paid: number;
     }
@@ -1725,7 +1959,6 @@ paymentsRouter.get('/', stockStaff, (req: AuthRequest, res) => {
         centre_name: ce?.name || row.centre_name || '—',
         jobs_count: 0,
         gross_generated: 0,
-        total_deducted: 0,
         tech_pending: 0,
         tech_paid: 0,
       };
@@ -1733,28 +1966,41 @@ paymentsRouter.get('/', stockStaff, (req: AuthRequest, res) => {
     }
     agg.jobs_count += 1;
     agg.gross_generated += row.gross_amount;
-    agg.total_deducted += row.technician_deduction;
-    if (row.tech_payout_status === 'pending') agg.tech_pending += row.technician_deduction;
-    if (row.tech_payout_status === 'paid') agg.tech_paid += row.technician_deduction;
+    if (row.tech_payout_status === 'pending') agg.tech_pending += row.gross_amount;
+    if (row.tech_payout_status === 'paid') agg.tech_paid += row.gross_amount;
   }
 
   const paged = paginate(enriched, Number(req.query.page || 1), Number(req.query.page_size || 50));
   const summary = computeCentrePaymentSummaries(isCentreAdmin ? req.user!.centre_id : null);
-  const scopedCentre = filterCid ? db.centres.find((c) => c.id === filterCid) : null;
-  const centre_rates = scopedCentre
-    ? {
-        centre_id: scopedCentre.id,
-        centre_name: scopedCentre.name,
-        tech_fee_local: scopedCentre.tech_fee_local ?? 100,
-        tech_fee_outside: scopedCentre.tech_fee_outside ?? 180,
-      }
-    : null;
+  const payment_history = getCentrePaymentHistory(isCentreAdmin ? req.user!.centre_id : filterCid);
   res.json({
     ...paged,
     summary,
+    payment_history,
     technician_summary: Array.from(techMap.values()),
-    centre_rates,
   });
+});
+
+paymentsRouter.post('/centres/:cid/settle', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const centreId = Number(req.params.cid);
+    const b = req.body || {};
+    const out = settleCentrePayments({
+      centre_id: centreId,
+      payment_ids: Array.isArray(b.payment_ids) ? b.payment_ids : null,
+      mode: b.mode,
+      reference_id: b.reference_id,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+    res.json({
+      ...out,
+      summary: computeCentrePaymentSummaries(),
+      payment_history: getCentrePaymentHistory(centreId),
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 paymentsRouter.get('/statement', stockStaff, async (req: AuthRequest, res, next) => {
@@ -1768,21 +2014,19 @@ paymentsRouter.get('/statement', stockStaff, async (req: AuthRequest, res, next)
     const rows = db.payments.filter((p) => p.centre_id === cid);
     const pdf = await simpleTablePdfBuffer(
       `LUMOVIR Payment Statement — Centre ${cid} — ${month}`,
-      ['Complaint', 'Technician', 'Gross', 'Tech Deducted', 'Net Centre', 'Status', 'Mode / Ref'],
+      ['Complaint', 'Technician', 'Band', 'Centre Payout', 'Centre Status', 'Tech Payout', 'Mode / Ref'],
       rows.map((p) => {
         const comp = db.complaints.find((c) => c.id === p.complaint_id);
         const techId = p.technician_id ?? comp?.technician_id ?? null;
         const tech = techId ? db.staffUsers.find((u) => u.id === techId) : null;
         const gross = p.gross_amount ?? p.amount;
-        const ded = p.technician_deduction ?? 0;
-        const net = p.net_centre_amount ?? gross - ded;
         return [
           comp?.complaint_no || p.complaint_id,
-          tech?.name || 'Unassigned',
+          tech?.name || 'Walk-in / Desk',
+          comp?.distance_band || 'local',
           `Rs.${gross}`,
-          `Rs.${ded}`,
-          `Rs.${net}`,
           p.status,
+          techId ? p.tech_payout_status || 'pending' : 'N/A',
           [p.mode, p.reference_id].filter(Boolean).join(' ') || '—',
         ];
       })
@@ -1830,10 +2074,8 @@ paymentsRouter.post('/:pid/mark-paid', ownerOnly, (req: AuthRequest, res) => {
     res.status(404).json({ detail: 'Payment not found' });
     return;
   }
-  if (p.status !== 'approved') {
-    res
-      .status(409)
-      .json({ detail: `Payment must be approved before marking paid (currently ${p.status})` });
+  if (p.status === 'paid') {
+    res.status(409).json({ detail: 'Payment is already marked paid' });
     return;
   }
   const mode = req.body?.mode;
@@ -1844,16 +2086,34 @@ paymentsRouter.post('/:pid/mark-paid', ownerOnly, (req: AuthRequest, res) => {
     });
     return;
   }
+  const amt = p.gross_amount ?? p.amount;
+  p.amount = amt;
+  p.gross_amount = amt;
+  p.technician_deduction = 0;
+  p.net_centre_amount = amt;
   p.status = 'paid';
   p.mode = String(mode);
   p.reference_id = String(referenceId);
+  p.approved_by = p.approved_by || req.user!.name;
   p.paid_by = req.user!.name;
+  const centre = db.centres.find((c) => c.id === p.centre_id);
+  const comp = db.complaints.find((c) => c.id === p.complaint_id);
   logActivity(
     req.user!.name,
     req.user!.role,
-    `Payment ${p.id} marked paid via ${p.mode}`,
-    'payment',
-    p.id
+    `Settled Rs.${amt} to ${centre?.name || p.centre_id} for ${comp?.complaint_no || `payment #${p.id}`} (${p.mode} ${p.reference_id})`,
+    'centre_settlement',
+    p.centre_id,
+    JSON.stringify({
+      payment_ids: [p.id],
+      complaint_nos: [comp?.complaint_no || `#${p.complaint_id}`],
+      complaints_count: 1,
+      total_amount: amt,
+      mode: p.mode,
+      reference_id: p.reference_id,
+      paid_by: req.user!.name,
+    }),
+    centre?.name || String(p.centre_id)
   );
   res.json(p);
 });
@@ -1876,13 +2136,12 @@ paymentsRouter.post(
     }
     const comp = db.complaints.find((c) => c.id === p.complaint_id);
     const techId = p.technician_id ?? comp?.technician_id ?? null;
-    const ded = p.technician_deduction ?? 0;
-    if (!techId || ded <= 0) {
-      res.status(400).json({ detail: 'No technician deduction is due on this complaint payout' });
+    if (!techId) {
+      res.status(400).json({ detail: 'No technician is assigned to this complaint payout' });
       return;
     }
     if (p.tech_payout_status === 'paid') {
-      res.status(409).json({ detail: 'Technician share is already marked paid' });
+      res.status(409).json({ detail: 'Technician payout is already marked paid' });
       return;
     }
     const mode = String(req.body?.mode || '').trim();
@@ -1891,6 +2150,7 @@ paymentsRouter.post(
       res.status(400).json({ detail: 'mode and reference_id are required' });
       return;
     }
+    const techAmount = p.gross_amount ?? p.amount;
     p.technician_id = techId;
     p.tech_payout_status = 'paid';
     p.tech_payment_mode = mode;
@@ -1900,7 +2160,7 @@ paymentsRouter.post(
     logActivity(
       req.user!.name,
       req.user!.role,
-      `Paid technician share Rs.${ded} to ${tech?.name || techId} for payment #${p.id} (${mode} ${referenceId})`,
+      `Paid technician Rs.${techAmount} to ${tech?.name || techId} for payment #${p.id} (${mode} ${referenceId})`,
       'payment',
       p.id
     );
@@ -2099,11 +2359,10 @@ function reportRows(
           'Complaint No',
           'Centre',
           'Technician',
-          'Gross',
-          'Tech Deducted',
-          'Net Centre',
+          'Distance Band',
+          'Centre Payout',
           'Centre Status',
-          'Tech Share Status',
+          'Tech Payout Status',
           'Mode',
           'Reference',
         ],
@@ -2113,17 +2372,14 @@ function reportRows(
           const techId = p.technician_id ?? comp?.technician_id ?? null;
           const tech = techId ? db.staffUsers.find((u) => u.id === techId) : null;
           const gross = p.gross_amount ?? p.amount;
-          const ded = p.technician_deduction ?? 0;
-          const net = p.net_centre_amount ?? gross - ded;
           return [
             comp?.complaint_no || p.complaint_id,
             ce?.name || p.centre_id,
-            tech?.name || 'Unassigned',
+            tech?.name || 'Walk-in / Desk',
+            comp?.distance_band || 'local',
             `Rs.${gross}`,
-            `Rs.${ded}`,
-            `Rs.${net}`,
             p.status,
-            p.tech_payout_status || 'na',
+            techId ? p.tech_payout_status || 'pending' : 'na',
             p.mode || '—',
             p.reference_id || '—',
           ];
