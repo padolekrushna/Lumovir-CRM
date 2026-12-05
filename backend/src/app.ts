@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
@@ -80,15 +81,20 @@ export function createApp() {
   app.use('/api/v1', ownerRouter);
 
   const frontendDir = path.join(projectRoot, 'frontend');
-  app.use(express.static(frontendDir));
-
-  app.use((req, res, next) => {
-    if (req.method === 'GET' && !req.path.startsWith('/api/')) {
-      res.sendFile(path.join(frontendDir, 'index.html'));
-      return;
-    }
-    next();
-  });
+  if (fs.existsSync(frontendDir)) {
+    app.use(express.static(frontendDir));
+    app.use((req, res, next) => {
+      if (req.method === 'GET' && !req.path.startsWith('/api/') && req.path !== '/health') {
+        res.sendFile(path.join(frontendDir, 'index.html'));
+        return;
+      }
+      next();
+    });
+  } else {
+    app.get('/', (_req, res) => {
+      res.json({ status: 'ok', service: 'lumovir-crm-backend', message: 'API server is running' });
+    });
+  }
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof HttpError) {
