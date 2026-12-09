@@ -810,7 +810,7 @@
         { lbl: 'Unmapped PIN Queue', val: dash.unassigned_complaints, hint: 'PINs needing Centre mapping', h: '#/app/complaints?status=unassigned' },
         { lbl: 'Resolved by Centres', val: dash.closed_complaints, hint: 'Happy Code verified closures', h: '#/app/complaints?status=closed' },
         { lbl: 'Replacement Requests', val: dash.replacement_requests, hint: 'Awaiting Owner decision', h: '#/app/replacements' },
-        { lbl: 'Net Centre Payouts', val: 'Rs. ' + (dash.centre_payments.net_centre_total != null ? dash.centre_payments.net_centre_total : (dash.centre_payments.pending_amount || 0)), hint: 'Gross Rs.' + (dash.centre_payments.gross_total || 0) + ' − Tech Rs.' + (dash.centre_payments.technician_deduction_total || 0) + ' · Pending Rs.' + (dash.centre_payments.pending_amount || 0), h: '#/app/payments' },
+        { lbl: 'Centre Payouts', val: 'Rs. ' + (dash.centre_payments.total_amount != null ? dash.centre_payments.total_amount : (dash.centre_payments.gross_total || 0)), hint: 'Paid Rs.' + (dash.centre_payments.paid_amount || 0) + ' · Due Rs.' + ((dash.centre_payments.pending_amount || 0) + (dash.centre_payments.approved_amount || 0)), h: '#/app/payments' },
         { lbl: 'Warehouse / Centre Good', val: dash.warehouse_stock.good + ' / ' + dash.centre_stock.good, hint: 'Pending Def -> Owner: ' + (dash.total_defective_pending_owner != null ? dash.total_defective_pending_owner : dash.centre_stock.defective) + ' · Returned: ' + (dash.total_defective_returned_owner != null ? dash.total_defective_returned_owner : (dash.centre_stock.defective_returned_owner || 0)) + ' · WH Def: ' + dash.warehouse_stock.defective, h: '#/app/inventory' }
       ];
 
@@ -896,11 +896,14 @@
       }
     }
 
-    document.getElementById('d-sla-btn').onclick = async function () {
-      var res = await Api.post('/api/v1/admin/sla-check');
-      toast('SLA check completed (' + res.overdue_alerts_created + ' new alerts)', 'success');
-      loadDash();
-    };
+    var slaBtn = document.getElementById('d-sla-btn');
+    if (slaBtn) {
+      slaBtn.onclick = async function () {
+        var res = await Api.post('/api/v1/admin/sla-check');
+        toast('SLA check completed (' + res.overdue_alerts_created + ' new alerts)', 'success');
+        loadDash();
+      };
+    }
     loadDash();
   }
 
@@ -1523,7 +1526,9 @@
               '<td><button type="button" class="btn ghost small" data-pick-prod="' + p.id + '" style="font-weight:700;color:var(--navy)">' + esc(p.name) + ' &rsaquo;</button></td>' +
               '<td class="tnum">' + (p.ranges_count || 0) + '</td>' +
               '<td class="tnum">' + (p.models_count || 0) + '</td>' +
-              '<td>' + p.default_warranty_months + ' mo' + (p.motor_warranty_months ? ' / Motor ' + p.motor_warranty_months + 'm' : '') + '</td>' +
+              '<td>' + ((p.motor_warranty_months || p.electrical_warranty_months)
+                ? [p.motor_warranty_months ? 'Motor ' + p.motor_warranty_months + 'm' : '', p.electrical_warranty_months ? 'Elec ' + p.electrical_warranty_months + 'm' : ''].filter(Boolean).join(' / ')
+                : p.default_warranty_months + ' mo') + '</td>' +
               '<td>' + statusBadge(p.active ? 'active' : 'inactive') + '</td>' +
               '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
               '<button type="button" class="btn small secondary" data-pick-prod="' + p.id + '">Open Ranges</button>' +
@@ -1717,10 +1722,10 @@
         // Inline Modal 1: + Product
         function openProductModal() {
           var m = openModal('Add New Product',
-            '<div class="form-row"><div class="field"><label>2-Letter Product Code *</label><input id="np-c" maxlength="2" placeholder="BL" style="text-transform:uppercase"></div>' +
-            '<div class="field"><label>Product Name *</label><input id="np-n" placeholder="Blender"></div></div>' +
-            '<div class="form-row cols-3"><div class="field"><label>Default Months</label><input id="np-m" type="number" value="24"></div>' +
-            '<div class="field"><label>Motor Months</label><input id="np-mm" type="number"></div><div class="field"><label>Electrical Months</label><input id="np-em" type="number"></div></div>' +
+            '<div class="form-row"><div class="field"><label for="np-c">2-Letter Product Code *</label><input id="np-c" maxlength="2" placeholder="BL" style="text-transform:uppercase"></div>' +
+            '<div class="field"><label for="np-n">Product Name *</label><input id="np-n" placeholder="Blender"></div></div>' +
+            '<div class="form-row"><div class="field"><label for="np-mm">Motor Warranty Months</label><input id="np-mm" type="number" min="1" placeholder="e.g. 60"></div>' +
+            '<div class="field"><label for="np-em">Electrical Warranty Months</label><input id="np-em" type="number" min="1" placeholder="e.g. 24"></div></div>' +
             '<div class="modal-actions"><button type="button" class="btn" id="np-go">Save Product</button></div>'
           );
           m.querySelector('#np-go').onclick = async function () {
@@ -1728,9 +1733,8 @@
               var created = await Api.post('/api/v1/products', {
                 code: m.querySelector('#np-c').value.trim().toUpperCase(),
                 name: m.querySelector('#np-n').value.trim(),
-                default_warranty_months: Number(m.querySelector('#np-m').value || 24),
-                motor_warranty_months: m.querySelector('#np-mm').value || null,
-                electrical_warranty_months: m.querySelector('#np-em').value || null
+                motor_warranty_months: m.querySelector('#np-mm').value ? Number(m.querySelector('#np-mm').value) : null,
+                electrical_warranty_months: m.querySelector('#np-em').value ? Number(m.querySelector('#np-em').value) : null
               });
               toast('Product created (' + created.code + ')', 'success');
               STATE.inv = { productId: created.id, rangeId: null, modelId: null };
@@ -2008,22 +2012,29 @@
     var body = document.getElementById('main-body');
     var curSearch = '';
     var curStatus = '';
+    var curDateFrom = '';
+    var curDateTo = '';
 
     async function load() {
       try {
         var q = { page_size: 60 };
         if (curSearch) q.search = curSearch;
         if (curStatus) q.status = curStatus;
+        if (curDateFrom) q.date_from = curDateFrom;
+        if (curDateTo) q.date_to = curDateTo;
         var data = await Api.get('/api/v1/warranties', q);
         var items = Api.itemsOf(data).items;
 
         var toolbar = '<div class="card"><div class="toolbar">' +
-          '<div class="field"><label for="w-q">Search</label><input id="w-q" type="text" value="' + esc(curSearch) + '" placeholder="Serial No, Customer, Mobile, Dealer"></div>' +
-          '<div class="field"><label for="w-st">Status</label><select id="w-st"><option value="">All Statuses</option>' +
+          '<div class="field" style="min-width:190px;flex:1.4"><label for="w-q">Search</label><input id="w-q" type="text" value="' + esc(curSearch) + '" placeholder="Serial No, Customer, Mobile, Dealer"></div>' +
+          '<div class="field" style="min-width:130px"><label for="w-st">Status</label><select id="w-st"><option value="">All Statuses</option>' +
           '<option value="active"' + (curStatus === 'active' ? ' selected' : '') + '>Active</option>' +
           '<option value="expired"' + (curStatus === 'expired' ? ' selected' : '') + '>Expired</option>' +
           '</select></div>' +
+          '<div class="field" style="min-width:135px"><label for="w-df">Purchase From</label><input id="w-df" type="date" value="' + esc(curDateFrom) + '"></div>' +
+          '<div class="field" style="min-width:135px"><label for="w-dt">Purchase To</label><input id="w-dt" type="date" value="' + esc(curDateTo) + '"></div>' +
           '<button type="button" class="btn small" id="w-go">Filter</button>' +
+          '<button type="button" class="btn ghost small" id="w-reset">Reset</button>' +
           '</div></div>';
 
         var tbl = items.length ? '<div class="table-wrap"><table><thead><tr><th>Serial &amp; Product</th><th>Customer &amp; Dealer</th><th>Purchase &amp; Expiry</th><th>Verification</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
@@ -2043,9 +2054,17 @@
           }).join('') + '</tbody></table></div>' : '<div class="card"><div class="empty">No warranties match your filters.</div></div>';
 
         body.innerHTML = toolbar + tbl;
-        body.querySelector('#w-go').onclick = function () {
+        function applyFilters() {
           curSearch = body.querySelector('#w-q').value.trim();
           curStatus = body.querySelector('#w-st').value;
+          curDateFrom = body.querySelector('#w-df').value;
+          curDateTo = body.querySelector('#w-dt').value;
+          load();
+        }
+        body.querySelector('#w-go').onclick = applyFilters;
+        body.querySelector('#w-q').onkeydown = function (ev) { if (ev.key === 'Enter') applyFilters(); };
+        body.querySelector('#w-reset').onclick = function () {
+          curSearch = ''; curStatus = ''; curDateFrom = ''; curDateTo = '';
           load();
         };
         body.querySelectorAll('[data-w-view]').forEach(function (b) {
@@ -2502,18 +2521,17 @@
           '<div class="inv-actions">' +
           '<button type="button" class="btn small" id="ce-add-pin">+ Add PIN(s)</button>' +
           '<button type="button" class="btn small secondary" id="ce-add-cred">+ Assign Login</button>' +
-          '<button type="button" class="btn small secondary" id="ce-edit-rates">Tech Fee Rates</button>' +
           '<button type="button" class="btn ghost small" id="ce-tog-act">' + (ce.active ? 'Deactivate Centre' : 'Activate Centre') + '</button>' +
           '</div></div>' +
           '<div class="callout" style="margin-top:0"><b>' + esc(ce.name) + '</b> · ' + esc([ce.city, ce.district, ce.pin_code].filter(Boolean).join(', ')) +
           (ce.mobile ? ' · ' + esc(ce.mobile) : '') + ' · Status: ' + statusBadge(ce.active ? 'active' : 'inactive') +
-          ' · Tech Fee Deduction: <b class="tnum">Rs.' + esc(ce.tech_fee_local != null ? ce.tech_fee_local : 100) + ' Local / Rs.' + esc(ce.tech_fee_outside != null ? ce.tech_fee_outside : 180) + ' Outside</b>' +
-          '<div class="small" style="margin-top:4px">Any PIN added, moved, updated, or deleted here automatically synchronizes matching open complaints and net centre / technician payout splits.</div></div>' +
+          ' · Stock On Hand: <b class="tnum">' + esc(ps.good_on_hand || 0) + ' Good / ' + esc(ps.defective_pending_owner || 0) + ' Defective</b>' +
+          '<div class="small" style="margin-top:4px">Any PIN added, moved, updated, or deleted here automatically synchronizes matching open complaints and full centre payout totals (Rs.180 Local / Rs.300 Outside, zero deductions).</div></div>' +
           '<div class="stat-grid">' +
           '<div class="stat"><div class="label">Assigned PINs</div><div class="value">' + (ce.pins_count || cePins.length) + '</div><div class="hint">Auto-routes new complaints</div></div>' +
           '<button type="button" class="stat" id="ce-kpi-open"><div class="label">Open Complaints</div><div class="value">' + (ce.open_complaints_count || 0) + '</div><div class="hint">Click to inspect resolution tracker</div></button>' +
           '<div class="stat"><div class="label">Resolved Complaints</div><div class="value">' + (ce.closed_complaints_count || 0) + '</div><div class="hint">Happy Code verified</div></div>' +
-          '<button type="button" class="stat" id="ce-kpi-pay"><div class="label">Net Centre Payouts</div><div class="value">Rs. ' + esc(ps.net_centre_total != null ? ps.net_centre_total : (ps.total_amount || 0)) + '</div><div class="hint">Gross Rs.' + esc(ps.total_amount || 0) + ' − Tech Rs.' + esc(ps.technician_deduction_total || 0) + '</div></button>' +
+          '<button type="button" class="stat" id="ce-kpi-pay"><div class="label">Centre Payouts</div><div class="value">Rs. ' + esc(ps.total_amount || 0) + '</div><div class="hint">Paid Rs.' + esc(ps.paid_amount || 0) + ' · Due Rs.' + esc(ps.balance_due != null ? ps.balance_due : (ps.pending_amount || 0)) + '</div></button>' +
           '</div>' +
           '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">' +
           '<h3 style="margin:0">Serviceable PIN Codes (' + cePins.length + ')</h3>' +
@@ -2559,25 +2577,6 @@
         body.querySelector('#ce-add-pin-2').onclick = function () { openAddPinModal(ce, centres, load); };
         body.querySelector('#ce-add-cred').onclick = function () { openAssignLoginModal(ce.id, ce.name, load); };
         body.querySelector('#ce-add-cred-2').onclick = function () { openAssignLoginModal(ce.id, ce.name, load); };
-        body.querySelector('#ce-edit-rates').onclick = function () {
-          var m = openModal('Technician Fee Deduction Rates — ' + ce.name,
-            '<p class="small muted">When a technician completes a visit at the customer address, their visit fee is automatically deducted from the centre payout (Gross Rs.180 Local / Rs.300 Outside).</p>' +
-            '<div class="form-row"><div class="field"><label for="cr-loc">Local Tech Deduction (Rs. 0-180)</label><input id="cr-loc" type="number" min="0" max="180" value="' + esc(ce.tech_fee_local != null ? ce.tech_fee_local : 100) + '"></div>' +
-            '<div class="field"><label for="cr-out">Outside / Far Tech Deduction (Rs. 0-300)</label><input id="cr-out" type="number" min="0" max="300" value="' + esc(ce.tech_fee_outside != null ? ce.tech_fee_outside : 180) + '"></div></div>' +
-            '<div class="modal-actions"><button type="button" class="btn" id="cr-save">Save Deduction Rates</button></div>'
-          );
-          m.querySelector('#cr-save').onclick = async function () {
-            try {
-              await Api.put('/api/v1/centres/' + ce.id, {
-                tech_fee_local: Number(m.querySelector('#cr-loc').value),
-                tech_fee_outside: Number(m.querySelector('#cr-out').value)
-              });
-              toast('Technician deduction rates updated', 'success');
-              closeModal();
-              load();
-            } catch (e) { toast(e.message, 'error'); }
-          };
-        };
         body.querySelector('#ce-tog-act').onclick = async function () {
           try {
             await Api.put('/api/v1/centres/' + ce.id, { active: !ce.active });
@@ -2832,12 +2831,15 @@
     load();
   }
 
-  // ---------- 15. PAYMENTS (ADDRESS -> TECHNICIAN DEDUCTION -> NET CENTRE SETTLEMENT) ----------
+  // ---------- 15. PAYMENTS (TWO-TIER FLOW: OWNER -> SERVICE CENTRES; CENTRES -> TECHNICIANS) ----------
   async function renderPayments() {
     var ws = currentWorkspace();
     var isOwner = ws.role === 'owner';
     var isCentreAdmin = ws.role === 'centre_admin';
-    renderStaffShell('#/app/payments', 'Centre & Technician Payout Settlements', '<div class="loading"><div class="spinner"></div>Loading payments…</div>',
+    renderStaffShell(
+      '#/app/payments',
+      isOwner ? 'Centre Payments & Stock Settlement' : 'Branch Payouts & Technician Settlement',
+      '<div class="loading"><div class="spinner"></div>Loading payments…</div>',
       '<button type="button" class="btn secondary small" id="pay-stmt">Download Statement PDF</button>'
     );
     var body = document.getElementById('main-body');
@@ -2846,171 +2848,327 @@
     var curStatus = '';
 
     async function load() {
-      var q = { page_size: 60 };
-      if (isOwner && curCentre) q.centre_id = curCentre;
-      if (curStatus) q.status = curStatus;
+      try {
+        var q = { page_size: 80 };
+        if (isOwner && curCentre) q.centre_id = curCentre;
+        if (curStatus) q.status = curStatus;
 
-      var data = await Api.get('/api/v1/payments', q);
-      var items = Api.itemsOf(data).items;
-      var summary = data.summary || {};
-      var byCentre = summary.by_centre || [];
-      var byTech = data.technician_summary || [];
-      var rates = data.centre_rates || (byCentre[0] ? {
-        tech_fee_local: byCentre[0].tech_fee_local != null ? byCentre[0].tech_fee_local : 100,
-        tech_fee_outside: byCentre[0].tech_fee_outside != null ? byCentre[0].tech_fee_outside : 180
-      } : { tech_fee_local: 100, tech_fee_outside: 180 });
+        var data = await Api.get('/api/v1/payments', q);
+        var items = Api.itemsOf(data).items;
+        var summary = data.summary || {};
+        var byCentre = summary.by_centre || [];
+        var byTech = data.technician_summary || [];
+        var history = data.payment_history || [];
+        var stockParts = data.centre_stock_parts || [];
 
-      var flowBanner =
-        '<div class="callout" style="margin-top:0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">' +
-        '<div><b>Address &rarr; Technician Assignment &rarr; Centre Deduction Flow:</b> Closing a complaint at a customer address generates a Gross Centre Payout (<b class="tnum">Rs.180</b> Local / <b class="tnum">Rs.300</b> Outside). The assigned Technician\'s visit fee (<b class="tnum">Rs.' + esc(rates.tech_fee_local) + '</b> Local / <b class="tnum">Rs.' + esc(rates.tech_fee_outside) + '</b> Outside) is automatically deducted, leaving the <b>Net Centre Retained</b> share.</div>' +
-        (isCentreAdmin ? '<button type="button" class="btn small secondary" id="pay-cfg-rates">Configure Tech Deduction Rates</button>' : '') +
-        '</div>' +
-        '<div class="stat-grid">' +
-        '<div class="stat"><div class="label">Gross Centre Payout</div><div class="value">Rs. ' + esc(summary.gross_total || 0) + '</div><div class="hint">Pending Rs.' + esc(summary.pending_amount || 0) + ' · Paid Rs.' + esc(summary.paid_amount || 0) + '</div></div>' +
-        '<div class="stat"><div class="label">− Technician Fee Deducted</div><div class="value" style="color:var(--orange)">Rs. ' + esc(summary.technician_deduction_total || 0) + '</div><div class="hint">Pending Tech Rs.' + esc(summary.tech_pending_amount || 0) + ' · Paid Tech Rs.' + esc(summary.tech_paid_amount || 0) + '</div></div>' +
-        '<div class="stat"><div class="label">= Net Centre Retained</div><div class="value" style="color:var(--green)">Rs. ' + esc(summary.net_centre_total || 0) + '</div><div class="hint">After technician visit deductions</div></div>' +
-        '<div class="stat"><div class="label">Tech Share Settled</div><div class="value">Rs. ' + esc(summary.tech_paid_amount || 0) + '</div><div class="hint">Rs.' + esc(summary.tech_pending_amount || 0) + ' due to technicians</div></div>' +
-        '</div>';
+        var flowNote =
+          '<div class="callout" style="margin-top:0">' +
+          (isOwner
+            ? '<b>Two-Tier Settlement Policy:</b> Owner settles 100% of closed warranty payouts directly with Service Centres (<b class="tnum">Rs.180</b> Local / <b class="tnum">Rs.300</b> Outside — zero deductions). Each Service Centre independently pays its field Technicians; Technician payout status below is read-only for Owner review.'
+            : '<b>Branch Settlement Policy:</b> Owner pays 100% of closed warranty payouts to your Service Centre (<b class="tnum">Rs.180</b> Local / <b class="tnum">Rs.300</b> Outside — zero deductions). Manage and record payouts to your branch Technicians directly below.') +
+          '</div>';
 
-      var summaryCard = '<div class="card"><h3 style="margin-bottom:10px">Centre-wise Gross, Technician Deduction &amp; Net Retained</h3>' +
-        '<div class="table-wrap"><table><thead><tr><th>Service Centre</th><th>Assigned PINs</th><th>Open / Closed</th><th>Gross Total</th><th>− Tech Deducted</th><th>Net Retained</th><th>Tech Share</th><th>Centre Status</th></tr></thead><tbody>' +
-        (byCentre.length ? byCentre.map(function (r) {
-          return '<tr><td>' + (isOwner
-            ? '<button type="button" class="btn-link" data-pay-cid="' + r.centre_id + '">' + esc(r.centre_name) + '</button>'
-            : '<b>' + esc(r.centre_name) + '</b>') +
-            '<div class="sub">Rates: Rs.' + esc(r.tech_fee_local != null ? r.tech_fee_local : 100) + ' Local · Rs.' + esc(r.tech_fee_outside != null ? r.tech_fee_outside : 180) + ' Out</div></td>' +
-            '<td class="tnum">' + r.pins_count + ' PINs</td>' +
-            '<td class="tnum">' + r.open_complaints + ' open · ' + r.closed_complaints + ' closed</td>' +
-            '<td class="tnum strong">Rs.' + (r.gross_total != null ? r.gross_total : r.total_amount) + '</td>' +
-            '<td class="tnum" style="color:var(--orange)">−Rs.' + (r.technician_deduction_total || 0) + '</td>' +
-            '<td class="tnum strong" style="color:var(--green)">Rs.' + (r.net_centre_total != null ? r.net_centre_total : r.total_amount) + '</td>' +
-            '<td class="tnum small">Rs.' + (r.tech_pending_amount || 0) + ' pend / Rs.' + (r.tech_paid_amount || 0) + ' paid</td>' +
-            '<td class="tnum small">' + r.pending_count + 'p / ' + r.approved_count + 'a / ' + r.paid_count + 'd</td></tr>';
-        }).join('') : '<tr><td colspan="8"><div class="empty small">No centres found.</div></td></tr>') +
-        '</tbody></table></div></div>';
+        var topBox = isOwner
+          ? '<div class="stat-grid">' +
+            '<div class="stat"><div class="label">Total Paid by Owner</div><div class="value" style="color:var(--green)">Rs. ' + esc(summary.paid_amount || 0) + '</div><div class="hint tnum">' + (summary.paid_count || 0) + ' complaint(s) settled · ' + history.length + ' transaction(s)</div></div>' +
+            '<div class="stat"><div class="label">Pending Balance Due</div><div class="value" style="color:' + ((summary.balance_due || 0) > 0 ? 'var(--amber)' : 'var(--navy-ink)') + '">Rs. ' + esc(summary.balance_due || 0) + '</div><div class="hint tnum">' + (summary.unpaid_count || 0) + ' unpaid complaint(s) across centres</div></div>' +
+            '<div class="stat"><div class="label">Total Centre Payouts</div><div class="value">Rs. ' + esc(summary.total_amount || 0) + '</div><div class="hint tnum">Approved Rs.' + esc(summary.approved_amount || 0) + ' · Pending Rs.' + esc(summary.pending_amount || 0) + '</div></div>' +
+            '<div class="stat"><div class="label">Centre Stock (Good + Defective)</div><div class="value">' + esc(summary.total_stock_at_centres || 0) + ' pcs</div><div class="hint tnum">' + esc(summary.total_good_on_hand || 0) + ' Good · ' + esc(summary.total_defective_pending_owner || 0) + ' Defective · ' + esc(summary.total_defective_returned_owner || 0) + ' Returned</div></div>' +
+            '</div>'
+          : '<div class="stat-grid">' +
+            '<div class="stat"><div class="label">Received from Owner</div><div class="value" style="color:var(--green)">Rs. ' + esc(summary.paid_amount || 0) + '</div><div class="hint tnum">' + (summary.paid_count || 0) + ' settled · Total Earned Rs.' + esc(summary.total_amount || 0) + '</div></div>' +
+            '<div class="stat"><div class="label">Balance Due from Owner</div><div class="value" style="color:' + ((summary.balance_due || 0) > 0 ? 'var(--amber)' : 'var(--navy-ink)') + '">Rs. ' + esc(summary.balance_due || 0) + '</div><div class="hint tnum">' + (summary.unpaid_count || 0) + ' complaint(s) awaiting Owner payout</div></div>' +
+            '<div class="stat"><div class="label">Paid to Technicians</div><div class="value">Rs. ' + esc(summary.tech_paid_amount || 0) + '</div><div class="hint tnum">Due to Technicians: Rs.' + esc(summary.tech_pending_amount || 0) + '</div></div>' +
+            '<div class="stat"><div class="label">Branch Stock (Good + Defective)</div><div class="value">' + esc(summary.total_stock_at_centres || 0) + ' pcs</div><div class="hint tnum">' + esc(summary.total_good_on_hand || 0) + ' Good · ' + esc(summary.total_defective_pending_owner || 0) + ' Defective · ' + esc(summary.total_defective_returned_owner || 0) + ' Returned</div></div>' +
+            '</div>';
 
-      var techCard = '<div class="card"><h3 style="margin-bottom:10px">Technician Visit Deductions (Earned Per Assigned Address)</h3>' +
-        (byTech.length ? '<div class="table-wrap"><table><thead><tr><th>Technician</th><th>Service Centre</th><th>Closed Jobs</th><th>Gross Generated</th><th>− Deducted Share</th><th>Pending Tech Payout</th><th>Paid to Tech</th></tr></thead><tbody>' +
-          byTech.map(function (t) {
-            return '<tr><td><b>' + esc(t.technician_name) + '</b>' + (t.user_code ? '<div class="sub mono">' + esc(t.user_code) + '</div>' : '') + '</td>' +
-              '<td>' + esc(t.centre_name) + '</td>' +
-              '<td class="tnum">' + t.jobs_count + '</td>' +
-              '<td class="tnum">Rs.' + t.gross_generated + '</td>' +
-              '<td class="tnum strong">Rs.' + t.total_deducted + '</td>' +
-              '<td class="tnum" style="color:var(--orange)">Rs.' + t.tech_pending + '</td>' +
-              '<td class="tnum" style="color:var(--green)">Rs.' + t.tech_paid + '</td></tr>';
-          }).join('') + '</tbody></table></div>'
-        : '<div class="empty small">No technician-assigned closed complaint payouts yet.</div>') +
-        '</div>';
+        var activeCentre = isOwner && curCentre
+          ? byCentre.find(function (c) { return String(c.centre_id) === String(curCentre); })
+          : null;
 
-      var filterBar = '<div class="card"><div class="toolbar">' +
-        (isOwner ? '<div class="field"><label for="pay-centre">Service Centre</label><select id="pay-centre"><option value="">All Centres</option>' +
-          centres.map(function (c) { return '<option value="' + c.id + '"' + (String(curCentre) === String(c.id) ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') +
-          '</select></div>' : '') +
-        '<div class="field"><label for="pay-st">Settlement Status</label><select id="pay-st"><option value="">All Statuses</option>' +
-        ['pending', 'approved', 'paid'].map(function (st) {
-          return '<option value="' + st + '"' + (curStatus === st ? ' selected' : '') + '>' + st.charAt(0).toUpperCase() + st.slice(1) + '</option>';
-        }).join('') + '</select></div>' +
-        '<button type="button" class="btn small" id="pay-go">Filter</button>' +
-        '</div></div>';
+        var centreOverviewHtml = '';
+        var centreReviewHtml = '';
+        var techSummaryHtml = '';
+        var stockTableHtml = '';
+        var historyHtml = '';
 
-      var ledgerTable = items.length ? '<div class="table-wrap"><table><thead><tr><th>Complaint &amp; Address</th><th>PIN / Band</th><th>Assigned Tech</th><th>Gross</th><th>− Tech Fee</th><th>Net Centre</th><th>Centre Status</th><th>Tech Share Status</th><th>Actions</th></tr></thead><tbody>' +
-        items.map(function (p) {
-          var btns = [];
-          if (isOwner && p.status === 'pending') btns.push('<button type="button" class="btn small" data-pa="' + p.id + '">Approve</button>');
-          else if (isOwner && p.status === 'approved') btns.push('<button type="button" class="btn small" data-pm="' + p.id + '">Pay Centre</button>');
-          if ((isOwner || isCentreAdmin) && (p.technician_deduction || 0) > 0 && p.tech_payout_status === 'pending') {
-            btns.push('<button type="button" class="btn amber small" data-ptp="' + p.id + '" data-ptn="' + esc(p.technician_name || 'Technician') + '" data-ptamt="' + esc(p.technician_deduction) + '">Pay Tech Share</button>');
-          }
-          var techStatusHtml = p.tech_payout_status === 'paid'
-            ? statusBadge('paid') + (p.tech_reference_id ? '<div class="sub mono">' + esc(p.tech_payment_mode + ' · ' + p.tech_reference_id) + '</div>' : '')
-            : (p.tech_payout_status === 'pending' ? statusBadge('pending') : badge('No Tech', 'grey'));
-          return '<tr><td><b class="mono">' + esc(p.complaint_no) + '</b><div class="sub">' + esc(p.customer_name || '') + (p.customer_address ? ' · ' + esc(p.customer_address) : '') + '</div></td>' +
-            '<td><span class="mono">' + esc(p.pin_code || '—') + '</span><div class="sub">' + esc(p.distance_band || 'local') + '</div></td>' +
-            '<td><b>' + esc(p.technician_name || 'Unassigned') + '</b><div class="sub">' + esc(p.centre_name || '') + '</div></td>' +
-            '<td class="tnum">Rs.' + (p.gross_amount != null ? p.gross_amount : p.amount) + '</td>' +
-            '<td class="tnum" style="color:var(--orange)">−Rs.' + (p.technician_deduction || 0) + '</td>' +
-            '<td class="tnum strong" style="color:var(--green)">Rs.' + (p.net_centre_amount != null ? p.net_centre_amount : p.amount) + '</td>' +
-            '<td>' + statusBadge(p.status) + (p.reference_id ? '<div class="sub mono">' + esc(p.mode + ' · ' + p.reference_id) + '</div>' : '') + '</td>' +
-            '<td>' + techStatusHtml + '</td>' +
-            '<td style="display:flex;gap:5px;flex-wrap:wrap">' + (btns.length ? btns.join('') : '—') + '</td></tr>';
-        }).join('') + '</tbody></table></div>' : '<div class="card"><div class="empty">No payouts match your filters.</div></div>';
+        if (isOwner && !activeCentre) {
+          centreOverviewHtml =
+            '<div class="card"><div class="section-header" style="margin-bottom:10px"><h3>Service Centres Overview — Payments &amp; Stock (Good + Defective)</h3><span class="small muted">Click any centre to open its full review</span></div>' +
+            '<div class="table-wrap"><table><thead><tr><th>Service Centre</th><th>PINs &amp; Jobs</th><th>Stock (Good + Defective)</th><th style="text-align:right">Total Payouts</th><th style="text-align:right">Paid by Owner</th><th style="text-align:right">Balance Due</th><th>Tech Payouts (View Only)</th><th>Actions</th></tr></thead><tbody>' +
+            (byCentre.length ? byCentre.map(function (r) {
+              return '<tr>' +
+                '<td><button type="button" class="btn-link" data-pay-cid="' + r.centre_id + '">' + esc(r.centre_name) + '</button>' +
+                '<div class="sub">' + esc([r.city, r.district].filter(Boolean).join(', ') || '—') + '</div></td>' +
+                '<td class="tnum">' + r.pins_count + ' PINs<div class="sub">' + r.open_complaints + ' open · ' + r.closed_complaints + ' closed</div></td>' +
+                '<td class="tnum"><b>' + (r.stock_total || 0) + ' total</b>' +
+                '<div class="sub">' + (r.good_on_hand || 0) + ' Good + ' + (r.defective_pending_owner || 0) + ' Defective' + ((r.defective_returned_owner || 0) > 0 ? ' (' + r.defective_returned_owner + ' ret)' : '') + '</div></td>' +
+                '<td class="tnum strong" style="text-align:right">Rs.' + (r.total_amount || 0) + '</td>' +
+                '<td class="tnum" style="text-align:right;color:var(--green)">Rs.' + (r.paid_amount || 0) + '</td>' +
+                '<td class="tnum strong" style="text-align:right;color:' + ((r.balance_due || 0) > 0 ? 'var(--amber)' : 'var(--muted)') + '">Rs.' + (r.balance_due || 0) + '</td>' +
+                '<td class="tnum small">Paid Rs.' + (r.tech_paid_amount || 0) + '<div class="sub">Pend Rs.' + (r.tech_pending_amount || 0) + '</div></td>' +
+                '<td><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
+                '<button type="button" class="btn small secondary" data-pay-cid="' + r.centre_id + '">Review</button>' +
+                ((r.balance_due || 0) > 0 ? '<button type="button" class="btn small" data-settle-cid="' + r.centre_id + '" data-settle-name="' + esc(r.centre_name) + '" data-settle-amt="' + esc(r.balance_due) + '" data-settle-cnt="' + esc(r.unpaid_count || 0) + '">Pay Balance</button>' : '') +
+                '</div></td></tr>';
+            }).join('') : '<tr><td colspan="8"><div class="empty small">No service centres found.</div></td></tr>') +
+            '</tbody></table></div></div>';
+        }
 
-      body.innerHTML = flowBanner + summaryCard + techCard + filterBar + ledgerTable;
+        if (isOwner && activeCentre) {
+          centreReviewHtml =
+            '<div class="crumb-bar">' +
+            '<button type="button" class="crumb-btn" id="pay-all-centres">All Service Centres</button>' +
+            '<span class="crumb-sep">&rsaquo;</span>' +
+            '<button type="button" class="crumb-btn current" aria-current="page">' + esc(activeCentre.centre_name) + ' — Full Review</button>' +
+            '<span style="flex:1"></span>' +
+            ((activeCentre.balance_due || 0) > 0
+              ? '<button type="button" class="btn small" data-settle-cid="' + activeCentre.centre_id + '" data-settle-name="' + esc(activeCentre.centre_name) + '" data-settle-amt="' + esc(activeCentre.balance_due) + '" data-settle-cnt="' + esc(activeCentre.unpaid_count || 0) + '">Pay Balance Due (Rs.' + esc(activeCentre.balance_due) + ')</button>'
+              : badge('All Centre Payouts Settled', 'green')) +
+            '</div>' +
+            '<div class="stat-grid">' +
+            '<div class="stat"><div class="label">' + esc(activeCentre.centre_name) + ' Total</div><div class="value">Rs. ' + esc(activeCentre.total_amount || 0) + '</div><div class="hint tnum">' + activeCentre.closed_complaints + ' closed · ' + activeCentre.open_complaints + ' open · ' + activeCentre.pins_count + ' PINs</div></div>' +
+            '<div class="stat"><div class="label">Paid by Owner</div><div class="value" style="color:var(--green)">Rs. ' + esc(activeCentre.paid_amount || 0) + '</div><div class="hint tnum">' + activeCentre.paid_count + ' complaint(s) paid</div></div>' +
+            '<div class="stat"><div class="label">Balance Due to Centre</div><div class="value" style="color:' + ((activeCentre.balance_due || 0) > 0 ? 'var(--amber)' : 'var(--navy-ink)') + '">Rs. ' + esc(activeCentre.balance_due || 0) + '</div><div class="hint tnum">' + activeCentre.pending_count + ' pending · ' + activeCentre.approved_count + ' approved</div></div>' +
+            '<div class="stat"><div class="label">Centre Stock (Good + Def)</div><div class="value">' + esc(activeCentre.stock_total || 0) + ' pcs</div><div class="hint tnum">' + esc(activeCentre.good_on_hand || 0) + ' Good · ' + esc(activeCentre.defective_pending_owner || 0) + ' Defective · ' + esc(activeCentre.defective_returned_owner || 0) + ' Returned</div></div>' +
+            '</div>';
+        }
 
-      var cfgBtn = body.querySelector('#pay-cfg-rates');
-      if (cfgBtn) cfgBtn.onclick = function () {
-        var m = openModal('Configure Branch Technician Fee Deduction Rates',
-          '<p class="small muted">Set how much is deducted from the centre payout and credited to the assigned Technician when they resolve a complaint at the customer address.</p>' +
-          '<div class="form-row"><div class="field"><label for="cr-l">Local Address Deduction (Rs. 0-180)</label><input id="cr-l" type="number" min="0" max="180" value="' + esc(rates.tech_fee_local) + '"></div>' +
-          '<div class="field"><label for="cr-o">Outside / Far Deduction (Rs. 0-300)</label><input id="cr-o" type="number" min="0" max="300" value="' + esc(rates.tech_fee_outside) + '"></div></div>' +
-          '<div class="modal-actions"><button type="button" class="btn" id="cr-go">Save Deduction Rates</button></div>'
-        );
-        m.querySelector('#cr-go').onclick = async function () {
-          try {
-            var res = await Api.put('/api/v1/centre/payout-rates', {
-              tech_fee_local: Number(m.querySelector('#cr-l').value),
-              tech_fee_outside: Number(m.querySelector('#cr-o').value)
-            });
-            toast('Updated rates' + (res.synced_pending_payments ? ' · synced ' + res.synced_pending_payments + ' pending payout(s)' : ''), 'success');
-            closeModal();
-            load();
-          } catch (e) { toast(e.message, 'error'); }
-        };
-      };
+        if (stockParts.length && (activeCentre || isCentreAdmin)) {
+          var visibleParts = stockParts.filter(function (sp) {
+            return sp.good_qty > 0 || sp.defective_qty > 0 || sp.good_received > 0 || sp.defective_returned_owner > 0;
+          });
+          var showParts = visibleParts.length ? visibleParts : stockParts;
+          stockTableHtml =
+            '<div class="card"><div class="section-header" style="margin-bottom:10px"><h3>' +
+            (activeCentre ? esc(activeCentre.centre_name) + ' — Stock Breakdown (Good + Defective)' : 'Branch Stock Summary (Good + Defective)') +
+            '</h3><span class="small muted tnum">Good On Hand + Defective Pending Return = Total Physical Stock</span></div>' +
+            '<div class="table-wrap"><table><thead><tr><th>Spare Part</th><th>Model</th><th style="text-align:right">Good Received</th><th style="text-align:right">Good On Hand</th><th style="text-align:right">Issued to Tech</th><th style="text-align:right">Defective Pending</th><th style="text-align:right">Total (Good+Def)</th><th style="text-align:right">Returned to Owner</th></tr></thead><tbody>' +
+            showParts.map(function (sp) {
+              var totOnHand = (sp.good_qty || 0) + (sp.defective_qty || 0);
+              return '<tr><td><b>' + esc(sp.part_name) + '</b></td><td>' + esc(sp.model_name || '—') + '</td>' +
+                '<td class="tnum" style="text-align:right">' + (sp.good_received || 0) + '</td>' +
+                '<td class="tnum strong" style="text-align:right;color:var(--green)">' + (sp.good_qty || 0) + '</td>' +
+                '<td class="tnum" style="text-align:right">' + (sp.good_issued_tech || 0) + '</td>' +
+                '<td class="tnum" style="text-align:right">' + ((sp.defective_qty || 0) > 0 ? badge(sp.defective_qty + ' def', 'amber') : '0') + '</td>' +
+                '<td class="tnum strong" style="text-align:right">' + totOnHand + '</td>' +
+                '<td class="tnum" style="text-align:right">' + (sp.defective_returned_owner || 0) + '</td></tr>';
+            }).join('') + '</tbody></table></div></div>';
+        }
 
-      body.querySelector('#pay-go').onclick = function () {
-        if (isOwner && body.querySelector('#pay-centre')) curCentre = body.querySelector('#pay-centre').value;
-        curStatus = body.querySelector('#pay-st').value;
-        load();
-      };
-      body.querySelectorAll('[data-pay-cid]').forEach(function (b) {
-        b.onclick = function () {
-          curCentre = curCentre === b.dataset.payCid ? '' : b.dataset.payCid;
+        if (isCentreAdmin || activeCentre) {
+          techSummaryHtml =
+            '<div class="card"><div class="section-header" style="margin-bottom:10px"><h3>' +
+            (isOwner ? 'Technician Payouts at ' + esc(activeCentre.centre_name) + ' (View Only)' : 'Branch Technician Payouts (Centre Pays Technicians)') +
+            '</h3><span class="small muted">' +
+            (isOwner ? 'Owner cannot pay technicians directly; Service Centre settles technician payouts.' : 'Settle pending technician job payouts directly from your centre account.') +
+            '</span></div>' +
+            (byTech.length ? '<div class="table-wrap"><table><thead><tr><th>Technician</th><th>Closed Jobs</th><th style="text-align:right">Total Share</th><th style="text-align:right">Paid by Centre</th><th style="text-align:right">Pending Due</th>' +
+              (isCentreAdmin ? '<th>Action</th>' : '') + '</tr></thead><tbody>' +
+              byTech.map(function (t) {
+                return '<tr><td><b>' + esc(t.technician_name) + '</b>' + (t.user_code ? '<div class="sub mono">' + esc(t.user_code) + '</div>' : '') + '</td>' +
+                  '<td class="tnum">' + t.jobs_count + '</td>' +
+                  '<td class="tnum strong" style="text-align:right">Rs.' + (t.gross_generated || 0) + '</td>' +
+                  '<td class="tnum" style="text-align:right;color:var(--green)">Rs.' + (t.tech_paid || 0) + '</td>' +
+                  '<td class="tnum strong" style="text-align:right;color:' + ((t.tech_pending || 0) > 0 ? 'var(--amber)' : 'var(--muted)') + '">Rs.' + (t.tech_pending || 0) + '</td>' +
+                  (isCentreAdmin
+                    ? '<td>' + ((t.tech_pending || 0) > 0
+                        ? '<button type="button" class="btn amber small" data-settle-tech="' + t.technician_id + '" data-tech-name="' + esc(t.technician_name) + '" data-tech-amt="' + esc(t.tech_pending) + '">Pay Balance (Rs.' + esc(t.tech_pending) + ')</button>'
+                        : badge('Settled', 'green')) + '</td>'
+                    : '') +
+                  '</tr>';
+              }).join('') + '</tbody></table></div>'
+            : '<div class="empty small">No technician-assigned closed complaint payouts yet.</div>') +
+            '</div>';
+        }
+
+        historyHtml =
+          '<div class="card"><div class="section-header" style="margin-bottom:10px"><h3>' +
+          (isOwner
+            ? (activeCentre ? 'Owner Payment History — ' + esc(activeCentre.centre_name) : 'Owner-to-Centre Payment History (' + history.length + ')')
+            : 'Payments Received from Owner (' + history.length + ')') +
+          '</h3><span class="small muted">Recorded Owner settlements with UTR / Reference</span></div>' +
+          (history.length ? '<div class="table-wrap"><table><thead><tr><th>Settlement ID</th><th>Date &amp; Time</th><th>Service Centre</th><th>Complaints Covered</th><th>Mode &amp; UTR / Ref</th><th style="text-align:right">Total Paid</th><th>Paid By</th></tr></thead><tbody>' +
+            history.map(function (h) {
+              var compList = Array.isArray(h.complaint_nos) && h.complaint_nos.length
+                ? h.complaint_nos.slice(0, 3).join(', ') + (h.complaint_nos.length > 3 ? ' +' + (h.complaint_nos.length - 3) + ' more' : '')
+                : '';
+              return '<tr><td class="mono strong">' + esc(h.settlement_id) + '</td>' +
+                '<td class="tnum small">' + fmtDT(h.paid_at) + '</td>' +
+                '<td><b>' + esc(h.centre_name) + '</b></td>' +
+                '<td><span class="tnum">' + (h.complaints_count || 1) + ' job(s)</span>' + (compList ? '<div class="sub mono">' + esc(compList) + '</div>' : '') + '</td>' +
+                '<td><b>' + esc(h.mode) + '</b><div class="sub mono">' + esc(h.reference_id) + '</div></td>' +
+                '<td class="tnum strong" style="text-align:right;color:var(--green)">Rs.' + (h.total_amount || 0) + '</td>' +
+                '<td>' + esc(h.paid_by || 'Owner') + '</td></tr>';
+            }).join('') + '</tbody></table></div>'
+          : '<div class="empty small">No Owner-to-Centre settlements recorded yet.</div>') +
+          '</div>';
+
+        var filterBar = '<div class="card"><div class="toolbar">' +
+          (isOwner ? '<div class="field"><label for="pay-centre">Service Centre</label><select id="pay-centre"><option value="">All Centres</option>' +
+            centres.map(function (c) { return '<option value="' + c.id + '"' + (String(curCentre) === String(c.id) ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') +
+            '</select></div>' : '') +
+          '<div class="field"><label for="pay-st">Owner Settlement Status</label><select id="pay-st"><option value="">All Statuses</option>' +
+          ['pending', 'approved', 'paid'].map(function (st) {
+            return '<option value="' + st + '"' + (curStatus === st ? ' selected' : '') + '>' + st.charAt(0).toUpperCase() + st.slice(1) + '</option>';
+          }).join('') + '</select></div>' +
+          '<button type="button" class="btn small" id="pay-go">Filter</button>' +
+          (curCentre || curStatus ? '<button type="button" class="btn ghost small" id="pay-clear">Clear</button>' : '') +
+          '</div></div>';
+
+        var ledgerTable = '<div class="card"><div class="section-header" style="margin-bottom:10px"><h3>Complaint Payout Ledger (' + items.length + ')</h3><span class="small muted">' +
+          (isOwner ? 'Owner pays Centres only · Technician payout column is read-only' : 'Centre pays Technicians for assigned field jobs') +
+          '</span></div>' +
+          (items.length ? '<div class="table-wrap"><table><thead><tr><th>Complaint &amp; Address</th><th>PIN / Band</th><th>Assigned Tech</th><th style="text-align:right">Centre Payout</th><th>Owner &rarr; Centre</th><th>Centre &rarr; Tech' + (isOwner ? ' (View)' : '') + '</th><th>Actions</th></tr></thead><tbody>' +
+            items.map(function (p) {
+              var btns = [];
+              if (isOwner && p.status === 'pending') {
+                btns.push('<button type="button" class="btn small secondary" data-pa="' + p.id + '">Approve</button>');
+                btns.push('<button type="button" class="btn small" data-pm="' + p.id + '" data-pamt="' + esc(p.gross_amount != null ? p.gross_amount : p.amount) + '">Pay Centre</button>');
+              } else if (isOwner && p.status === 'approved') {
+                btns.push('<button type="button" class="btn small" data-pm="' + p.id + '" data-pamt="' + esc(p.gross_amount != null ? p.gross_amount : p.amount) + '">Pay Centre</button>');
+              }
+              if (isCentreAdmin && p.technician_id && p.tech_payout_status === 'pending') {
+                var amtVal = p.gross_amount != null ? p.gross_amount : p.amount;
+                btns.push('<button type="button" class="btn amber small" data-ptp="' + p.id + '" data-ptn="' + esc(p.technician_name || 'Technician') + '" data-ptamt="' + esc(amtVal) + '">Pay Tech</button>');
+              }
+              var techStatusHtml = p.tech_payout_status === 'paid'
+                ? statusBadge('paid') + (p.tech_reference_id ? '<div class="sub mono">' + esc(p.tech_payment_mode + ' · ' + p.tech_reference_id) + '</div>' : '')
+                : (p.tech_payout_status === 'pending' ? statusBadge('pending') : badge('Walk-in / Desk', 'grey'));
+              var payoutAmt = p.gross_amount != null ? p.gross_amount : p.amount;
+              return '<tr><td><b class="mono">' + esc(p.complaint_no) + '</b><div class="sub">' + esc(p.customer_name || '') + (p.customer_address ? ' · ' + esc(p.customer_address) : '') + '</div></td>' +
+                '<td><span class="mono">' + esc(p.pin_code || '—') + '</span><div class="sub">' + esc(p.distance_band || 'local') + '</div></td>' +
+                '<td><b>' + esc(p.technician_name || 'Walk-in / Desk') + '</b><div class="sub">' + esc(p.centre_name || '') + '</div></td>' +
+                '<td class="tnum strong" style="text-align:right">Rs.' + payoutAmt + '</td>' +
+                '<td>' + statusBadge(p.status) + (p.reference_id ? '<div class="sub mono">' + esc(p.mode + ' · ' + p.reference_id) + '</div>' : '') + '</td>' +
+                '<td>' + techStatusHtml + '</td>' +
+                '<td><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' + (btns.length ? btns.join('') : '<span class="small muted">' + (isOwner && p.status === 'paid' ? 'Settled' : '—') + '</span>') + '</div></td></tr>';
+            }).join('') + '</tbody></table></div>' : '<div class="empty small">No payouts match your filters.</div>') +
+          '</div>';
+
+        body.innerHTML = (isOwner && activeCentre ? '' : topBox) + flowNote +
+          (isOwner
+            ? (activeCentre
+                ? centreReviewHtml + stockTableHtml + techSummaryHtml + historyHtml + filterBar + ledgerTable
+                : centreOverviewHtml + historyHtml + filterBar + ledgerTable)
+            : techSummaryHtml + stockTableHtml + historyHtml + filterBar + ledgerTable);
+
+        var backCentresBtn = body.querySelector('#pay-all-centres');
+        if (backCentresBtn) backCentresBtn.onclick = function () { curCentre = ''; load(); };
+
+        body.querySelector('#pay-go').onclick = function () {
+          if (isOwner && body.querySelector('#pay-centre')) curCentre = body.querySelector('#pay-centre').value;
+          curStatus = body.querySelector('#pay-st').value;
           load();
         };
-      });
-      body.querySelectorAll('[data-pa]').forEach(function (b) { b.onclick = async function () { await Api.post('/api/v1/payments/' + b.dataset.pa + '/approve'); toast('Payment approved', 'success'); load(); }; });
-      body.querySelectorAll('[data-pm]').forEach(function (b) {
-        b.onclick = function () {
-          var m = openModal('Record Centre Settlement',
-            '<div class="form-row"><div class="field"><label>Payment Mode *</label><select id="pm-m"><option>UPI</option><option>NEFT</option><option>IMPS</option><option>Bank Transfer</option></select></div>' +
-            '<div class="field"><label>Owner Reference / UTR No *</label><input id="pm-r" placeholder="UTR432198765432"></div></div>' +
-            '<div class="modal-actions"><button type="button" class="btn" id="pm-go">Mark Centre Paid</button></div>'
-          );
-          m.querySelector('#pm-go').onclick = async function () {
-            try { await Api.post('/api/v1/payments/' + b.dataset.pm + '/mark-paid', { mode: m.querySelector('#pm-m').value, reference_id: m.querySelector('#pm-r').value }); toast('Centre payment marked paid', 'success'); closeModal(); load(); }
+        var clrBtn = body.querySelector('#pay-clear');
+        if (clrBtn) clrBtn.onclick = function () { curCentre = ''; curStatus = ''; load(); };
+
+        body.querySelectorAll('[data-pay-cid]').forEach(function (b) {
+          b.onclick = function () {
+            curCentre = b.dataset.payCid;
+            load();
+          };
+        });
+
+        body.querySelectorAll('[data-settle-cid]').forEach(function (b) {
+          b.onclick = function () {
+            var m = openModal('Pay Centre Balance — ' + b.dataset.settleName,
+              '<div class="callout" style="margin-top:0">Settling <b class="tnum">' + esc(b.dataset.settleCnt) + '</b> unpaid complaint(s) totaling <b class="tnum">Rs. ' + esc(b.dataset.settleAmt) + '</b> directly to <b>' + esc(b.dataset.settleName) + '</b>.</div>' +
+              '<div class="form-row"><div class="field"><label for="sc-m">Payment Mode *</label><select id="sc-m"><option>Bank Transfer</option><option>NEFT</option><option>IMPS</option><option>UPI</option></select></div>' +
+              '<div class="field"><label for="sc-r">Owner UTR / Reference ID *</label><input id="sc-r" placeholder="UTR987654321"></div></div>' +
+              '<div class="modal-actions"><button type="button" class="btn" id="sc-go">Confirm Payment to Centre</button></div>'
+            );
+            m.querySelector('#sc-go').onclick = async function () {
+              try {
+                var out = await Api.post('/api/v1/payments/centres/' + b.dataset.settleCid + '/settle', {
+                  mode: m.querySelector('#sc-m').value,
+                  reference_id: m.querySelector('#sc-r').value
+                });
+                toast('Paid Rs.' + out.total_amount + ' to ' + b.dataset.settleName, 'success');
+                closeModal();
+                load();
+              } catch (e) { toast(e.message, 'error'); }
+            };
+          };
+        });
+
+        body.querySelectorAll('[data-settle-tech]').forEach(function (b) {
+          b.onclick = function () {
+            var m = openModal('Pay Technician Balance — ' + b.dataset.techName,
+              '<div class="callout" style="margin-top:0">Technician Balance Due: <b class="tnum">Rs. ' + esc(b.dataset.techAmt) + '</b></div>' +
+              '<div class="form-row"><div class="field"><label for="st-m">Payment Mode *</label><select id="st-m"><option>UPI</option><option>IMPS</option><option>Bank Transfer</option><option>Cash</option></select></div>' +
+              '<div class="field"><label for="st-r">Transfer Reference / Voucher *</label><input id="st-r" placeholder="UPI-TECH-2026"></div></div>' +
+              '<div class="modal-actions"><button type="button" class="btn amber" id="st-go">Confirm Technician Settlement</button></div>'
+            );
+            m.querySelector('#st-go').onclick = async function () {
+              try {
+                var out = await Api.post('/api/v1/centre/technicians/' + b.dataset.settleTech + '/settle', {
+                  mode: m.querySelector('#st-m').value,
+                  reference_id: m.querySelector('#st-r').value
+                });
+                toast('Paid Rs.' + out.total_amount + ' to ' + out.technician_name, 'success');
+                closeModal();
+                load();
+              } catch (e) { toast(e.message, 'error'); }
+            };
+          };
+        });
+
+        body.querySelectorAll('[data-pa]').forEach(function (b) {
+          b.onclick = async function () {
+            try { await Api.post('/api/v1/payments/' + b.dataset.pa + '/approve'); toast('Payment approved', 'success'); load(); }
             catch (e) { toast(e.message, 'error'); }
           };
-        };
-      });
-      body.querySelectorAll('[data-ptp]').forEach(function (b) {
-        b.onclick = function () {
-          var m = openModal('Pay Deducted Fee to ' + b.dataset.ptn,
-            '<div class="callout" style="margin-top:0">Deducted Technician Share Due: <b class="tnum">Rs. ' + esc(b.dataset.ptamt) + '</b></div>' +
-            '<div class="form-row"><div class="field"><label for="pt-m">Payment Mode *</label><select id="pt-m"><option>UPI</option><option>IMPS</option><option>Bank Transfer</option><option>Cash</option></select></div>' +
-            '<div class="field"><label for="pt-r">Transfer Reference / Voucher *</label><input id="pt-r" placeholder="UPI-TECH-1042"></div></div>' +
-            '<div class="modal-actions"><button type="button" class="btn amber" id="pt-go">Confirm Technician Payout</button></div>'
-          );
-          m.querySelector('#pt-go').onclick = async function () {
-            try {
-              await Api.post('/api/v1/payments/' + b.dataset.ptp + '/mark-tech-paid', {
-                mode: m.querySelector('#pt-m').value,
-                reference_id: m.querySelector('#pt-r').value
-              });
-              toast('Technician share marked paid', 'success');
-              closeModal();
-              load();
-            } catch (e) { toast(e.message, 'error'); }
+        });
+
+        body.querySelectorAll('[data-pm]').forEach(function (b) {
+          b.onclick = function () {
+            var m = openModal('Record Centre Settlement (Rs. ' + (b.dataset.pamt || '') + ')',
+              '<div class="form-row"><div class="field"><label for="pm-m">Payment Mode *</label><select id="pm-m"><option>UPI</option><option>NEFT</option><option>IMPS</option><option>Bank Transfer</option></select></div>' +
+              '<div class="field"><label for="pm-r">Owner Reference / UTR No *</label><input id="pm-r" placeholder="UTR432198765432"></div></div>' +
+              '<div class="modal-actions"><button type="button" class="btn" id="pm-go">Mark Centre Paid</button></div>'
+            );
+            m.querySelector('#pm-go').onclick = async function () {
+              try { await Api.post('/api/v1/payments/' + b.dataset.pm + '/mark-paid', { mode: m.querySelector('#pm-m').value, reference_id: m.querySelector('#pm-r').value }); toast('Centre payment marked paid', 'success'); closeModal(); load(); }
+              catch (e) { toast(e.message, 'error'); }
+            };
           };
-        };
-      });
+        });
+
+        body.querySelectorAll('[data-ptp]').forEach(function (b) {
+          b.onclick = function () {
+            var m = openModal('Pay Technician — ' + b.dataset.ptn,
+              '<div class="callout" style="margin-top:0">Technician Payout Due: <b class="tnum">Rs. ' + esc(b.dataset.ptamt) + '</b></div>' +
+              '<div class="form-row"><div class="field"><label for="pt-m">Payment Mode *</label><select id="pt-m"><option>UPI</option><option>IMPS</option><option>Bank Transfer</option><option>Cash</option></select></div>' +
+              '<div class="field"><label for="pt-r">Transfer Reference / Voucher *</label><input id="pt-r" placeholder="UPI-TECH-1042"></div></div>' +
+              '<div class="modal-actions"><button type="button" class="btn amber" id="pt-go">Confirm Technician Payout</button></div>'
+            );
+            m.querySelector('#pt-go').onclick = async function () {
+              try {
+                await Api.post('/api/v1/payments/' + b.dataset.ptp + '/mark-tech-paid', {
+                  mode: m.querySelector('#pt-m').value,
+                  reference_id: m.querySelector('#pt-r').value
+                });
+                toast('Technician payout marked paid', 'success');
+                closeModal();
+                load();
+              } catch (e) { toast(e.message, 'error'); }
+            };
+          };
+        });
+      } catch (e) {
+        showAlert(body, e.message || 'Unable to load payments.', 'error');
+      }
     }
-    document.getElementById('pay-stmt').onclick = function () {
-      var cid = curCentre || ws.centre_id || (centres[0] && centres[0].id) || 1;
-      var ep = ws.role === 'centre_admin' ? '/api/v1/centre/statement' : '/api/v1/payments/statement';
-      Api.download(ep, { centre_id: cid, month: new Date().toISOString().slice(0, 7) });
-    };
+    var payStmtBtn = document.getElementById('pay-stmt');
+    if (payStmtBtn) {
+      payStmtBtn.onclick = function () {
+        var cid = curCentre || ws.centre_id || (centres[0] && centres[0].id) || 1;
+        var ep = ws.role === 'centre_admin' ? '/api/v1/centre/statement' : '/api/v1/payments/statement';
+        Api.download(ep, { centre_id: cid, month: new Date().toISOString().slice(0, 7) });
+      };
+    }
     load();
   }
 
@@ -3202,7 +3360,7 @@
         '<div class="stat-grid">' +
         '<div class="stat" id="cm-kpi-unassigned"><div class="label">Unassigned Dispatch</div><div class="value" style="color:' + ((d.unassigned_jobs || 0) > 0 ? 'var(--orange)' : 'var(--navy)') + '">' + (d.unassigned_jobs || 0) + '</div><div class="hint">Open jobs needing technician</div></div>' +
         '<div class="stat" id="cm-kpi-open"><div class="label">Open Branch Jobs</div><div class="value">' + d.pending_complaints + '</div><div class="hint">' + (d.overdue_sla || 0) + ' SLA overdue · ' + d.closed_complaints + ' closed</div></div>' +
-        '<div class="stat" id="cm-kpi-pay"><div class="label">Net Centre Retained</div><div class="value">Rs. ' + esc(ps.net_centre_total != null ? ps.net_centre_total : (ps.pending_amount || 0)) + '</div><div class="hint">Gross Rs.' + esc(ps.gross_total || 0) + ' − Tech Rs.' + esc(ps.technician_deduction_total || 0) + ' (Pending Tech Rs.' + esc(ps.tech_pending_amount || 0) + ')</div></div>' +
+        '<div class="stat" id="cm-kpi-pay"><div class="label">Centre Payouts from Owner</div><div class="value">Rs. ' + esc(ps.total_amount || ps.gross_total || 0) + '</div><div class="hint tnum">Received Rs.' + esc(ps.paid_amount || 0) + ' · Due Rs.' + esc(ps.balance_due != null ? ps.balance_due : (ps.pending_amount || 0)) + ' · Tech Due Rs.' + esc(ps.tech_pending_amount || 0) + '</div></div>' +
         '<div class="stat"><div class="label">Pending Defective &rarr; Owner</div><div class="value">' + (d.total_defective_pending_owner || 0) + ' pcs</div><div class="hint">' + (d.total_defective_pending_tech || 0) + ' pending w/ tech · ' + (d.total_defective_returned_owner || 0) + ' returned · ' + centrePins.length + ' PINs</div></div>' +
         '</div>' +
         '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">Branch Stock Accountability</h3><span class="small muted">Synchronized live with Owner Warehouse</span></div>' +
@@ -3216,13 +3374,13 @@
         '</div></div>' +
         '<div class="panel-row">' +
         '<div class="card" style="margin-bottom:0"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><h3 style="margin:0">Technician Dispatch &amp; Workload</h3><a href="#/app/centre-techs" class="btn small secondary">Manage Team</a></div>' +
-        '<div class="table-wrap"><table><thead><tr><th>Technician</th><th>Specialization</th><th>Active / Closed</th><th>Spares Held</th><th>Deducted Fee Earned</th><th>Status</th></tr></thead><tbody>' +
+        '<div class="table-wrap"><table><thead><tr><th>Technician</th><th>Specialization</th><th>Active / Closed</th><th>Spares Held</th><th>Tech Payouts</th><th>Status</th></tr></thead><tbody>' +
         (techs.length ? techs.map(function (t) {
           return '<tr><td><span class="mono strong">' + esc(t.user_code || '') + '</span><div><b>' + esc(t.name) + '</b></div><div class="sub">' + esc(t.mobile || '') + '</div></td>' +
             '<td>' + esc(t.specialization || 'General Service') + (t.joining_date ? '<div class="sub">Joined ' + esc(t.joining_date) + '</div>' : '') + '</td>' +
             '<td class="tnum"><b>' + t.active_jobs + '</b> active · ' + t.completed_jobs + ' closed</td>' +
             '<td class="tnum">' + (t.spares_held_qty || 0) + ' good' + ((t.pending_defective_from_tech || 0) > 0 ? '<div class="sub" style="color:var(--amber)">' + t.pending_defective_from_tech + ' def pend</div>' : '') + '</td>' +
-            '<td class="tnum"><b>Rs.' + (t.deducted_earnings_total || 0) + '</b><div class="sub">Rs.' + (t.deducted_earnings_pending || 0) + ' pending</div></td>' +
+            '<td class="tnum"><b>Rs.' + (t.earnings_total || 0) + '</b><div class="sub">Paid Rs.' + (t.earnings_paid || 0) + ' · Pend Rs.' + (t.earnings_pending || 0) + '</div></td>' +
             '<td>' + statusBadge(t.is_blocked ? 'inactive' : 'active') + '</td></tr>';
         }).join('') : '<tr><td colspan="6"><div class="empty small">No technicians added to this branch yet.</div></td></tr>') +
         '</tbody></table></div></div>' +
@@ -3457,18 +3615,19 @@
       try {
         var items = Api.itemsOf(await Api.get('/api/v1/centre/technicians')).items;
         body.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">' +
-          '<p class="small muted mb-0">Manage your branch field technician HR roster, specialization, spare part issuance, defective returns, and deducted payouts.</p>' +
+          '<p class="small muted mb-0">Manage your branch field technician HR roster, specialization, spare part issuance, defective returns, and technician payouts.</p>' +
           '<button type="button" class="btn small" id="ct-add">+ Add Field Technician</button></div>' +
-          '<div class="table-wrap"><table><thead><tr><th>Technician &amp; HR ID</th><th>Specialization</th><th>Contact</th><th>Jobs</th><th>Spares / Pending Def</th><th>Deducted Fees</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+          '<div class="table-wrap"><table><thead><tr><th>Technician &amp; HR ID</th><th>Specialization</th><th>Contact</th><th>Jobs</th><th>Spares / Pending Def</th><th>Tech Payouts</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
           items.map(function (t) {
             return '<tr><td><span class="mono strong">' + esc(t.user_code || '') + '</span><div><b>' + esc(t.name) + '</b></div>' + (t.joining_date ? '<div class="sub">Joined: ' + esc(t.joining_date) + '</div>' : '') + '</td>' +
               '<td>' + esc(t.specialization || 'General Service') + '</td>' +
               '<td><span class="mono">' + esc(t.mobile) + '</span><div class="sub">' + esc(t.email) + '</div></td>' +
               '<td class="tnum"><b>' + (t.active_jobs || 0) + '</b> active<div class="sub">' + (t.completed_jobs || 0) + ' closed</div></td>' +
               '<td class="tnum"><b>' + (t.spares_held_qty || 0) + '</b> good<div class="sub">' + ((t.pending_defective_from_tech || 0) > 0 ? badge(t.pending_defective_from_tech + ' def pend', 'amber') : '0 def') + '</div></td>' +
-              '<td class="tnum"><b>Rs.' + (t.deducted_earnings_total || 0) + '</b><div class="sub">Paid Rs.' + (t.deducted_earnings_paid || 0) + ' · Pend Rs.' + (t.deducted_earnings_pending || 0) + '</div></td>' +
+              '<td class="tnum"><b>Rs.' + (t.earnings_total || 0) + '</b><div class="sub">Paid Rs.' + (t.earnings_paid || 0) + ' · Pend Rs.' + (t.earnings_pending || 0) + '</div></td>' +
               '<td>' + statusBadge(t.is_blocked ? 'inactive' : 'active') + '</td>' +
               '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
+              ((t.earnings_pending || 0) > 0 ? '<a href="#/app/payments" class="btn amber small">Pay Balance</a>' : '') +
               '<button type="button" class="btn small secondary" data-cted="' + t.id + '">Edit</button>' +
               (!t.is_blocked
                 ? '<button type="button" class="btn danger small" data-ctd="' + t.id + '">Deactivate</button>'
@@ -3550,6 +3709,7 @@
 
   // ---------- Router (Owner & Service Centre Manager Portals Only) ----------
   async function route() {
+    closeModal();
     Api.get('/api/v1/public/settings/contact').then(function (c) { STATE.contact = c; }).catch(function () {});
 
     var raw = location.hash || '#/';

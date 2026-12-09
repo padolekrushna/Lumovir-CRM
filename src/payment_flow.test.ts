@@ -441,5 +441,101 @@ test('PIN auto-routing assigns complaints directly to centre, centre manager com
       sc1Dash.body.technician_workload.some((t: any) => t.id === amolUser.id),
       false
     );
+
+    // 7. Owner cannot pay technicians directly (403)
+    const ownerTryMarkTech = await apiJson(baseUrl, `/api/v1/payments/${outPay.id}/mark-tech-paid`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ mode: 'UPI', reference_id: 'OWN-BLOCKED-1' }),
+    });
+    assert.equal(ownerTryMarkTech.status, 403);
+
+    // 8. Owner sees per-centre financial + Good/Defective stock summary & centre_stock_parts on drill-down
+    const ownerPaySummary = await apiJson(
+      baseUrl,
+      `/api/v1/payments?centre_id=${regLocal.body.centre_id}`,
+      { headers: { Authorization: `Bearer ${ownerToken}` } }
+    );
+    assert.equal(ownerPaySummary.status, 200);
+    const sc1SummaryRow = ownerPaySummary.body.summary.by_centre.find(
+      (c: any) => c.centre_id === regLocal.body.centre_id
+    );
+    assert.ok(sc1SummaryRow);
+    assert.equal(typeof sc1SummaryRow.good_on_hand, 'number');
+    assert.equal(typeof sc1SummaryRow.defective_pending_owner, 'number');
+    assert.equal(typeof sc1SummaryRow.stock_total, 'number');
+    assert.equal(
+      sc1SummaryRow.stock_total,
+      sc1SummaryRow.good_on_hand + sc1SummaryRow.defective_pending_owner
+    );
+    assert.ok(Array.isArray(ownerPaySummary.body.payment_history));
+    assert.ok(Array.isArray(ownerPaySummary.body.centre_stock_parts));
+
+    // 9. Centre manager batch-settles pending technician payouts via POST /api/v1/centre/technicians/:tid/settle
+    const ownerTryBatchSettle = await apiJson(
+      baseUrl,
+      `/api/v1/centre/technicians/${sureshUser.id}/settle`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${ownerToken}` },
+        body: JSON.stringify({ mode: 'UPI', reference_id: 'OWN-BATCH-1' }),
+      }
+    );
+    assert.equal(ownerTryBatchSettle.status, 403);
+
+    const sc2TryBatchSettle = await apiJson(
+      baseUrl,
+      `/api/v1/centre/technicians/${sureshUser.id}/settle`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sc2Token}` },
+        body: JSON.stringify({ mode: 'UPI', reference_id: 'CROSS-BATCH-1' }),
+      }
+    );
+    assert.equal(sc2TryBatchSettle.status, 403);
+
+    const batchSettleOk = await apiJson(
+      baseUrl,
+      `/api/v1/centre/technicians/${sureshUser.id}/settle`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sc1Token}` },
+        body: JSON.stringify({ mode: 'UPI', reference_id: 'SC1-TECH-BATCH-99', remarks: 'Weekly settle' }),
+      }
+    );
+    assert.equal(batchSettleOk.status, 200);
+    assert.ok(batchSettleOk.body.settled_count >= 1);
+    assert.ok(batchSettleOk.body.total_amount >= 300);
+
+    // 10. Warranties purchase date filter (date_from / date_to)
+    const allWarRes = await apiJson(baseUrl, '/api/v1/warranties', {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(allWarRes.status, 200);
+    assert.ok(allWarRes.body.items.length >= 1);
+    const futureFiltered = await apiJson(
+      baseUrl,
+      '/api/v1/warranties?date_from=2099-01-01&date_to=2099-12-31',
+      { headers: { Authorization: `Bearer ${ownerToken}` } }
+    );
+    assert.equal(futureFiltered.status, 200);
+    assert.equal(futureFiltered.body.items.length, 0);
+
+    // 11. Product creation works without default_warranty_months
+    const prodRes = await apiJson(baseUrl, '/api/v1/products', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({
+        code: 'ZF',
+        name: 'Zenith Fan',
+        motor_warranty_months: 36,
+        electrical_warranty_months: 18,
+      }),
+    });
+    assert.equal(prodRes.status, 200);
+    assert.equal(prodRes.body.motor_warranty_months, 36);
+    assert.equal(prodRes.body.electrical_warranty_months, 18);
+    assert.equal(prodRes.body.default_warranty_months, 18);
   });
 });
+

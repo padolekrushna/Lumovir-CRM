@@ -1367,7 +1367,21 @@ ownerRouter.get('/warranties', staffRole, (req: AuthRequest, res) => {
   let enriched = rows.map(enrichWarranty);
   const search = req.query.search ? String(req.query.search).toLowerCase() : null;
   const status = req.query.status ? String(req.query.status) : null;
+  const dateFrom = req.query.date_from ? String(req.query.date_from).trim() : null;
+  const dateTo = req.query.date_to ? String(req.query.date_to).trim() : null;
   if (status) enriched = enriched.filter((w) => w.status === status);
+  if (dateFrom) {
+    enriched = enriched.filter((w) => {
+      const d = (w.purchase_date || w.created_at || '').slice(0, 10);
+      return d ? d >= dateFrom : false;
+    });
+  }
+  if (dateTo) {
+    enriched = enriched.filter((w) => {
+      const d = (w.purchase_date || w.created_at || '').slice(0, 10);
+      return d ? d <= dateTo : false;
+    });
+  }
   if (search) {
     enriched = enriched.filter(
       (w) =>

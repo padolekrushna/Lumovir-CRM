@@ -1180,15 +1180,19 @@ export function createCatalogProduct(
   if (db.products.some((p) => p.code.toUpperCase() === code)) {
     throw new HttpError(409, `Product code ${code} already exists and cannot be reused`);
   }
+  const motorMonths = params.motor_warranty_months ? Number(params.motor_warranty_months) : null;
+  const elecMonths = params.electrical_warranty_months ? Number(params.electrical_warranty_months) : null;
+  const fallbackMonths =
+    params.default_warranty_months !== undefined && params.default_warranty_months !== null && params.default_warranty_months !== ('' as any)
+      ? Number(params.default_warranty_months)
+      : Number(elecMonths || motorMonths || 24);
   const p: Product = {
     id: nextId('products'),
     code,
     name,
-    default_warranty_months: Number(params.default_warranty_months ?? 24),
-    motor_warranty_months: params.motor_warranty_months ? Number(params.motor_warranty_months) : null,
-    electrical_warranty_months: params.electrical_warranty_months
-      ? Number(params.electrical_warranty_months)
-      : null,
+    default_warranty_months: Number.isFinite(fallbackMonths) && fallbackMonths > 0 ? fallbackMonths : 24,
+    motor_warranty_months: motorMonths,
+    electrical_warranty_months: elecMonths,
     active: params.active !== false,
   };
   db.products.push(p);
@@ -2092,11 +2096,22 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
     const closed_complaints = db.complaints.filter(
       (c) => c.centre_id === ce.id && c.status === 'closed'
     ).length;
+    const cStock = db.centreStock.filter((s) => s.centre_id === ce.id);
+    const tStock = db.techStock.filter((s) => s.centre_id === ce.id);
+    const good_on_hand = cStock.reduce((s, r) => s + (r.good_qty || 0), 0);
+    const good_received = cStock.reduce((s, r) => s + (r.good_received || 0), 0);
+    const good_issued_tech = cStock.reduce((s, r) => s + (r.good_issued_tech || 0), 0);
+    const defective_pending_owner = cStock.reduce((s, r) => s + (r.defective_qty || 0), 0);
+    const defective_returned_owner = cStock.reduce((s, r) => s + (r.defective_returned_owner || 0), 0);
+    const defective_with_tech = tStock.reduce((s, r) => s + (r.defective_qty || 0), 0);
+    const stock_total = good_on_hand + defective_pending_owner;
 
     return {
       centre_id: ce.id,
       centre_name: ce.name,
       city: ce.city,
+      district: ce.district,
+      mobile: ce.mobile,
       pins_count,
       open_complaints,
       closed_complaints,
@@ -2114,6 +2129,13 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
       net_centre_total: gross_total,
       tech_pending_amount,
       tech_paid_amount,
+      good_on_hand,
+      good_received,
+      good_issued_tech,
+      defective_pending_owner,
+      defective_returned_owner,
+      defective_with_tech,
+      stock_total,
     };
   });
 
@@ -2121,6 +2143,10 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
   const totalApproved = by_centre.reduce((s, c) => s + c.approved_amount, 0);
   const totalPaid = by_centre.reduce((s, c) => s + c.paid_amount, 0);
   const totalGross = by_centre.reduce((s, c) => s + c.gross_total, 0);
+  const totalGoodOnHand = by_centre.reduce((s, c) => s + c.good_on_hand, 0);
+  const totalDefectivePendingOwner = by_centre.reduce((s, c) => s + c.defective_pending_owner, 0);
+  const totalDefectiveReturnedOwner = by_centre.reduce((s, c) => s + c.defective_returned_owner, 0);
+  const totalDefectiveWithTech = by_centre.reduce((s, c) => s + c.defective_with_tech, 0);
 
   return {
     pending_amount: totalPending,
@@ -2133,6 +2159,13 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
     net_centre_total: totalGross,
     tech_pending_amount: by_centre.reduce((s, c) => s + c.tech_pending_amount, 0),
     tech_paid_amount: by_centre.reduce((s, c) => s + c.tech_paid_amount, 0),
+    total_good_on_hand: totalGoodOnHand,
+    total_defective_pending_owner: totalDefectivePendingOwner,
+    total_defective_returned_owner: totalDefectiveReturnedOwner,
+    total_defective_with_tech: totalDefectiveWithTech,
+    total_stock_at_centres: totalGoodOnHand + totalDefectivePendingOwner,
+    unpaid_count: by_centre.reduce((s, c) => s + c.unpaid_count, 0),
+    paid_count: by_centre.reduce((s, c) => s + c.paid_count, 0),
     by_centre,
   };
 }
@@ -2308,5 +2341,89 @@ export function getCentrePaymentHistory(scopedCentreId?: number | null): CentreS
 
   return items.sort((a, b) => b.paid_at.localeCompare(a.paid_at));
 }
+
+export function settleTechnicianPayments(params: {
+  centre_id: number;
+  technician_id: number;
+  payment_ids?: number[] | null;
+  mode: string;
+  reference_id: string;
+  actor_name: string;
+  actor_role: string;
+}): {
+  settled_count: number;
+  total_amount: number;
+  technician_id: number;
+  technician_name: string;
+} {
+  const tech = db.staffUsers.find(
+    (u) => u.id === Number(params.technician_id) && u.role === 'technician'
+  );
+  if (!tech) throw new HttpError(404, 'Technician not found');
+  if (tech.centre_id !== Number(params.centre_id)) {
+    throw new HttpError(403, 'Technician belongs to another service centre');
+  }
+  const mode = String(params.mode || '').trim();
+  const referenceId = String(params.reference_id || '').trim();
+  if (!mode || !referenceId) {
+    throw new HttpError(400, 'Payment mode and Reference / Voucher ID are required');
+  }
+
+  const wantedIds =
+    Array.isArray(params.payment_ids) && params.payment_ids.length > 0
+      ? new Set(params.payment_ids.map(Number))
+      : null;
+
+  const compById = new Map(db.complaints.map((c) => [c.id, c]));
+  const targets = db.payments.filter((p) => {
+    if (p.centre_id !== params.centre_id) return false;
+    const pTechId = p.technician_id ?? compById.get(p.complaint_id)?.technician_id ?? null;
+    if (pTechId !== tech.id) return false;
+    if (p.tech_payout_status === 'paid') return false;
+    if (wantedIds && !wantedIds.has(p.id)) return false;
+    return true;
+  });
+
+  if (targets.length === 0) {
+    throw new HttpError(409, `No unpaid technician payouts found for ${tech.name}`);
+  }
+
+  let totalAmount = 0;
+  const paidAt = nowIso();
+  for (const p of targets) {
+    const amt = p.gross_amount ?? p.amount;
+    p.technician_id = tech.id;
+    p.tech_payout_status = 'paid';
+    p.tech_payment_mode = mode;
+    p.tech_reference_id = referenceId;
+    p.tech_paid_at = paidAt;
+    totalAmount += amt;
+  }
+
+  logActivity(
+    params.actor_name,
+    params.actor_role,
+    `Centre settled Rs.${totalAmount} to technician ${tech.name} for ${targets.length} job(s) (${mode} ${referenceId})`,
+    'tech_settlement',
+    tech.id,
+    JSON.stringify({
+      centre_id: params.centre_id,
+      technician_id: tech.id,
+      payment_ids: targets.map((p) => p.id),
+      total_amount: totalAmount,
+      mode,
+      reference_id: referenceId,
+    }),
+    tech.name
+  );
+
+  return {
+    settled_count: targets.length,
+    total_amount: totalAmount,
+    technician_id: tech.id,
+    technician_name: tech.name,
+  };
+}
+
 
 
