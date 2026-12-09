@@ -78,6 +78,7 @@ create table if not exists serial_sequences (
 create table if not exists pin_directory (
   pin_code varchar(6) primary key,
   city text not null,
+  taluka text,
   district text not null,
   state text not null default 'Maharashtra',
   area text
@@ -105,6 +106,7 @@ create table if not exists pin_mappings (
   centre_id bigint not null references centres(id) on delete cascade,
   distance_band text not null default 'local' check (distance_band in ('local', 'outside', 'far')),
   city text,
+  taluka text,
   district text,
   state text,
   area text,
@@ -146,6 +148,7 @@ create table if not exists customers (
   house text,
   area text,
   city text,
+  taluka text,
   district text,
   state text,
   pin_code varchar(6),
@@ -202,6 +205,7 @@ create table if not exists complaints (
   house text,
   area text,
   city text,
+  taluka text,
   district text,
   state text,
   pin_code varchar(6),
@@ -441,3 +445,9 @@ create index if not exists idx_complaints_tech on complaints(technician_id);
 create index if not exists idx_payments_centre_status on payments(centre_id, status);
 create index if not exists idx_part_usages_complaint on part_usages(complaint_id);
 create index if not exists idx_pin_mappings_centre on pin_mappings(centre_id);
+
+-- Idempotent additive migrations for existing Supabase deployments
+alter table if exists pin_directory add column if not exists taluka text;
+alter table if exists pin_mappings add column if not exists taluka text;
+alter table if exists customers add column if not exists taluka text;
+alter table if exists complaints add column if not exists taluka text;

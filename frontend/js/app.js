@@ -76,6 +76,84 @@
       (label ? '<span class="small muted">' + esc(label) + '</span>' : '') +
       '<img src="' + esc(src) + '" alt="' + safeTitle + '" style="max-height:84px;max-width:136px;object-fit:cover;border-radius:6px;border:1px solid var(--line);background:#F8FAFC"></a>';
   }
+  function parseIndiaPostClient(pin, poList) {
+    if (!Array.isArray(poList) || !poList.length) return null;
+    function clean(v) {
+      var s = String(v == null ? '' : v).trim().replace(/\s+/g, ' ');
+      return (!s || /^(na|n\/a|null|undefined|-)$/i.test(s)) ? '' : s;
+    }
+    function pickTop(map) {
+      var best = '', bestW = -1;
+      Object.keys(map).forEach(function (k) {
+        if (map[k] > bestW) { best = k; bestW = map[k]; }
+      });
+      return best;
+    }
+    var blockW = {}, distW = {}, divW = {}, stateW = {}, offices = [], primaryOffice = '';
+    poList.forEach(function (po) {
+      if (!po || typeof po !== 'object') return;
+      var isDel = String(po.DeliveryStatus || '').toLowerCase() === 'delivery';
+      var bt = String(po.BranchType || '').toLowerCase();
+      var isSubHead = bt.indexOf('sub') !== -1 || bt.indexOf('head') !== -1;
+      var w = (isDel ? 3 : 1) + (isSubHead ? 2 : 1);
+      var blk = clean(po.Block), dst = clean(po.District), div = clean(po.Division), st = clean(po.State), nm = clean(po.Name);
+      if (blk) blockW[blk] = (blockW[blk] || 0) + w;
+      if (dst) distW[dst] = (distW[dst] || 0) + w;
+      if (div) divW[div] = (divW[div] || 0) + w;
+      if (st) stateW[st] = (stateW[st] || 0) + w;
+      if (nm && offices.indexOf(nm) === -1) offices.push(nm);
+      if (nm && !primaryOffice && isDel && isSubHead) primaryOffice = nm;
+    });
+    var st = pickTop(stateW);
+    var dist = pickTop(distW) || pickTop(divW);
+    var tal = pickTop(blockW) || pickTop(divW) || dist;
+    var city = (primaryOffice || offices[0] || '').replace(/\s*\([^)]*\)\s*$/g, '').trim() || tal || dist;
+    if (!city && !tal && !dist && !st) return null;
+    return {
+      pin_code: pin,
+      city: city,
+      taluka: tal,
+      taluka_options: Object.keys(blockW),
+      district: dist,
+      state: st
+    };
+  }
+
+  async function fetchPinGeoResilient(pin) {
+    var g = null;
+    try { g = await Api.get('/api/v1/public/pincode/' + encodeURIComponent(pin)); } catch (e) {}
+    if (!g || !g.taluka || !g.city || !g.district) {
+      try {
+        var r = await fetch('https://api.postalpincode.in/pincode/' + encodeURIComponent(pin));
+        if (r.ok) {
+          var arr = await r.json();
+          var poList = arr && arr[0] && arr[0].Status === 'Success' ? arr[0].PostOffice : null;
+          var parsed = parseIndiaPostClient(pin, poList);
+          if (parsed) {
+            g = Object.assign({}, g || { pin_code: pin }, {
+              city: (g && g.city) || parsed.city,
+              taluka: (g && g.taluka) || parsed.taluka,
+              taluka_options: (g && g.taluka_options && g.taluka_options.length) ? g.taluka_options : parsed.taluka_options,
+              district: (g && g.district) || parsed.district,
+              state: (g && g.state) || parsed.state
+            });
+          }
+        }
+      } catch (e2) {}
+    }
+    return g;
+  }
+
+  function clearInputInvalid(el) {
+    if (!el || !el.closest) return;
+    var f = el.closest('.field');
+    if (f) {
+      f.classList.remove('invalid');
+      var err = f.querySelector('.field-error');
+      if (err) err.textContent = '';
+    }
+  }
+
   function bindPinAutofill(pinInput, map, noteEl) {
     if (!pinInput) return;
     var timer = null;
@@ -85,11 +163,12 @@
         return;
       }
       try {
-        var g = await Api.get('/api/v1/public/pincode/' + encodeURIComponent(pin));
-        if (g.city && map.city) map.city.value = g.city;
-        if (g.taluka && map.taluka) map.taluka.value = g.taluka;
-        if (g.district && map.district) map.district.value = g.district;
-        if (g.state && map.state) map.state.value = g.state;
+        var g = await fetchPinGeoResilient(pin);
+        if (!g) return;
+        if (g.city && map.city) { map.city.value = g.city; clearInputInvalid(map.city); }
+        if (g.taluka && map.taluka) { map.taluka.value = g.taluka; clearInputInvalid(map.taluka); }
+        if (g.district && map.district) { map.district.value = g.district; clearInputInvalid(map.district); }
+        if (g.state && map.state) { map.state.value = g.state; clearInputInvalid(map.state); }
         if (noteEl) {
           noteEl.innerHTML = 'PIN <b>' + esc(pin) + '</b>: ' + esc([g.city, g.taluka ? 'Taluka ' + g.taluka : '', g.district, g.state].filter(Boolean).join(', '));
         }
@@ -98,7 +177,11 @@
     pinInput.addEventListener('input', function () {
       clearTimeout(timer);
       var pin = this.value.trim();
-      timer = setTimeout(function () { resolvePin(pin); }, 220);
+      timer = setTimeout(function () { resolvePin(pin); }, 200);
+    });
+    pinInput.addEventListener('change', function () {
+      clearTimeout(timer);
+      resolvePin(this.value.trim());
     });
     pinInput.addEventListener('blur', function () {
       clearTimeout(timer);
@@ -539,29 +622,39 @@
     document.getElementById('w-check').onclick = function () { verifyWarrantySerial(false); };
 
     var wPinTimer = null;
-    document.getElementById('w-pin').addEventListener('input', function () {
-      clearTimeout(wPinTimer);
-      var pin = this.value.trim();
+    async function lookupWarrantyPin(pin) {
       var noteEl = document.getElementById('w-pin-note');
       if (!/^\d{6}$/.test(pin)) { if (noteEl) noteEl.innerHTML = ''; return; }
-      wPinTimer = setTimeout(async function () {
-        try {
-          var g = await Api.get('/api/v1/public/pincode/' + encodeURIComponent(pin));
-          if (g.city) document.getElementById('w-city').value = g.city;
-          if (g.taluka) document.getElementById('w-taluka').value = g.taluka;
-          var tl = document.getElementById('w-taluka-list');
-          if (tl) {
-            tl.innerHTML = (g.taluka_options || []).map(function (t) { return '<option value="' + esc(t) + '">'; }).join('');
-          }
-          if (g.district) document.getElementById('w-dist').value = g.district;
-          if (g.state) document.getElementById('w-state').value = g.state;
-          if (noteEl) {
-            noteEl.innerHTML = 'PIN <b>' + esc(pin) + '</b> resolved: ' + esc([g.city, g.taluka ? 'Taluka ' + g.taluka : '', g.district, g.state].filter(Boolean).join(', ')) +
-              (g.mapped && g.centre_name ? ' · Covered by <b>' + esc(g.centre_name) + '</b>' : '');
-          }
-        } catch (e) {}
-      }, 220);
+      try {
+        var g = await fetchPinGeoResilient(pin);
+        if (!g) return;
+        var wCity = document.getElementById('w-city');
+        var wTaluka = document.getElementById('w-taluka');
+        var wDist = document.getElementById('w-dist');
+        var wState = document.getElementById('w-state');
+        if (g.city && wCity) { wCity.value = g.city; clearInputInvalid(wCity); }
+        if (g.taluka && wTaluka) { wTaluka.value = g.taluka; clearInputInvalid(wTaluka); }
+        var tl = document.getElementById('w-taluka-list');
+        if (tl) {
+          tl.innerHTML = (g.taluka_options || []).map(function (t) { return '<option value="' + esc(t) + '">'; }).join('');
+        }
+        if (g.district && wDist) { wDist.value = g.district; clearInputInvalid(wDist); }
+        if (g.state && wState) { wState.value = g.state; clearInputInvalid(wState); }
+        if (noteEl) {
+          noteEl.innerHTML = 'PIN <b>' + esc(pin) + '</b> resolved: ' + esc([g.city, g.taluka ? 'Taluka ' + g.taluka : '', g.district, g.state].filter(Boolean).join(', ')) +
+            (g.mapped && g.centre_name ? ' · Covered by <b>' + esc(g.centre_name) + '</b>' : '');
+        }
+      } catch (e) {}
+    }
+    var wPinEl = document.getElementById('w-pin');
+    wPinEl.addEventListener('input', function () {
+      clearTimeout(wPinTimer);
+      var pin = this.value.trim();
+      if (!/^\d{6}$/.test(pin)) { var noteEl = document.getElementById('w-pin-note'); if (noteEl) noteEl.innerHTML = ''; return; }
+      wPinTimer = setTimeout(function () { lookupWarrantyPin(pin); }, 200);
     });
+    wPinEl.addEventListener('change', function () { clearTimeout(wPinTimer); lookupWarrantyPin(this.value.trim()); });
+    wPinEl.addEventListener('blur', function () { clearTimeout(wPinTimer); lookupWarrantyPin(this.value.trim()); });
 
     var form = document.getElementById('w-form');
     form.onsubmit = async function (ev) {
@@ -637,15 +730,20 @@
       var preview = document.getElementById('c-pin-preview');
       if (!/^\d{6}$/.test(pin)) { if (preview) preview.innerHTML = ''; return; }
       try {
-        var g = await Api.get('/api/v1/public/pincode/' + encodeURIComponent(pin));
-        if (g.city) document.getElementById('c-city').value = g.city;
-        if (g.taluka) document.getElementById('c-taluka').value = g.taluka;
+        var g = await fetchPinGeoResilient(pin);
+        if (!g) return;
+        var cCity = document.getElementById('c-city');
+        var cTaluka = document.getElementById('c-taluka');
+        var cDist = document.getElementById('c-dist');
+        var cState = document.getElementById('c-state');
+        if (g.city && cCity) { cCity.value = g.city; clearInputInvalid(cCity); }
+        if (g.taluka && cTaluka) { cTaluka.value = g.taluka; clearInputInvalid(cTaluka); }
         var ctl = document.getElementById('c-taluka-list');
         if (ctl) {
           ctl.innerHTML = (g.taluka_options || []).map(function (t) { return '<option value="' + esc(t) + '">'; }).join('');
         }
-        if (g.district) document.getElementById('c-dist').value = g.district;
-        if (g.state) document.getElementById('c-state').value = g.state;
+        if (g.district && cDist) { cDist.value = g.district; clearInputInvalid(cDist); }
+        if (g.state && cState) { cState.value = g.state; clearInputInvalid(cState); }
         if (preview) {
           var placeLabel = [g.city, g.taluka ? 'Taluka ' + g.taluka : '', g.district, g.state].filter(Boolean).join(', ');
           preview.innerHTML = g.mapped && g.centre_name
@@ -656,7 +754,8 @@
     }
 
     var cPinTimer = null;
-    document.getElementById('c-pin').addEventListener('input', function () {
+    var cPinEl = document.getElementById('c-pin');
+    cPinEl.addEventListener('input', function () {
       clearTimeout(cPinTimer);
       var pin = this.value.trim();
       if (!/^\d{6}$/.test(pin)) {
@@ -666,6 +765,8 @@
       }
       cPinTimer = setTimeout(function () { lookupComplaintPin(pin); }, 200);
     });
+    cPinEl.addEventListener('change', function () { clearTimeout(cPinTimer); lookupComplaintPin(this.value.trim()); });
+    cPinEl.addEventListener('blur', function () { clearTimeout(cPinTimer); lookupComplaintPin(this.value.trim()); });
 
     async function checkComplaintSerial(silentEmpty) {
       var sn = document.getElementById('c-serial').value.trim();

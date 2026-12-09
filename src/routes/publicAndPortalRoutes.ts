@@ -177,7 +177,7 @@ publicRouter.get('/pincode/:pin', async (req, res) => {
   if ((!geo || !geo.city || !geo.taluka || !geo.district || !geo.state) && !isTestRuntime()) {
     try {
       const apiRes = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
-        signal: AbortSignal.timeout(3000),
+        signal: AbortSignal.timeout(5000),
       });
       if (apiRes.ok) {
         const parsed = (await apiRes.json()) as any[];
