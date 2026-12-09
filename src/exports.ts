@@ -25,8 +25,9 @@ export async function certificatePdfBuffer(
 
     const w = doc.page.width;
     doc.rect(0, 0, w, 110).fill('#0B3D91');
-    doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(26).text('LUMOVIR', 40, 32);
-    doc.font('Helvetica').fontSize(12).text('Digital Warranty Certificate', 40, 68);
+    doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(26).text('LUMOVIR', 40, 26);
+    doc.fillColor('#38BDF8').font('Helvetica-Bold').fontSize(9.5).text('EVERYDAY INNOVATION', 40, 56);
+    doc.fillColor('#FFFFFF').font('Helvetica').fontSize(11.5).text('Digital Warranty Certificate', 40, 76);
 
     doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(14).text('Warranty Certificate', 40, 136);
 
@@ -61,7 +62,11 @@ export async function certificatePdfBuffer(
       .fillColor('#64748B')
       .font('Helvetica-Oblique')
       .fontSize(9)
-      .text('LUMOVIR — Warranty & Service Management CRM. Valid subject to terms of purchase.', 40, doc.page.height - 55);
+      .text(
+        'LUMOVIR — Everyday Innovation | Customer Care: +91 84211 57307 · Email: contact@lumovir.com',
+        40,
+        doc.page.height - 55
+      );
 
     doc.end();
   });

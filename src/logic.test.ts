@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { seedDemoData, db } from './store.js';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createApp } from './app.js';
+import { seedDemoData, db, parseIndiaPostGeo, enrichComplaint } from './store.js';
 import {
   addMonthsIso,
   adjustWarehouseStock,
   createBackupSnapshot,
   createPaymentOnClosure,
+  doWarrantyRegister,
   rateForBand,
   registerComplaint,
   restoreBackupSnapshot,
@@ -15,6 +19,7 @@ import {
   verifyHappyCodeAndClose,
   warrantyExpiry,
 } from './logic.js';
+import { persistUploadedFile } from './uploads.js';
 
 seedDemoData();
 
@@ -151,16 +156,200 @@ test('adjustWarehouseStock updates deltas safely and prevents negative quantitie
   );
 });
 
-test('backup snapshot creation, verification, and restore require valid snapshot and reason', () => {
+test('backup snapshot creation, verification, and genuine rollback restore', () => {
+  const beforeCount = db.dealers.length;
   const snap = createBackupSnapshot('Owner', 'manual');
   assert.equal(snap.status, 'completed');
   assert.ok(snap.checksum.startsWith('sha256:'));
+  assert.ok(snap.snapshot_json.length > 20);
 
   const verified = verifyBackupSnapshot(snap.id, 'Owner');
   assert.equal(verified.status, 'verified');
   assert.ok(verified.last_restore_test_at);
 
+  // Mutate state after snapshot and verify restore rolls it back
+  db.dealers.push({
+    id: 99999,
+    name: 'Temp Ephemeral Dealer',
+    mobile: null,
+    shop_name: null,
+    district: null,
+    city: 'Pune',
+    state: null,
+    pin_code: null,
+    address: null,
+  });
+  assert.equal(db.dealers.length, beforeCount + 1);
+
   assert.throws(() => restoreBackupSnapshot(snap.id, '', 'Owner'), (err: any) => err?.status === 400);
   const restored = restoreBackupSnapshot(snap.id, 'Scheduled DR verification', 'Owner');
   assert.equal(restored.status, 'verified');
+  assert.equal(db.dealers.length, beforeCount);
+  assert.ok(!db.dealers.some((d) => d.id === 99999));
+
+  // Legacy empty snapshot must reject restore with 409
+  const legacy = db.backups.find((b) => !b.snapshot_json);
+  if (legacy) {
+    assert.throws(
+      () => restoreBackupSnapshot(legacy.id, 'Legacy rollback test', 'Owner'),
+      (err: any) => err?.status === 409
+    );
+  }
+});
+
+test('persistUploadedFile embeds small image buffers as base64 data URLs for durable Supabase storage', () => {
+  const fakePng = {
+    fieldname: 'photo_product',
+    originalname: 'unit.png',
+    mimetype: 'image/png',
+    buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]),
+  } as any;
+  const stored = persistUploadedFile(fakePng, 'photo_product');
+  assert.ok(stored && stored.startsWith('data:image/png;base64,'));
+});
+
+test('parseIndiaPostGeo accurately resolves weighted Taluka, ignores NA, and surfaces secondary options', () => {
+  const geo = parseIndiaPostGeo('412207', [
+    { Name: 'Nangaon B.O', BranchType: 'Branch Post Office', DeliveryStatus: 'Non-Delivery', Block: 'NA', District: 'Pune', Division: 'Pune East', State: 'Maharashtra' },
+    { Name: 'Khamgaon B.O', BranchType: 'Branch Post Office', DeliveryStatus: 'Delivery', Block: 'Daund', District: 'Pune', Division: 'Pune East', State: 'Maharashtra' },
+    { Name: 'Wagholi S.O', BranchType: 'Sub Post Office', DeliveryStatus: 'Delivery', Block: 'Haveli', District: 'Pune', Division: 'Pune East', State: 'Maharashtra' },
+    { Name: 'Kesnand B.O', BranchType: 'Branch Post Office', DeliveryStatus: 'Delivery', Block: 'Haveli', District: 'Pune', Division: 'Pune East', State: 'Maharashtra' },
+  ]);
+  assert.ok(geo);
+  assert.equal(geo.taluka, 'Haveli');
+  assert.equal(geo.city, 'Wagholi S.O');
+  assert.equal(geo.district, 'Pune');
+  assert.equal(geo.state, 'Maharashtra');
+  assert.deepEqual(geo.taluka_options, ['Daund', 'Haveli']);
+
+  // Branch Office enclave vs Head/Sub Post Office priority
+  const fortGeo = parseIndiaPostGeo('400001', [
+    { Name: 'Elephanta Caves B.O', BranchType: 'Branch Post Office', DeliveryStatus: 'Delivery', Block: 'Uran', District: 'Raigarh(MH)', State: 'Maharashtra' },
+    { Name: 'Mumbai G.P.O.', BranchType: 'Head Post Office', DeliveryStatus: 'Delivery', Block: 'Mumbai', District: 'Mumbai', State: 'Maharashtra' },
+    { Name: 'Bazargate S.O', BranchType: 'Sub Post Office', DeliveryStatus: 'Non-Delivery', Block: 'Mumbai', District: 'Mumbai', State: 'Maharashtra' },
+  ]);
+  assert.ok(fortGeo);
+  assert.equal(fortGeo.taluka, 'Mumbai');
+  assert.equal(fortGeo.district, 'Mumbai');
+});
+
+test('doWarrantyRegister saves Taluka and seedDemoData uses updated customer care & email', () => {
+  assert.equal(db.settings.get('care_mobile')?.value, '+91 84211 57307');
+  assert.equal(db.settings.get('email')?.value, 'contact@lumovir.com');
+
+  const recentDate = new Date(Date.now() - 20 * 86400 * 1000).toISOString().slice(0, 10);
+  const { warranty } = doWarrantyRegister(
+    {
+      serial_no: 'LUM-PR-BCF-261116-0005',
+      customer_name: 'Kiran Deshmukh',
+      mobile: '9822001122',
+      pin_code: '413705',
+      city: 'Rahuri',
+      taluka: 'Rahuri',
+      district: 'Ahilyanagar',
+      state: 'Maharashtra',
+      dealer_name: 'Rahuri Electricals',
+      dealer_location: 'Rahuri',
+      purchase_date: recentDate,
+    },
+    {
+      photo_serial_url: 'data:image/png;base64,AAA=',
+      photo_card_url: 'data:image/png;base64,BBB=',
+    }
+  );
+  const cust = db.customers.find((c) => c.id === warranty.customer_id);
+  assert.equal(cust?.taluka, 'Rahuri');
+  assert.equal(warranty.photo_serial_url, 'data:image/png;base64,AAA=');
+  assert.equal(warranty.photo_card_url, 'data:image/png;base64,BBB=');
+});
+
+test('registerComplaint persists Taluka, serial photo, and warranty photo across complaint & warranty', () => {
+  const comp = registerComplaint({
+    serial_no: 'LUM-PR-MCF-261118-0003',
+    mobile: '9822003344',
+    customer_name: 'Aarti Kale',
+    dealer_name: 'Shrirampur Traders',
+    dealer_location: 'Shrirampur',
+    purchase_date: new Date(Date.now() - 15 * 86400 * 1000).toISOString().slice(0, 10),
+    house: 'Plot 7',
+    area: 'Main Road',
+    city: 'Shrirampur',
+    taluka: 'Shrirampur',
+    district: 'Ahilyanagar',
+    state: 'Maharashtra',
+    pin_code: '413709',
+    problem_text: 'Speed switch stuck',
+    photo_serial_url: 'data:image/png;base64,SER1',
+    photo_card_url: 'data:image/png;base64,CAR1',
+    media_urls: ['data:image/png;base64,FLT1'],
+  });
+  assert.equal(comp.taluka, 'Shrirampur');
+  assert.ok(comp.service_address?.includes('Taluka Shrirampur'));
+  assert.deepEqual(comp.media_urls, [
+    'data:image/png;base64,FLT1',
+    'data:image/png;base64,SER1',
+    'data:image/png;base64,CAR1',
+  ]);
+  const enriched = enrichComplaint(comp);
+  assert.equal(enriched.taluka, 'Shrirampur');
+  assert.equal(enriched.warranty_photo_serial_url, 'data:image/png;base64,SER1');
+  assert.equal(enriched.warranty_photo_card_url, 'data:image/png;base64,CAR1');
+});
+
+test('HTTP API: public contact settings, PIN taluka endpoint, and multipart complaint with serial & warranty photos', async () => {
+  seedDemoData();
+  const app = createApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const contactRes = await fetch(`${baseUrl}/api/v1/public/settings/contact`);
+    assert.equal(contactRes.status, 200);
+    const contact = (await contactRes.json()) as any;
+    assert.equal(contact.care_mobile, '+91 84211 57307');
+    assert.equal(contact.email, 'contact@lumovir.com');
+
+    const pinRes = await fetch(`${baseUrl}/api/v1/public/pincode/414201`);
+    assert.equal(pinRes.status, 200);
+    const pinData = (await pinRes.json()) as any;
+    assert.equal(pinData.taluka, 'Ahilyanagar');
+    assert.equal(pinData.city, 'Chichondi Patil');
+
+    const fd = new FormData();
+    fd.append('serial_no', 'LUM-PR-BCF-261116-0005');
+    fd.append('customer_name', 'Sagar More');
+    fd.append('mobile', '9822005566');
+    fd.append('dealer_name', 'Ahilyanagar Motors');
+    fd.append('dealer_location', 'Ahilyanagar');
+    fd.append('purchase_date', new Date(Date.now() - 10 * 86400 * 1000).toISOString().slice(0, 10));
+    fd.append('pin_code', '414201');
+    fd.append('city', 'Chichondi Patil');
+    fd.append('taluka', 'Ahilyanagar');
+    fd.append('district', 'Ahilyanagar');
+    fd.append('state', 'Maharashtra');
+    fd.append('house', 'Near Bazar');
+    fd.append('problem_text', 'Blade wobbling on speed 3');
+    fd.append('photo_serial', new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2])], { type: 'image/png' }), 'serial.png');
+    fd.append('photo_card', new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47, 3, 4])], { type: 'image/png' }), 'card.png');
+
+    const compRes = await fetch(`${baseUrl}/api/v1/public/complaint/register`, {
+      method: 'POST',
+      body: fd,
+    });
+    assert.equal(compRes.status, 200);
+    const created = (await compRes.json()) as any;
+    assert.equal(created.taluka, 'Ahilyanagar');
+    assert.ok(created.service_address.includes('Taluka Ahilyanagar'));
+
+    const trackRes = await fetch(`${baseUrl}/api/v1/public/complaint/track?complaint_no=${encodeURIComponent(created.complaint_no)}&mobile=9822005566`);
+    assert.equal(trackRes.status, 200);
+    const tracked = (await trackRes.json()) as any;
+    assert.equal(tracked.taluka, 'Ahilyanagar');
+    assert.ok(String(tracked.warranty_photo_serial_url || '').startsWith('data:image/png;base64,'));
+    assert.ok(String(tracked.warranty_photo_card_url || '').startsWith('data:image/png;base64,'));
+    assert.ok(Array.isArray(tracked.media_urls) && tracked.media_urls.length >= 2);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
 });

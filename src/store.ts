@@ -98,9 +98,11 @@ export interface Centre {
 export interface PinGeoInfo {
   pin_code: string;
   city: string;
+  taluka?: string;
   district: string;
   state: string;
   area: string;
+  taluka_options?: string[];
 }
 
 export interface PinMapping {
@@ -109,6 +111,7 @@ export interface PinMapping {
   centre_id: number;
   distance_band: 'local' | 'outside' | 'far';
   city?: string | null;
+  taluka?: string | null;
   district?: string | null;
   state?: string | null;
   area?: string | null;
@@ -148,6 +151,7 @@ export interface Customer {
   house: string | null;
   area: string | null;
   city: string | null;
+  taluka?: string | null;
   district: string | null;
   state: string | null;
   pin_code: string | null;
@@ -214,6 +218,7 @@ export interface Complaint {
   house: string | null;
   area: string | null;
   city: string | null;
+  taluka?: string | null;
   district: string | null;
   state: string | null;
   pin_code: string | null;
@@ -508,25 +513,25 @@ export function todayIso(): string {
 }
 
 export const PIN_DIRECTORY: Record<string, Omit<PinGeoInfo, 'pin_code'>> = {
-  '414001': { city: 'Ahilyanagar', district: 'Ahilyanagar', state: 'Maharashtra', area: 'Station Road / Camp' },
-  '414002': { city: 'Ahilyanagar', district: 'Ahilyanagar', state: 'Maharashtra', area: 'Savedi / Pipeline Road' },
-  '414003': { city: 'Ahilyanagar', district: 'Ahilyanagar', state: 'Maharashtra', area: 'MIDC Ahilyanagar' },
-  '414201': { city: 'Shrigonda', district: 'Ahilyanagar', state: 'Maharashtra', area: 'Shrigonda Town' },
-  '411001': { city: 'Pune', district: 'Pune', state: 'Maharashtra', area: 'Pune Camp / MG Road' },
-  '411002': { city: 'Pune', district: 'Pune', state: 'Maharashtra', area: 'Kothrud / Deccan' },
-  '411005': { city: 'Pune', district: 'Pune', state: 'Maharashtra', area: 'Shivajinagar' },
-  '411014': { city: 'Pune', district: 'Pune', state: 'Maharashtra', area: 'Viman Nagar' },
-  '400001': { city: 'Mumbai', district: 'Mumbai', state: 'Maharashtra', area: 'Fort / GPO' },
-  '400002': { city: 'Mumbai', district: 'Mumbai', state: 'Maharashtra', area: 'Kalbadevi' },
-  '422001': { city: 'Nashik', district: 'Nashik', state: 'Maharashtra', area: 'Main Road / CBS' },
-  '422002': { city: 'Nashik', district: 'Nashik', state: 'Maharashtra', area: 'Panchavati' },
-  '413001': { city: 'Solapur', district: 'Solapur', state: 'Maharashtra', area: 'Station Road' },
-  '413512': { city: 'Latur', district: 'Latur', state: 'Maharashtra', area: 'MIDC Latur' },
-  '440001': { city: 'Nagpur', district: 'Nagpur', state: 'Maharashtra', area: 'Sitabuldi' },
-  '440002': { city: 'Nagpur', district: 'Nagpur', state: 'Maharashtra', area: 'Mahal' },
-  '431001': { city: 'Chhatrapati Sambhajinagar', district: 'Chhatrapati Sambhajinagar', state: 'Maharashtra', area: 'Kranti Chowk' },
-  '110001': { city: 'New Delhi', district: 'Central Delhi', state: 'Delhi', area: 'Connaught Place' },
-  '560001': { city: 'Bengaluru', district: 'Bengaluru Urban', state: 'Karnataka', area: 'MG Road' },
+  '414001': { city: 'Ahilyanagar', taluka: 'Ahilyanagar', district: 'Ahilyanagar', state: 'Maharashtra', area: 'Station Road / Camp' },
+  '414002': { city: 'Ahilyanagar', taluka: 'Ahilyanagar', district: 'Ahilyanagar', state: 'Maharashtra', area: 'Savedi / Pipeline Road' },
+  '414003': { city: 'Ahilyanagar', taluka: 'Ahilyanagar', district: 'Ahilyanagar', state: 'Maharashtra', area: 'MIDC Ahilyanagar' },
+  '414201': { city: 'Chichondi Patil', taluka: 'Ahilyanagar', district: 'Ahilyanagar', state: 'Maharashtra', area: 'Chichondi Patil / Bhatodi' },
+  '411001': { city: 'Pune', taluka: 'Pune City', district: 'Pune', state: 'Maharashtra', area: 'Pune Camp / MG Road' },
+  '411002': { city: 'Pune', taluka: 'Pune City', district: 'Pune', state: 'Maharashtra', area: 'Bajirao Road / Pune City' },
+  '411005': { city: 'Pune', taluka: 'Pune City', district: 'Pune', state: 'Maharashtra', area: 'Shivajinagar' },
+  '411014': { city: 'Pune', taluka: 'Pune City', district: 'Pune', state: 'Maharashtra', area: 'Viman Nagar' },
+  '400001': { city: 'Mumbai', taluka: 'Mumbai', district: 'Mumbai', state: 'Maharashtra', area: 'Fort / GPO' },
+  '400002': { city: 'Mumbai', taluka: 'Mumbai', district: 'Mumbai', state: 'Maharashtra', area: 'Kalbadevi' },
+  '422001': { city: 'Nashik', taluka: 'Nashik', district: 'Nashik', state: 'Maharashtra', area: 'Main Road / CBS' },
+  '422002': { city: 'Nashik', taluka: 'Nashik', district: 'Nashik', state: 'Maharashtra', area: 'Gole Colony / Panchavati' },
+  '413001': { city: 'Solapur', taluka: 'Solapur North', district: 'Solapur', state: 'Maharashtra', area: 'Station Road' },
+  '413512': { city: 'Latur', taluka: 'Latur', district: 'Latur', state: 'Maharashtra', area: 'MIDC Latur' },
+  '440001': { city: 'Nagpur', taluka: 'Nagpur', district: 'Nagpur', state: 'Maharashtra', area: 'Sitabuldi' },
+  '440002': { city: 'Nagpur', taluka: 'Nagpur', district: 'Nagpur', state: 'Maharashtra', area: 'Mahal / Nagpur City' },
+  '431001': { city: 'Chhatrapati Sambhajinagar', taluka: 'Chhatrapati Sambhajinagar', district: 'Chhatrapati Sambhajinagar', state: 'Maharashtra', area: 'Kranti Chowk' },
+  '110001': { city: 'New Delhi', taluka: 'New Delhi', district: 'Central Delhi', state: 'Delhi', area: 'Connaught Place' },
+  '560001': { city: 'Bengaluru', taluka: 'Bengaluru North', district: 'Bengaluru Urban', state: 'Karnataka', area: 'MG Road' },
 };
 
 const PIN_PREFIX3_MAP: Record<string, { city: string; district: string; state: string; area: string }> = {
@@ -540,6 +545,76 @@ const PIN_PREFIX3_MAP: Record<string, { city: string; district: string; state: s
   '431': { city: 'Chhatrapati Sambhajinagar', district: 'Chhatrapati Sambhajinagar', state: 'Maharashtra', area: 'Marathwada Zone' },
 };
 
+export function parseIndiaPostGeo(pin: string, poList: any[]): PinGeoInfo | null {
+  if (!Array.isArray(poList) || poList.length === 0) return null;
+  const cleanField = (v: unknown): string => {
+    const s = String(v ?? '').trim().replace(/\s+/g, ' ');
+    if (!s || /^(na|n\/a|null|undefined|-)$/i.test(s)) return '';
+    return s;
+  };
+  const pickWeighted = (counts: Map<string, number>): string => {
+    let best = '';
+    let bestScore = -1;
+    for (const [k, score] of counts.entries()) {
+      if (score > bestScore) {
+        best = k;
+        bestScore = score;
+      }
+    }
+    return best;
+  };
+
+  const blockVotes = new Map<string, number>();
+  const districtVotes = new Map<string, number>();
+  const divisionVotes = new Map<string, number>();
+  const stateVotes = new Map<string, number>();
+  const officeNames: string[] = [];
+  let primaryDeliveryOffice = '';
+
+  for (const po of poList) {
+    if (!po || typeof po !== 'object') continue;
+    const isDelivery = String(po.DeliveryStatus || '').toLowerCase() === 'delivery';
+    const btype = String(po.BranchType || '').toLowerCase();
+    const isSubOrHead = btype.includes('sub') || btype.includes('head');
+    const weight = (isDelivery ? 3 : 1) + (isSubOrHead ? 2 : 1);
+
+    const block = cleanField(po.Block);
+    const district = cleanField(po.District);
+    const division = cleanField(po.Division);
+    const state = cleanField(po.State);
+    const officeName = cleanField(po.Name);
+
+    if (block) blockVotes.set(block, (blockVotes.get(block) || 0) + weight);
+    if (district) districtVotes.set(district, (districtVotes.get(district) || 0) + weight);
+    if (division) divisionVotes.set(division, (divisionVotes.get(division) || 0) + weight);
+    if (state) stateVotes.set(state, (stateVotes.get(state) || 0) + weight);
+    if (officeName && !officeNames.includes(officeName)) officeNames.push(officeName);
+    if (officeName && !primaryDeliveryOffice && isDelivery && isSubOrHead) {
+      primaryDeliveryOffice = officeName;
+    }
+  }
+
+  const state = pickWeighted(stateVotes);
+  const district = pickWeighted(districtVotes) || pickWeighted(divisionVotes);
+  const taluka = pickWeighted(blockVotes) || pickWeighted(divisionVotes) || district;
+  const firstOffice = primaryDeliveryOffice || officeNames[0] || '';
+  const cleanedOffice = firstOffice.replace(/\s*\([^)]*\)\s*$/g, '').trim();
+  const city = cleanedOffice || taluka || district;
+  const area = officeNames.slice(0, 3).join(', ');
+  const taluka_options = Array.from(blockVotes.keys());
+
+  if (!city && !taluka && !district && !state) return null;
+  return {
+    pin_code: pin,
+    city,
+    taluka,
+    district,
+    state,
+    area,
+    taluka_options,
+  };
+}
+
 export function lookupPinGeo(rawPin: unknown): PinGeoInfo | null {
   const pin = String(rawPin || '').trim();
   if (!/^\d{6}$/.test(pin)) return null;
@@ -548,7 +623,7 @@ export function lookupPinGeo(rawPin: unknown): PinGeoInfo | null {
   }
   const p3 = pin.slice(0, 3);
   if (PIN_PREFIX3_MAP[p3]) {
-    return { pin_code: pin, ...PIN_PREFIX3_MAP[p3] };
+    return { pin_code: pin, taluka: '', ...PIN_PREFIX3_MAP[p3] };
   }
   const p2 = Number(pin.slice(0, 2));
   let state = '';
@@ -563,10 +638,14 @@ export function lookupPinGeo(rawPin: unknown): PinGeoInfo | null {
   else if (p2 >= 70 && p2 <= 74) state = 'West Bengal';
   else if (p2 >= 45 && p2 <= 48) state = 'Madhya Pradesh';
   if (!state) return null;
-  return { pin_code: pin, city: '', district: '', state, area: '' };
+  return { pin_code: pin, city: '', taluka: '', district: '', state, area: '' };
 }
 
 let pinDirectoryDirty = false;
+
+export function markPinDirectoryDirty(): void {
+  pinDirectoryDirty = true;
+}
 
 export function cachePinDirectoryEntry(
   pin: string,
@@ -576,9 +655,13 @@ export function cachePinDirectoryEntry(
   if (!/^\d{6}$/.test(clean)) return;
   PIN_DIRECTORY[clean] = {
     city: String(entry.city || '').trim(),
+    taluka: String(entry.taluka || '').trim(),
     district: String(entry.district || '').trim(),
     state: String(entry.state || '').trim(),
     area: String(entry.area || '').trim(),
+    ...(Array.isArray(entry.taluka_options) && entry.taluka_options.length
+      ? { taluka_options: entry.taluka_options }
+      : {}),
   };
   pinDirectoryDirty = true;
 }
@@ -587,6 +670,16 @@ export function consumePinDirectoryDirty(): boolean {
   const wasDirty = pinDirectoryDirty;
   pinDirectoryDirty = false;
   return wasDirty;
+}
+
+let fullReconcilePending = false;
+export function markFullSupabaseReconcile(): void {
+  fullReconcilePending = true;
+}
+export function consumeFullSupabaseReconcile(): boolean {
+  const was = fullReconcilePending;
+  fullReconcilePending = false;
+  return was;
 }
 
 export function formatMfgYymmdd(mfgDate: string | null): string {
@@ -737,11 +830,17 @@ export function enrichComplaint(c: Complaint) {
   const nowMs = Date.now();
   const slaMs = c.sla_deadline ? new Date(c.sla_deadline).getTime() : null;
   const slaRemainingHours = slaMs !== null ? Math.round(((slaMs - nowMs) / 3600000) * 10) / 10 : null;
+  const resolvedTaluka = c.taluka || cust?.taluka || lookupPinGeo(c.pin_code)?.taluka || null;
   return {
     ...rest,
+    taluka: resolvedTaluka,
+    warranty_photo_serial_url: warranty?.photo_serial_url || null,
+    warranty_photo_card_url: warranty?.photo_card_url || null,
     service_address:
       c.service_address ||
-      [c.house, c.area, c.city, c.district, c.state, c.pin_code].filter(Boolean).join(', ') ||
+      [c.house, c.area, c.city, resolvedTaluka ? `Taluka ${resolvedTaluka}` : null, c.district, c.state, c.pin_code]
+        .filter(Boolean)
+        .join(', ') ||
       null,
     no_spare_reason: c.no_spare_reason || null,
     serial_no: serial?.serial_no || null,
@@ -773,8 +872,11 @@ export function enrichWarranty(w: Warranty) {
   const product = model ? db.products.find((p) => p.id === model.product_id) : null;
   const cust = db.customers.find((c) => c.id === w.customer_id);
   const dealer = w.dealer_id ? db.dealers.find((d) => d.id === w.dealer_id) : null;
+  const effectiveStatus =
+    w.status === 'active' && w.expiry_date && w.expiry_date < todayIso() ? 'expired' : w.status;
   return {
     ...w,
+    status: effectiveStatus,
     serial_no: serial?.serial_no || null,
     model_name: model?.name || null,
     model_code: model?.code || null,
@@ -1062,9 +1164,9 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
 
   // Settings
   for (const [key, value] of [
-    ['care_mobile', '9876500000'],
-    ['whatsapp_number', '9876500000'],
-    ['email', 'info@lumovir.demo'],
+    ['care_mobile', '+91 84211 57307'],
+    ['whatsapp_number', '+91 84211 57307'],
+    ['email', 'contact@lumovir.com'],
     ['office_address', 'Viman Nagar, Pune, Maharashtra'],
   ]) {
     db.settings.set(key, { key, value, updated_by: 'Owner', updated_at: nowIso() });

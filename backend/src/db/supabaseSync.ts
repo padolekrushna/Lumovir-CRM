@@ -2,8 +2,10 @@ import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isTestRuntime } from '../env.js';
 import {
+  consumeFullSupabaseReconcile,
   consumePinDirectoryDirty,
   db,
+  markPinDirectoryDirty,
   PIN_DIRECTORY,
   seedDemoData,
   setCounter,
@@ -60,6 +62,15 @@ async function fetchAllRows<T = Record<string, any>>(
   return out;
 }
 
+const talukaUnsupportedTables = new Set<string>();
+
+function stripTalukaField(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const { taluka: _omitted, ...rest } = row;
+    return rest;
+  });
+}
+
 async function upsertChunks(
   client: SupabaseClient,
   table: string,
@@ -67,11 +78,23 @@ async function upsertChunks(
   onConflict = 'id'
 ): Promise<void> {
   if (!rows.length) return;
+  const payload = talukaUnsupportedTables.has(table) ? stripTalukaField(rows) : rows;
   const chunkSize = 500;
-  for (let i = 0; i < rows.length; i += chunkSize) {
-    const chunk = rows.slice(i, i + chunkSize);
+  for (let i = 0; i < payload.length; i += chunkSize) {
+    const chunk = payload.slice(i, i + chunkSize);
     const { error } = await client.from(table).upsert(chunk, { onConflict });
     if (error) {
+      if (
+        !talukaUnsupportedTables.has(table) &&
+        /taluka/i.test(error.message) &&
+        /column|schema cache/i.test(error.message)
+      ) {
+        talukaUnsupportedTables.add(table);
+        console.warn(
+          `[SupabaseSync] '${table}.taluka' column not present yet; retrying without taluka. Apply supabase/schema.sql migration to persist taluka column.`
+        );
+        return upsertChunks(client, table, stripTalukaField(rows), onConflict);
+      }
       throw new Error(`Supabase upsert failed (${table}): ${error.message}`);
     }
   }
@@ -109,6 +132,7 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
       rows: Object.entries(PIN_DIRECTORY).map(([pin_code, info]) => ({
         pin_code,
         city: info.city,
+        taluka: info.taluka || null,
         district: info.district,
         state: info.state || 'Maharashtra',
         area: info.area || null,
@@ -222,6 +246,7 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         centre_id: pm.centre_id,
         distance_band: pm.distance_band,
         city: pm.city ?? null,
+        taluka: pm.taluka ?? null,
         district: pm.district ?? null,
         state: pm.state ?? null,
         area: pm.area ?? null,
@@ -269,6 +294,7 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         house: cu.house ?? null,
         area: cu.area ?? null,
         city: cu.city ?? null,
+        taluka: cu.taluka ?? null,
         district: cu.district ?? null,
         state: cu.state ?? null,
         pin_code: cu.pin_code ?? null,
@@ -331,6 +357,7 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         house: c.house ?? null,
         area: c.area ?? null,
         city: c.city ?? null,
+        taluka: c.taluka ?? null,
         district: c.district ?? null,
         state: c.state ?? null,
         pin_code: c.pin_code ?? null,
@@ -655,19 +682,68 @@ export async function syncDbToSupabase(includePinDirectory = false): Promise<voi
     }
   }
 
-  // Reconcile tables that support row deletion via UI/API
-  await Promise.all([
-    reconcileDeletedIds(
-      client,
-      'pin_mappings',
-      db.pinMappings.map((pm) => pm.id)
-    ),
-    reconcileDeletedIds(
-      client,
-      'staff_users',
-      db.staffUsers.map((u) => u.id)
-    ),
-  ]);
+  // Reconcile tables that support row deletion via UI/API (and all tables after backup restore)
+  const fullReconcile = consumeFullSupabaseReconcile();
+  if (fullReconcile) {
+    const reverseGroups: Array<Array<{ table: string; ids: number[] }>> = [
+      [
+        { table: 'complaint_events', ids: db.complaintEvents.map((x) => x.id) },
+        { table: 'service_reports', ids: db.serviceReports.map((x) => x.id) },
+        { table: 'part_usages', ids: db.partUsages.map((x) => x.id) },
+        { table: 'replacements', ids: db.replacements.map((x) => x.id) },
+        { table: 'payments', ids: db.payments.map((x) => x.id) },
+        { table: 'feedback', ids: db.feedback.map((x) => x.id) },
+        { table: 'notifications', ids: db.notifications.map((x) => x.id) },
+        { table: 'alerts', ids: db.alerts.map((x) => x.id) },
+      ],
+      [
+        { table: 'complaints', ids: db.complaints.map((x) => x.id) },
+        { table: 'discrepancy_reports', ids: db.discrepancyReports.map((x) => x.id) },
+      ],
+      [
+        { table: 'warranties', ids: db.warranties.map((x) => x.id) },
+        { table: 'challans', ids: db.challans.map((x) => x.id) },
+      ],
+      [
+        { table: 'serials', ids: db.serials.map((x) => x.id) },
+        { table: 'warehouse_purchases', ids: db.warehousePurchases.map((x) => x.id) },
+        { table: 'stock_requests', ids: db.stockRequests.map((x) => x.id) },
+      ],
+      [
+        { table: 'serial_batches', ids: db.serialBatches.map((x) => x.id) },
+        { table: 'parts', ids: db.parts.map((x) => x.id) },
+      ],
+      [{ table: 'product_models', ids: db.models.map((x) => x.id) }],
+      [
+        { table: 'product_ranges', ids: db.ranges.map((x) => x.id) },
+        { table: 'staff_users', ids: db.staffUsers.map((x) => x.id) },
+        { table: 'pin_mappings', ids: db.pinMappings.map((x) => x.id) },
+        { table: 'problems', ids: db.problems.map((x) => x.id) },
+      ],
+      [
+        { table: 'products', ids: db.products.map((x) => x.id) },
+        { table: 'centres', ids: db.centres.map((x) => x.id) },
+        { table: 'dealers', ids: db.dealers.map((x) => x.id) },
+        { table: 'customers', ids: db.customers.map((x) => x.id) },
+      ],
+    ];
+    for (const grp of reverseGroups) {
+      await Promise.all(grp.map((g) => reconcileDeletedIds(client, g.table, g.ids)));
+    }
+  } else {
+    await Promise.all([
+      reconcileDeletedIds(
+        client,
+        'pin_mappings',
+        db.pinMappings.map((pm) => pm.id)
+      ),
+      reconcileDeletedIds(
+        client,
+        'staff_users',
+        db.staffUsers.map((u) => u.id)
+      ),
+    ]);
+  }
 }
 
 async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
@@ -743,16 +819,28 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     fetchAllRows(client, 'backup_snapshots', 'id'),
   ]);
 
+  let upgradedPinDir = false;
   for (const row of pinDir) {
     const pin = String(row.pin_code || '').trim();
     if (pin) {
-      PIN_DIRECTORY[pin] = {
-        city: String(row.city || ''),
-        district: String(row.district || ''),
-        state: String(row.state || 'Maharashtra'),
-        area: String(row.area || ''),
-      };
+      const existing = PIN_DIRECTORY[pin];
+      if (pin === '414201' && String(row.city || '').trim().toLowerCase() === 'shrigonda' && existing) {
+        PIN_DIRECTORY[pin] = existing;
+        markPinDirectoryDirty();
+        upgradedPinDir = true;
+      } else {
+        PIN_DIRECTORY[pin] = {
+          city: String(row.city || existing?.city || ''),
+          taluka: String(row.taluka || existing?.taluka || ''),
+          district: String(row.district || existing?.district || ''),
+          state: String(row.state || existing?.state || 'Maharashtra'),
+          area: String(row.area || existing?.area || ''),
+        };
+      }
     }
+  }
+  if (upgradedPinDir) {
+    scheduleSupabaseSync();
   }
 
   db.products = products.map((r) => ({
@@ -845,6 +933,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     centre_id: Number(r.centre_id),
     distance_band: (r.distance_band || 'local') as 'local' | 'outside' | 'far',
     city: cleanStr(r.city),
+    taluka: cleanStr(r.taluka),
     district: cleanStr(r.district),
     state: cleanStr(r.state),
     area: cleanStr(r.area),
@@ -886,6 +975,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     house: cleanStr(r.house),
     area: cleanStr(r.area),
     city: cleanStr(r.city),
+    taluka: cleanStr(r.taluka),
     district: cleanStr(r.district),
     state: cleanStr(r.state),
     pin_code: cleanStr(r.pin_code),
@@ -924,43 +1014,48 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     active: Boolean(r.active),
   }));
 
-  db.complaints = complaints.map((r) => ({
-    id: Number(r.id),
-    complaint_no: String(r.complaint_no),
-    serial_id: Number(r.serial_id),
-    warranty_id: r.warranty_id !== null ? Number(r.warranty_id) : null,
-    customer_id: Number(r.customer_id),
-    centre_id: r.centre_id !== null ? Number(r.centre_id) : null,
-    technician_id: r.technician_id !== null ? Number(r.technician_id) : null,
-    problem_id: r.problem_id !== null ? Number(r.problem_id) : null,
-    problem_text: cleanStr(r.problem_text),
-    media_urls: Array.isArray(r.media_urls) ? r.media_urls : [],
-    status: String(r.status),
-    sla_deadline: cleanStr(r.sla_deadline),
-    sla_hours: r.sla_hours !== null ? Number(r.sla_hours) : null,
-    distance_band: cleanStr(r.distance_band),
-    service_address: cleanStr(r.service_address),
-    house: cleanStr(r.house),
-    area: cleanStr(r.area),
-    city: cleanStr(r.city),
-    district: cleanStr(r.district),
-    state: cleanStr(r.state),
-    pin_code: cleanStr(r.pin_code),
-    created_at: String(r.created_at),
-    closed_at: cleanStr(r.closed_at),
-    delay_reason: cleanStr(r.delay_reason),
-    cancel_reason: cleanStr(r.cancel_reason),
-    reopen_reason: cleanStr(r.reopen_reason),
-    no_spare_reason: cleanStr(r.no_spare_reason),
-    happy_code_hash: cleanStr(r.happy_code_hash),
-    happy_code_attempts: cleanNum(r.happy_code_attempts, 0),
-    happy_code_blocked_until: cleanStr(r.happy_code_blocked_until),
-    alternate_mobile: cleanStr(r.alternate_mobile),
-    alternate_mobile_history: Array.isArray(r.alternate_mobile_history)
-      ? r.alternate_mobile_history
-      : [],
-    created_via: String(r.created_via || 'website'),
-  }));
+  db.complaints = complaints.map((r) => {
+    const addr = cleanStr(r.service_address);
+    const addrTalukaMatch = addr ? /(?:^|,\s*)Taluka\s+([^,]+)/i.exec(addr) : null;
+    return {
+      id: Number(r.id),
+      complaint_no: String(r.complaint_no),
+      serial_id: Number(r.serial_id),
+      warranty_id: r.warranty_id !== null ? Number(r.warranty_id) : null,
+      customer_id: Number(r.customer_id),
+      centre_id: r.centre_id !== null ? Number(r.centre_id) : null,
+      technician_id: r.technician_id !== null ? Number(r.technician_id) : null,
+      problem_id: r.problem_id !== null ? Number(r.problem_id) : null,
+      problem_text: cleanStr(r.problem_text),
+      media_urls: Array.isArray(r.media_urls) ? r.media_urls : [],
+      status: String(r.status),
+      sla_deadline: cleanStr(r.sla_deadline),
+      sla_hours: r.sla_hours !== null ? Number(r.sla_hours) : null,
+      distance_band: cleanStr(r.distance_band),
+      service_address: addr,
+      house: cleanStr(r.house),
+      area: cleanStr(r.area),
+      city: cleanStr(r.city),
+      taluka: cleanStr(r.taluka) || (addrTalukaMatch ? addrTalukaMatch[1].trim() : null),
+      district: cleanStr(r.district),
+      state: cleanStr(r.state),
+      pin_code: cleanStr(r.pin_code),
+      created_at: String(r.created_at),
+      closed_at: cleanStr(r.closed_at),
+      delay_reason: cleanStr(r.delay_reason),
+      cancel_reason: cleanStr(r.cancel_reason),
+      reopen_reason: cleanStr(r.reopen_reason),
+      no_spare_reason: cleanStr(r.no_spare_reason),
+      happy_code_hash: cleanStr(r.happy_code_hash),
+      happy_code_attempts: cleanNum(r.happy_code_attempts, 0),
+      happy_code_blocked_until: cleanStr(r.happy_code_blocked_until),
+      alternate_mobile: cleanStr(r.alternate_mobile),
+      alternate_mobile_history: Array.isArray(r.alternate_mobile_history)
+        ? r.alternate_mobile_history
+        : [],
+      created_via: String(r.created_via || 'website'),
+    };
+  });
 
   db.complaintEvents = complaintEvents.map((r) => ({
     id: Number(r.id),
@@ -1176,6 +1271,40 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
       updated_by: cleanStr(r.updated_by),
       updated_at: String(r.updated_at),
     });
+  }
+  let upgradedContactSettings = false;
+  const curCare = db.settings.get('care_mobile');
+  if (!curCare || curCare.value === '9876500000') {
+    db.settings.set('care_mobile', {
+      key: 'care_mobile',
+      value: '+91 84211 57307',
+      updated_by: 'System',
+      updated_at: new Date().toISOString(),
+    });
+    upgradedContactSettings = true;
+  }
+  const curWa = db.settings.get('whatsapp_number');
+  if (!curWa || curWa.value === '9876500000') {
+    db.settings.set('whatsapp_number', {
+      key: 'whatsapp_number',
+      value: '+91 84211 57307',
+      updated_by: 'System',
+      updated_at: new Date().toISOString(),
+    });
+    upgradedContactSettings = true;
+  }
+  const curEmail = db.settings.get('email');
+  if (!curEmail || curEmail.value === 'info@lumovir.demo') {
+    db.settings.set('email', {
+      key: 'email',
+      value: 'contact@lumovir.com',
+      updated_by: 'System',
+      updated_at: new Date().toISOString(),
+    });
+    upgradedContactSettings = true;
+  }
+  if (upgradedContactSettings) {
+    scheduleSupabaseSync();
   }
 
   db.backups = backups.map((r) => ({

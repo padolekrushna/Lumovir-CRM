@@ -6,6 +6,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { checkSupabaseConnection } from './db/supabase.js';
 import { scheduleSupabaseSync } from './db/supabaseSync.js';
 import { HttpError } from './logic.js';
+import { getUploadDir } from './uploads.js';
 import { authRouter } from './routes/authRoutes.js';
 import {
   centreRouter,
@@ -80,11 +81,17 @@ export function createApp() {
   app.use('/api/v1/reports', reportsRouter);
   app.use('/api/v1', ownerRouter);
 
+  const uploadDir = getUploadDir();
+  if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
+  }
+  app.use('/uploads', express.static(uploadDir));
+
   const frontendDir = path.join(projectRoot, 'frontend');
   if (fs.existsSync(frontendDir)) {
     app.use(express.static(frontendDir));
     app.use((req, res, next) => {
-      if (req.method === 'GET' && !req.path.startsWith('/api/') && req.path !== '/health') {
+      if (req.method === 'GET' && !req.path.startsWith('/api/') && !req.path.startsWith('/uploads/') && req.path !== '/health') {
         res.sendFile(path.join(frontendDir, 'index.html'));
         return;
       }

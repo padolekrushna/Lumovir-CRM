@@ -8,7 +8,7 @@
 
   var STATE = {
     authStatus: null,
-    contact: { care_mobile: '9876500000', email: 'info@lumovir.demo', office_address: 'Viman Nagar, Pune, Maharashtra' },
+    contact: { care_mobile: '+91 84211 57307', email: 'contact@lumovir.com', office_address: 'Viman Nagar, Pune, Maharashtra' },
     dashFilters: { period: 'monthly', product_id: '', centre_id: '', district: '', date_from: '', date_to: '' },
     stockTab: 'centre',
     userTab: 'staff',
@@ -51,6 +51,59 @@
     var out = '';
     for (var i = 1; i <= 5; i++) out += '<span style="color:' + (i <= n ? '#F59E0B' : '#CBD5E1') + '">&#9733;</span>';
     return out;
+  }
+  function mediaSrc(url) {
+    var s = String(url || '').trim();
+    if (!s) return '';
+    if (/^(data:|https?:\/\/|blob:)/i.test(s)) return s;
+    return (Api.base() || '') + '/' + s.replace(/^\//, '');
+  }
+  function renderMediaPreview(url, label) {
+    var s = String(url || '').trim();
+    if (!s) return '<span class="muted">—</span>';
+    if (s.indexOf('demo/') === 0) {
+      return badge((label ? label + ': ' : '') + s, 'grey');
+    }
+    var src = mediaSrc(s);
+    var isVideo = /^data:video\//i.test(s) || /\.(mp4|webm|mov|m4v)(\?|$)/i.test(s);
+    if (isVideo) {
+      return '<div style="display:inline-flex;flex-direction:column;gap:4px;margin:4px 6px 4px 0">' +
+        (label ? '<span class="small muted">' + esc(label) + '</span>' : '') +
+        '<video controls src="' + esc(src) + '" style="max-height:110px;max-width:190px;border-radius:6px;border:1px solid var(--line)"></video></div>';
+    }
+    var safeTitle = esc(label || 'Attachment');
+    return '<a href="' + esc(src) + '" target="_blank" rel="noopener" title="' + safeTitle + '" style="display:inline-flex;flex-direction:column;gap:3px;margin:4px 8px 4px 0;text-decoration:none;vertical-align:top">' +
+      (label ? '<span class="small muted">' + esc(label) + '</span>' : '') +
+      '<img src="' + esc(src) + '" alt="' + safeTitle + '" style="max-height:84px;max-width:136px;object-fit:cover;border-radius:6px;border:1px solid var(--line);background:#F8FAFC"></a>';
+  }
+  function bindPinAutofill(pinInput, map, noteEl) {
+    if (!pinInput) return;
+    var timer = null;
+    async function resolvePin(pin) {
+      if (!/^\d{6}$/.test(pin)) {
+        if (noteEl) noteEl.textContent = '';
+        return;
+      }
+      try {
+        var g = await Api.get('/api/v1/public/pincode/' + encodeURIComponent(pin));
+        if (g.city && map.city) map.city.value = g.city;
+        if (g.taluka && map.taluka) map.taluka.value = g.taluka;
+        if (g.district && map.district) map.district.value = g.district;
+        if (g.state && map.state) map.state.value = g.state;
+        if (noteEl) {
+          noteEl.innerHTML = 'PIN <b>' + esc(pin) + '</b>: ' + esc([g.city, g.taluka ? 'Taluka ' + g.taluka : '', g.district, g.state].filter(Boolean).join(', '));
+        }
+      } catch (e) {}
+    }
+    pinInput.addEventListener('input', function () {
+      clearTimeout(timer);
+      var pin = this.value.trim();
+      timer = setTimeout(function () { resolvePin(pin); }, 220);
+    });
+    pinInput.addEventListener('blur', function () {
+      clearTimeout(timer);
+      resolvePin(this.value.trim());
+    });
   }
 
   function toast(msg, type) {
@@ -159,7 +212,7 @@
     var isStaff = u && u.role && u.role !== 'customer';
     appEl.innerHTML =
       '<header class="pub-header"><div class="pub-header-inner">' +
-      '<a href="#/" class="brand-wordmark"><img src="assets/logo.svg" alt=""><span>LUMOVIR</span></a>' +
+      '<a href="#/" class="brand-wordmark" aria-label="LUMOVIR Home"><img src="assets/lumovir-logo.png" alt="LUMOVIR — Everyday Innovation"></a>' +
       '<nav class="pub-nav" aria-label="Primary">' +
       '<a href="#/" class="' + a('#/') + '">Home</a>' +
       '<a href="#/warranty" class="' + a('#/warranty') + '">Register Warranty</a>' +
@@ -172,7 +225,7 @@
       '<main class="container" role="main">' + innerHtml + '</main>' +
       '<footer class="pub-footer"><div class="pub-footer-inner">' +
       '<div><b>LUMOVIR Home Appliances</b><br><span class="small">' + esc(STATE.contact.office_address || 'Pune, Maharashtra') + '</span></div>' +
-      '<div class="small">Helpline: <b id="f-care">' + esc(STATE.contact.care_mobile || '9876500000') + '</b> · Support: <b id="f-email">' + esc(STATE.contact.email || 'info@lumovir.demo') + '</b></div>' +
+      '<div class="small">Customer Care: <b id="f-care">' + esc(STATE.contact.care_mobile || '+91 84211 57307') + '</b> · Email: <b id="f-email">' + esc(STATE.contact.email || 'contact@lumovir.com') + '</b></div>' +
       '<div class="footer-links">' +
       '<a href="#/warranty">Warranty Registration</a>' +
       '<a href="#/complaint">Raise Complaint</a>' +
@@ -229,7 +282,7 @@
     appEl.innerHTML =
       '<div class="staff">' +
       '<aside class="sidebar" aria-label="Workspace Navigation">' +
-      '<a href="#/" class="brand"><img src="assets/logo.svg" alt=""><span>LUMOVIR<small>' + esc(role.replace(/_/g, ' ')) + '</small></span></a>' +
+      '<a href="#/" class="brand"><span class="brand-logo-wrap"><img src="assets/lumovir-logo.png" alt="LUMOVIR — Everyday Innovation"></span><small>' + esc(role.replace(/_/g, ' ')) + '</small></a>' +
       '<nav>' + navHtml + '</nav>' +
       '<div class="user-box">' +
       '<b>' + esc(ws.name) + '</b>' +
@@ -443,8 +496,9 @@
       '<div class="field"><label for="w-mob">Mobile Number *</label><input id="w-mob" name="mobile" type="tel" required placeholder="9876500010"><div class="field-error"></div></div></div>' +
       '<div class="form-row"><div class="field"><label for="w-pin">PIN Code (6-digit) *</label><input id="w-pin" name="pin_code" type="text" required placeholder="414001" maxlength="6"><div class="field-error"></div></div>' +
       '<div id="w-pin-note" class="small muted" style="align-self:center"></div></div>' +
-      '<div class="form-row cols-3"><div class="field"><label for="w-city">City / Village *</label><input id="w-city" name="city" type="text" required><div class="field-error"></div></div>' +
-      '<div class="field"><label for="w-dist">District</label><input id="w-dist" name="district" type="text"></div>' +
+      '<div class="form-row"><div class="field"><label for="w-city">City / Village *</label><input id="w-city" name="city" type="text" required><div class="field-error"></div></div>' +
+      '<div class="field"><label for="w-taluka">Taluka / Tehsil *</label><input id="w-taluka" name="taluka" type="text" required list="w-taluka-list" placeholder="Auto-filled from PIN"><datalist id="w-taluka-list"></datalist><div class="field-error"></div></div></div>' +
+      '<div class="form-row"><div class="field"><label for="w-dist">District</label><input id="w-dist" name="district" type="text"></div>' +
       '<div class="field"><label for="w-state">State</label><input id="w-state" name="state" type="text" placeholder="Maharashtra"></div></div>' +
       '<div class="field"><label for="w-house">House / Street Address *</label><input id="w-house" name="house" type="text" required placeholder="House No, Street, Area"><div class="field-error"></div></div>' +
       '</fieldset>' +
@@ -494,10 +548,15 @@
         try {
           var g = await Api.get('/api/v1/public/pincode/' + encodeURIComponent(pin));
           if (g.city) document.getElementById('w-city').value = g.city;
+          if (g.taluka) document.getElementById('w-taluka').value = g.taluka;
+          var tl = document.getElementById('w-taluka-list');
+          if (tl) {
+            tl.innerHTML = (g.taluka_options || []).map(function (t) { return '<option value="' + esc(t) + '">'; }).join('');
+          }
           if (g.district) document.getElementById('w-dist').value = g.district;
           if (g.state) document.getElementById('w-state').value = g.state;
           if (noteEl) {
-            noteEl.innerHTML = 'PIN <b>' + esc(pin) + '</b> resolved: ' + esc([g.city, g.district, g.state].filter(Boolean).join(', ')) +
+            noteEl.innerHTML = 'PIN <b>' + esc(pin) + '</b> resolved: ' + esc([g.city, g.taluka ? 'Taluka ' + g.taluka : '', g.district, g.state].filter(Boolean).join(', ')) +
               (g.mapped && g.centre_name ? ' · Covered by <b>' + esc(g.centre_name) + '</b>' : '');
           }
         } catch (e) {}
@@ -542,9 +601,13 @@
       '<div class="field"><label for="c-dloc">Dealer Location *</label><input id="c-dloc" name="dealer_location" type="text"></div>' +
       '<div class="field"><label for="c-pdate">Purchase Date *</label><input id="c-pdate" name="purchase_date" type="date"></div>' +
       '</div></div></fieldset>' +
-      '<fieldset><legend>2. Fault Details &amp; Media Proof</legend>' +
+      '<fieldset><legend>2. Fault Details &amp; Compulsory Proof Uploads</legend>' +
       '<div class="form-row"><div class="field"><label for="c-prob">Select Problem</label><select id="c-prob" name="problem_id"><option value="">— Select reported problem —</option></select></div>' +
-      '<div class="field"><label for="c-media">Photo or Short Video (optional)</label><input id="c-media" name="media" type="file" accept="image/*,video/*" multiple></div></div>' +
+      '<div class="field"><label for="c-media">Fault Photo or Short Video (optional)</label><input id="c-media" name="media" type="file" accept="image/*,video/*" multiple></div></div>' +
+      '<div class="form-row cols-2">' +
+      '<div class="field file-box"><label for="c-photo-serial">Product Serial Number Photo *</label><input id="c-photo-serial" name="photo_serial" type="file" accept="image/*" required><div class="field-error" data-msg="Upload product serial number photo"></div></div>' +
+      '<div class="field file-box"><label for="c-photo-card">Warranty Photo / Invoice *</label><input id="c-photo-card" name="photo_card" type="file" accept="image/*" required><div class="field-error" data-msg="Upload warranty photo or invoice"></div></div>' +
+      '</div>' +
       '<div class="field"><label for="c-ptext">Describe Fault *</label><textarea id="c-ptext" name="problem_text" rows="2" required placeholder="e.g. Fan humming loudly or not rotating"></textarea><div class="field-error"></div></div>' +
       '</fieldset>' +
       '<fieldset><legend>3. Service Visit Location &amp; Address</legend>' +
@@ -552,10 +615,11 @@
       '<div class="field"><label for="c-mob">Registered Mobile *</label><input id="c-mob" name="mobile" type="tel" required><div class="field-error"></div></div></div>' +
       '<div class="form-row"><div class="field"><label for="c-pin">PIN Code (6-digit) *</label><input id="c-pin" name="pin_code" type="text" required placeholder="414001" maxlength="6"><div class="field-error"></div></div>' +
       '<div id="c-pin-preview" class="small" style="align-self:center"></div></div>' +
-      '<div class="form-row cols-3"><div class="field"><label for="c-city">City / Village *</label><input id="c-city" name="city" type="text" required><div class="field-error"></div></div>' +
-      '<div class="field"><label for="c-dist">District</label><input id="c-dist" name="district" type="text"></div>' +
+      '<div class="form-row"><div class="field"><label for="c-city">City / Village *</label><input id="c-city" name="city" type="text" required><div class="field-error"></div></div>' +
+      '<div class="field"><label for="c-taluka">Taluka / Tehsil *</label><input id="c-taluka" name="taluka" type="text" required list="c-taluka-list" placeholder="Auto-filled from PIN"><datalist id="c-taluka-list"></datalist><div class="field-error"></div></div></div>' +
+      '<div class="form-row"><div class="field"><label for="c-dist">District</label><input id="c-dist" name="district" type="text"></div>' +
       '<div class="field"><label for="c-state">State</label><input id="c-state" name="state" type="text" placeholder="Maharashtra"></div></div>' +
-      '<div class="field"><label for="c-house">House / Street Address *</label><textarea id="c-addr" name="service_address" rows="2" required placeholder="Full House/Flat No, Street, Area, Landmark for technician home visit"></textarea><div class="field-error"></div></div>' +
+      '<div class="field"><label for="c-addr">House / Street Address *</label><textarea id="c-addr" name="service_address" rows="2" required placeholder="Full House/Flat No, Street, Area, Landmark for technician home visit"></textarea><div class="field-error"></div></div>' +
       '</fieldset>' +
       '<button type="submit" class="btn block" id="c-submit">Submit Complaint</button>' +
       '</form></div></div>'
@@ -574,14 +638,19 @@
       if (!/^\d{6}$/.test(pin)) { if (preview) preview.innerHTML = ''; return; }
       try {
         var g = await Api.get('/api/v1/public/pincode/' + encodeURIComponent(pin));
-        if (g.city && !document.getElementById('c-city').value.trim()) document.getElementById('c-city').value = g.city;
-        else if (g.city) document.getElementById('c-city').value = g.city;
+        if (g.city) document.getElementById('c-city').value = g.city;
+        if (g.taluka) document.getElementById('c-taluka').value = g.taluka;
+        var ctl = document.getElementById('c-taluka-list');
+        if (ctl) {
+          ctl.innerHTML = (g.taluka_options || []).map(function (t) { return '<option value="' + esc(t) + '">'; }).join('');
+        }
         if (g.district) document.getElementById('c-dist').value = g.district;
         if (g.state) document.getElementById('c-state').value = g.state;
         if (preview) {
+          var placeLabel = [g.city, g.taluka ? 'Taluka ' + g.taluka : '', g.district, g.state].filter(Boolean).join(', ');
           preview.innerHTML = g.mapped && g.centre_name
-            ? '<div class="alert-box info" style="margin-bottom:0">PIN <b>' + esc(pin) + '</b> (' + esc([g.city, g.district, g.state].filter(Boolean).join(', ')) + ') auto-routes to <b>' + esc(g.centre_name) + '</b> (' + esc(g.distance_band) + ' · ' + g.sla_hours + 'h SLA).</div>'
-            : '<div class="alert-box info" style="margin-bottom:0">PIN <b>' + esc(pin) + '</b> (' + esc([g.city, g.district, g.state].filter(Boolean).join(', ')) + ') will enter the Owner assignment queue for centre mapping.</div>';
+            ? '<div class="alert-box info" style="margin-bottom:0">PIN <b>' + esc(pin) + '</b> (' + esc(placeLabel) + ') auto-routes to <b>' + esc(g.centre_name) + '</b> (' + esc(g.distance_band) + ' · ' + g.sla_hours + 'h SLA).</div>'
+            : '<div class="alert-box info" style="margin-bottom:0">PIN <b>' + esc(pin) + '</b> (' + esc(placeLabel) + ') will enter the Owner assignment queue for centre mapping.</div>';
         }
       } catch (e) {}
     }
@@ -613,6 +682,7 @@
           document.getElementById('c-mob').value = r.warranty.customer_mobile || '';
           document.getElementById('c-pin').value = r.warranty.pin_code || '';
           document.getElementById('c-city').value = r.warranty.city || '';
+          document.getElementById('c-taluka').value = r.warranty.taluka || '';
           document.getElementById('c-dist').value = r.warranty.district || '';
           document.getElementById('c-state').value = r.warranty.state || '';
           document.getElementById('c-addr').value = r.warranty.house || '';
@@ -639,7 +709,7 @@
     form.onsubmit = async function (ev) {
       ev.preventDefault();
       var msg = document.getElementById('c-msg');
-      if (!validateForm(form)) { showAlert(msg, 'Complete all required fields.', 'error'); return; }
+      if (!validateForm(form)) { showAlert(msg, 'Complete all required fields and upload the compulsory Product Serial & Warranty proof photos.', 'error'); return; }
       var btn = document.getElementById('c-submit');
       btn.disabled = true; btn.textContent = 'Submitting…';
       try {
@@ -1137,7 +1207,10 @@
         }
         if (activeStep && activeStep > maxUnlockedStep) activeStep = maxUnlockedStep;
 
-        var visitAddr = c.service_address || [c.house, c.area, c.city, c.district, c.state, c.pin_code].filter(Boolean).join(', ');
+        var visitAddr = c.service_address || [c.house, c.area, c.city, c.taluka ? 'Taluka ' + c.taluka : '', c.district, c.state, c.pin_code].filter(Boolean).join(', ');
+        var extraMedia = (c.media_urls || []).filter(function (u) {
+          return u !== c.warranty_photo_serial_url && u !== c.warranty_photo_card_url;
+        });
 
         var html =
           '<div id="cd-msg"></div>' +
@@ -1146,9 +1219,16 @@
           '<dt>Complaint No</dt><dd><b class="mono">' + esc(c.complaint_no) + '</b> ' + statusBadge(c.status) + '</dd>' +
           '<dt>Product / Serial</dt><dd>' + esc(c.product_name + ' — ' + c.model_name) + ' (<span class="mono">' + esc(c.serial_no) + '</span>)</dd>' +
           '<dt>Customer</dt><dd>' + esc(c.customer_name) + ' · ' + esc(c.customer_mobile) + (c.alternate_mobile ? ' (Alt: <b>' + esc(c.alternate_mobile) + '</b>)' : '') + '</dd>' +
-          '<dt>Service Address</dt><dd>' + esc(visitAddr) + (c.pin_code && visitAddr.indexOf(c.pin_code) === -1 ? ' · PIN ' + esc(c.pin_code) : '') + '</dd>' +
+          '<dt>Service Address</dt><dd>' + esc(visitAddr) + (c.taluka && visitAddr.toLowerCase().indexOf(String(c.taluka).toLowerCase()) === -1 ? ' · Taluka ' + esc(c.taluka) : '') + (c.pin_code && visitAddr.indexOf(c.pin_code) === -1 ? ' · PIN ' + esc(c.pin_code) : '') + '</dd>' +
           '<dt>Service Centre</dt><dd>' + esc(c.centre_name || 'Unassigned') + ' · Tech: <b>' + esc(c.technician_name || 'Unassigned') + '</b></dd>' +
-          '<dt>Problem</dt><dd>' + esc(c.problem_text || '') + (c.media_urls && c.media_urls.length ? '<div class="sub">Attachments: ' + esc(c.media_urls.join(', ')) + '</div>' : '') + '</dd>' +
+          '<dt>Problem &amp; Proofs</dt><dd>' + esc(c.problem_text || '') +
+          ((c.warranty_photo_serial_url || c.warranty_photo_card_url || extraMedia.length)
+            ? '<div style="margin-top:6px">' +
+              (c.warranty_photo_serial_url ? renderMediaPreview(c.warranty_photo_serial_url, 'Serial Label') : '') +
+              (c.warranty_photo_card_url ? renderMediaPreview(c.warranty_photo_card_url, 'Warranty / Invoice') : '') +
+              extraMedia.map(function (u, idx) { return renderMediaPreview(u, 'Fault Media ' + (idx + 1)); }).join('') +
+              '</div>'
+            : '') + '</dd>' +
           '<dt>Spares &amp; Defectives</dt><dd>' + partsUsedHtml + '</dd>' +
           (c.service_report ? '<dt>Service Report</dt><dd>' + esc(c.service_report.problem_found + ' -> ' + c.service_report.work_done) + (c.service_report.remarks ? ' (' + esc(c.service_report.remarks) + ')' : '') + '</dd>' : '') +
           (c.delay_reason ? '<dt>Delay Note</dt><dd>' + esc(c.delay_reason) + '</dd>' : '') +
@@ -1303,15 +1383,29 @@
                 repPane.innerHTML = '<div class="mt" style="padding-top:10px;border-top:1px solid var(--line)">' +
                   '<div class="form-row"><div class="field"><label for="rr-r">Replacement Reason *</label><input id="rr-r" type="text" placeholder="e.g. Motor housing cracked beyond repair"></div>' +
                   '<div class="field"><label for="rr-ins">Technician Inspection Notes *</label><input id="rr-ins" type="text" placeholder="Verified unrepairable at site"></div></div>' +
+                  '<div class="field"><label for="rr-ph">Inspection Photos (Optional)</label><input id="rr-ph" type="file" accept="image/*" multiple></div>' +
                   '<button type="button" class="btn small" id="rr-go">Submit Replacement Request to Owner</button></div>';
                 repPane.querySelector('#rr-go').onclick = async function () {
                   try {
-                    await Api.post('/api/v1/centre/replacements', {
-                      complaint_id: cid,
-                      old_serial_no: c.serial_no,
-                      reason: repPane.querySelector('#rr-r').value.trim(),
-                      inspection: repPane.querySelector('#rr-ins').value.trim()
-                    });
+                    var reasonVal = repPane.querySelector('#rr-r').value.trim();
+                    var inspVal = repPane.querySelector('#rr-ins').value.trim();
+                    var filesEl = repPane.querySelector('#rr-ph');
+                    if (filesEl && filesEl.files && filesEl.files.length) {
+                      var fd = new FormData();
+                      fd.append('complaint_id', String(cid));
+                      fd.append('old_serial_no', String(c.serial_no || ''));
+                      fd.append('reason', reasonVal);
+                      fd.append('inspection', inspVal);
+                      for (var i = 0; i < filesEl.files.length; i++) fd.append('photos', filesEl.files[i]);
+                      await Api.post('/api/v1/centre/replacements', fd);
+                    } else {
+                      await Api.post('/api/v1/centre/replacements', {
+                        complaint_id: cid,
+                        old_serial_no: c.serial_no,
+                        reason: reasonVal,
+                        inspection: inspVal
+                      });
+                    }
                     await afterStepSuccess('Replacement request sent to Owner', 3);
                   } catch (e) { showAlert(msg, e.message, 'error'); }
                 };
@@ -2086,7 +2180,11 @@
               '<dt>Warranty Dates</dt><dd>Purchased ' + esc(w.purchase_date || '—') + ' · Expires <b>' + esc(w.expiry_date || '—') + '</b>' +
               (w.motor_expiry_date ? ' (Motor: ' + esc(w.motor_expiry_date) + ')' : '') + '</dd>' +
               '<dt>Verification</dt><dd>' + (w.manual_verified ? badge('Verified by ' + (w.manual_verified_by || 'Owner'), 'green') : badge('Pending Owner Review', 'amber')) + '</dd>' +
-              '<dt>Uploaded Proofs</dt><dd>Product: ' + esc(w.photo_product_url || '—') + '<br>Serial: ' + esc(w.photo_serial_url || '—') + '<br>Card/Invoice: ' + esc(w.photo_card_url || '—') + '</dd>' +
+              '<dt>Uploaded Proofs</dt><dd>' +
+              renderMediaPreview(w.photo_product_url, 'Product') + ' ' +
+              renderMediaPreview(w.photo_serial_url, 'Serial Plate') + ' ' +
+              renderMediaPreview(w.photo_card_url, 'Invoice / Card') +
+              '</dd>' +
               '</dl><h4 class="mt">Ownership Transfer History</h4>' + th,
               true
             );
@@ -2180,7 +2278,7 @@
             return '<tr><td class="mono strong">' + esc(r.complaint_no || ('#' + r.complaint_id)) + '<div class="sub">' + fmtDate(r.created_at) + '</div></td>' +
               '<td><span class="mono">' + esc(r.old_serial_no || '—') + '</span>' +
               (r.new_serial_no ? '<div class="sub">&rarr; <b class="mono" style="color:var(--green)">' + esc(r.new_serial_no) + '</b></div>' : '<div class="sub">Awaiting new serial</div>') + '</td>' +
-              '<td><div>' + esc(r.reason || '—') + '</div>' + (r.inspection ? '<div class="sub">' + esc(r.inspection) + '</div>' : '') + '</td>' +
+              '<td><div>' + esc(r.reason || '—') + '</div>' + (r.inspection ? '<div class="sub">' + esc(r.inspection) + '</div>' : '') + (r.photos && r.photos.length ? '<div style="margin-top:4px">' + r.photos.map(function (u, idx) { return renderMediaPreview(u, 'Photo ' + (idx + 1)); }).join('') + '</div>' : '') + '</td>' +
               '<td>' + statusBadge(r.status) + '</td>' +
               '<td>' + esc(r.decided_by || 'Pending Owner') + '</td>' +
               '<td style="display:flex;gap:5px;flex-wrap:wrap">' + btns.join('') + '</td></tr>';
@@ -2237,6 +2335,7 @@
           '<div class="field"><label for="nr-sn">Old Serial Number *</label><input id="nr-sn" class="mono" value="' + esc(comps[0].serial_no) + '" readonly></div>' +
           '<div class="field"><label for="nr-rs">Failure Reason *</label><input id="nr-rs" placeholder="e.g. Burnt stator coil unrepairable under warranty"></div>' +
           '<div class="field"><label for="nr-in">Technician Inspection Note</label><input id="nr-in" placeholder="Verified physical seal intact"></div>' +
+          '<div class="field"><label for="nr-ph">Unit / Defect Photos (Optional)</label><input id="nr-ph" type="file" accept="image/*" multiple></div>' +
           '<div class="modal-actions"><button type="button" class="btn" id="nr-go">Submit Replacement Request</button></div>'
         );
         m.querySelector('#nr-c').onchange = function () {
@@ -2245,12 +2344,27 @@
         };
         m.querySelector('#nr-go').onclick = async function () {
           try {
-            await Api.post('/api/v1/centre/replacements', {
-              complaint_id: Number(m.querySelector('#nr-c').value),
-              old_serial_no: m.querySelector('#nr-sn').value,
-              reason: m.querySelector('#nr-rs').value.trim(),
-              inspection: m.querySelector('#nr-in').value.trim()
-            });
+            var cIdVal = Number(m.querySelector('#nr-c').value);
+            var oldSnVal = m.querySelector('#nr-sn').value;
+            var reasonVal = m.querySelector('#nr-rs').value.trim();
+            var inspVal = m.querySelector('#nr-in').value.trim();
+            var filesEl = m.querySelector('#nr-ph');
+            if (filesEl && filesEl.files && filesEl.files.length) {
+              var fd = new FormData();
+              fd.append('complaint_id', String(cIdVal));
+              fd.append('old_serial_no', String(oldSnVal || ''));
+              fd.append('reason', reasonVal);
+              fd.append('inspection', inspVal);
+              for (var i = 0; i < filesEl.files.length; i++) fd.append('photos', filesEl.files[i]);
+              await Api.post('/api/v1/centre/replacements', fd);
+            } else {
+              await Api.post('/api/v1/centre/replacements', {
+                complaint_id: cIdVal,
+                old_serial_no: oldSnVal,
+                reason: reasonVal,
+                inspection: inspVal
+              });
+            }
             toast('Replacement request submitted to Owner', 'success');
             closeModal();
             load();
@@ -2672,8 +2786,9 @@
 
       body.querySelector('#c-add').onclick = function () {
         var m = openModal('Add Service Centre, PINs & Login Credentials',
-          '<div class="form-row"><div class="field"><label>Centre Name *</label><input id="nc-n" placeholder="e.g. Nagpur Service Centre"></div><div class="field"><label>City *</label><input id="nc-c"></div></div>' +
-          '<div class="form-row cols-3"><div class="field"><label>District</label><input id="nc-d"></div><div class="field"><label>Centre PIN Code</label><input id="nc-p" placeholder="440001"></div><div class="field"><label>Centre Mobile</label><input id="nc-m"></div></div>' +
+          '<div class="form-row"><div class="field"><label>Centre Name *</label><input id="nc-n" placeholder="e.g. Nagpur Service Centre"></div><div class="field"><label>Centre PIN Code</label><input id="nc-p" maxlength="6" placeholder="440001"></div></div>' +
+          '<div class="form-row cols-3"><div class="field"><label>City *</label><input id="nc-c"></div><div class="field"><label>District</label><input id="nc-d"></div><div class="field"><label>Centre Mobile</label><input id="nc-m"></div></div>' +
+          '<div class="small muted mb" id="nc-pin-note"></div>' +
           '<div class="form-row"><div class="field"><label>Initial Serviceable PIN(s) (Optional)</label><input id="nc-pins" placeholder="e.g. 440001, 440002"></div><div class="field"><label>PIN Distance Band</label><select id="nc-band"><option value="local">Local (72h / Rs.180)</option><option value="outside">Outside (96h / Rs.300)</option><option value="far">Far (96h / Rs.300)</option></select></div></div>' +
           '<fieldset><legend>Centre Manager Login Credentials</legend>' +
           '<div class="form-row"><div class="field"><label>Admin Name</label><input id="nc-an" placeholder="e.g. Nagpur Centre Admin"></div><div class="field"><label>User ID (Optional)</label><input id="nc-auc" placeholder="Auto e.g. LUM-SC-003"></div></div>' +
@@ -2681,6 +2796,7 @@
           '</fieldset>' +
           '<div class="modal-actions"><button type="button" class="btn" id="nc-go">Create Centre, PINs &amp; Credentials</button></div>'
         );
+        bindPinAutofill(m.querySelector('#nc-p'), { city: m.querySelector('#nc-c'), district: m.querySelector('#nc-d') }, m.querySelector('#nc-pin-note'));
         m.querySelector('#nc-go').onclick = async function () {
           try {
             var created = await Api.post('/api/v1/centres', {
@@ -2716,13 +2832,26 @@
 
       body.querySelector('#dl-add').onclick = function () {
         var m = openModal('Add Dealer',
-          '<div class="form-row"><div class="field"><label>Name *</label><input id="nd-n"></div><div class="field"><label>City *</label><input id="nd-c"></div></div>' +
-          '<div class="form-row"><div class="field"><label>Mobile</label><input id="nd-m"></div><div class="field"><label>District</label><input id="nd-d"></div></div>' +
+          '<div class="form-row"><div class="field"><label>Dealer Name *</label><input id="nd-n"></div><div class="field"><label>PIN Code</label><input id="nd-p" maxlength="6" placeholder="Auto-fills City & District"></div></div>' +
+          '<div class="form-row cols-3"><div class="field"><label>City *</label><input id="nd-c"></div><div class="field"><label>District</label><input id="nd-d"></div><div class="field"><label>State</label><input id="nd-st"></div></div>' +
+          '<div class="small muted mb" id="nd-pin-note"></div>' +
+          '<div class="form-row"><div class="field"><label>Mobile</label><input id="nd-m"></div><div class="field"><label>Shop Name</label><input id="nd-sh"></div></div>' +
           '<div class="modal-actions"><button type="button" class="btn" id="nd-go">Save Dealer</button></div>'
         );
+        bindPinAutofill(m.querySelector('#nd-p'), { city: m.querySelector('#nd-c'), district: m.querySelector('#nd-d'), state: m.querySelector('#nd-st') }, m.querySelector('#nd-pin-note'));
         m.querySelector('#nd-go').onclick = async function () {
-          try { await Api.post('/api/v1/dealers', { name: m.querySelector('#nd-n').value, city: m.querySelector('#nd-c').value, mobile: m.querySelector('#nd-m').value, district: m.querySelector('#nd-d').value }); toast('Dealer added', 'success'); closeModal(); load(); }
-          catch (e) { toast(e.message, 'error'); }
+          try {
+            await Api.post('/api/v1/dealers', {
+              name: m.querySelector('#nd-n').value,
+              pin_code: m.querySelector('#nd-p').value.trim(),
+              city: m.querySelector('#nd-c').value,
+              district: m.querySelector('#nd-d').value,
+              state: m.querySelector('#nd-st').value.trim(),
+              mobile: m.querySelector('#nd-m').value,
+              shop_name: m.querySelector('#nd-sh').value.trim()
+            });
+            toast('Dealer added', 'success'); closeModal(); load();
+          } catch (e) { toast(e.message, 'error'); }
         };
       };
     }
@@ -3310,8 +3439,8 @@
     body.innerHTML =
       '<div class="grid cols-2 mb">' +
       '<div class="card" style="margin-bottom:0"><h3>Customer Care Contact Details</h3>' +
-      '<div class="field"><label>Helpline Mobile</label><input id="s-mob" value="' + esc(s.care_mobile) + '"></div>' +
-      '<div class="field"><label>Support Email</label><input id="s-em" value="' + esc(s.email) + '"></div>' +
+      '<div class="field"><label>Customer Care</label><input id="s-mob" value="' + esc(s.care_mobile) + '"></div>' +
+      '<div class="field"><label>Email</label><input id="s-em" value="' + esc(s.email) + '"></div>' +
       '<div class="field"><label>Office Address</label><input id="s-ad" value="' + esc(s.office_address) + '"></div>' +
       '<button type="button" class="btn small" id="s-save">Save Settings</button></div>' +
       '<div class="card" style="margin-bottom:0"><h3>Operational SLA, Payout &amp; Auth Policy</h3>' +
@@ -3328,7 +3457,11 @@
       notifs.slice(0, 12).map(function (n) { return '<tr><td class="small strong">' + esc(n.channel) + '</td><td class="mono">' + esc(n.recipient_mobile) + '</td><td>' + esc(n.event) + '</td><td class="small">' + esc(n.message) + '</td></tr>'; }).join('') +
       '</tbody></table></div></div>';
     body.querySelector('#s-save').onclick = async function () {
-      await Api.put('/api/v1/settings', { care_mobile: body.querySelector('#s-mob').value, email: body.querySelector('#s-em').value, office_address: body.querySelector('#s-ad').value });
+      var mobVal = body.querySelector('#s-mob').value;
+      var emVal = body.querySelector('#s-em').value;
+      var adVal = body.querySelector('#s-ad').value;
+      await Api.put('/api/v1/settings', { care_mobile: mobVal, email: emVal, office_address: adVal });
+      STATE.contact = Object.assign({}, STATE.contact, { care_mobile: mobVal, email: emVal, office_address: adVal });
       toast('Settings saved', 'success');
     };
   }
@@ -3710,7 +3843,15 @@
   // ---------- Router (Owner & Service Centre Manager Portals Only) ----------
   async function route() {
     closeModal();
-    Api.get('/api/v1/public/settings/contact').then(function (c) { STATE.contact = c; }).catch(function () {});
+    Api.get('/api/v1/public/settings/contact').then(function (c) {
+      if (c) {
+        STATE.contact = c;
+        var fc = document.getElementById('f-care');
+        var fe = document.getElementById('f-email');
+        if (fc && c.care_mobile) fc.textContent = c.care_mobile;
+        if (fe && c.email) fe.textContent = c.email;
+      }
+    }).catch(function () {});
 
     var raw = location.hash || '#/';
     var parts = raw.split('?');

@@ -1367,7 +1367,21 @@ ownerRouter.get('/warranties', staffRole, (req: AuthRequest, res) => {
   let enriched = rows.map(enrichWarranty);
   const search = req.query.search ? String(req.query.search).toLowerCase() : null;
   const status = req.query.status ? String(req.query.status) : null;
+  const dateFrom = req.query.date_from ? String(req.query.date_from).trim() : null;
+  const dateTo = req.query.date_to ? String(req.query.date_to).trim() : null;
   if (status) enriched = enriched.filter((w) => w.status === status);
+  if (dateFrom) {
+    enriched = enriched.filter((w) => {
+      const d = (w.purchase_date || w.created_at || '').slice(0, 10);
+      return d ? d >= dateFrom : false;
+    });
+  }
+  if (dateTo) {
+    enriched = enriched.filter((w) => {
+      const d = (w.purchase_date || w.created_at || '').slice(0, 10);
+      return d ? d <= dateTo : false;
+    });
+  }
   if (search) {
     enriched = enriched.filter(
       (w) =>
@@ -1380,10 +1394,17 @@ ownerRouter.get('/warranties', staffRole, (req: AuthRequest, res) => {
   res.json(paginate(enriched, Number(req.query.page || 1), Number(req.query.page_size || 20)));
 });
 
-ownerRouter.get('/warranties/:wid', staffRole, (req, res) => {
+ownerRouter.get('/warranties/:wid', staffRole, (req: AuthRequest, res) => {
   const w = db.warranties.find((x) => x.id === Number(req.params.wid));
   if (!w) {
     res.status(404).json({ detail: 'Warranty not found' });
+    return;
+  }
+  if (
+    req.user!.role === 'centre_admin' &&
+    !db.complaints.some((c) => c.centre_id === req.user!.centre_id && c.warranty_id === w.id)
+  ) {
+    res.status(403).json({ detail: 'Warranty belongs to another centre scope' });
     return;
   }
   res.json(enrichWarranty(w));
@@ -1950,7 +1971,12 @@ ownerRouter.post('/replacements/:rid/approve', ownerOnly, (req: AuthRequest, res
     created_at: nowIso(),
   };
   db.serials.push(newSerial);
+  oldSerial.status = 'cancelled';
+  oldSerial.cancel_reason = `Unit replaced by ${newNo}`;
   if (oldWarranty) {
+    oldWarranty.status = 'transferred';
+    oldWarranty.transfer_reason = `Superseded by replacement serial ${newNo}`;
+    oldWarranty.transfer_date = todayIso();
     db.warranties.push({
       id: nextId('warranties'),
       serial_id: newSerial.id,

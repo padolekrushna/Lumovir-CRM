@@ -48,6 +48,7 @@ import {
   paginate,
   todayIso,
 } from '../store.js';
+import { extractUploadedMediaList } from '../uploads.js';
 
 const upload = multer({ storage: multer.memoryStorage() });
 
@@ -943,12 +944,7 @@ centreRouter.post('/replacements', centreOnly, upload.any(), (req: AuthRequest, 
     res.status(404).json({ detail: 'Old serial not found' });
     return;
   }
-  const photoNames: string[] = [];
-  if (Array.isArray(req.files)) {
-    for (const f of req.files) {
-      photoNames.push(`uploads/${f.originalname || 'photo.jpg'}`);
-    }
-  }
+  const photoNames = extractUploadedMediaList(req);
   const r = {
     id: nextId('replacements'),
     complaint_id: c.id,
@@ -1297,17 +1293,14 @@ technicianRouter.post('/jobs/:cid/replacement', techOnly, upload.any(), (req: Au
     return;
   }
   const b = req.body || {};
-  const photoNames: string[] = [];
-  if (Array.isArray(req.files)) {
-    for (const f of req.files) photoNames.push(`uploads/${f.originalname || 'photo.jpg'}`);
-  }
+  const photoNames = extractUploadedMediaList(req);
   const r = {
     id: nextId('replacements'),
     complaint_id: c.id,
     old_serial_id: c.serial_id,
     new_serial_id: null,
     reason: b.reason || null,
-    photos: photoNames.length ? photoNames : null,
+    photos: photoNames.length ? photoNames : Array.isArray(b.photos) ? b.photos : null,
     inspection: b.inspection || null,
     status: 'requested',
     decided_by: null,

@@ -4,12 +4,15 @@ import { requireRole, type AuthRequest } from '../auth.js';
 import { certificatePdfBuffer, crmBlueprintPdfBuffer } from '../exports.js';
 import { doWarrantyRegister, registerComplaint, slaHoursForBand } from '../logic.js';
 import { isTestRuntime } from '../env.js';
+import { scheduleSupabaseSync } from '../db/supabaseSync.js';
+import { extractUploadedFiles, extractUploadedMediaList } from '../uploads.js';
 import {
   cachePinDirectoryEntry,
   db,
   enrichComplaint,
   enrichWarranty,
   lookupPinGeo,
+  parseIndiaPostGeo,
   todayIso,
 } from '../store.js';
 
@@ -17,41 +20,6 @@ const upload = multer({ storage: multer.memoryStorage() });
 
 export const publicRouter = Router();
 export const careRouter = Router();
-
-function extractFiles(req: AuthRequest): Record<string, string> {
-  const files: Record<string, string> = {};
-  const raw = req.files;
-  if (Array.isArray(raw)) {
-    for (const f of raw) {
-      files[f.fieldname] = `uploads/${f.originalname || f.fieldname + '.jpg'}`;
-    }
-  } else if (raw && typeof raw === 'object') {
-    for (const [k, arr] of Object.entries(raw)) {
-      if (Array.isArray(arr) && arr[0]) {
-        files[k] = `uploads/${arr[0].originalname || k + '.jpg'}`;
-      }
-    }
-  }
-  return files;
-}
-
-function extractMediaList(req: AuthRequest): string[] {
-  const list: string[] = [];
-  const raw = req.files;
-  if (Array.isArray(raw)) {
-    for (const f of raw) {
-      list.push(`uploads/${f.originalname || 'attachment.jpg'}`);
-    }
-  }
-  if (Array.isArray(req.body?.media_urls)) {
-    for (const u of req.body.media_urls) {
-      if (u) list.push(String(u));
-    }
-  } else if (typeof req.body?.media_urls === 'string' && req.body.media_urls.trim()) {
-    list.push(req.body.media_urls.trim());
-  }
-  return list;
-}
 
 // ---------- Public endpoints ----------
 publicRouter.get('/crm-guide.pdf', async (_req, res, next) => {
@@ -67,7 +35,7 @@ publicRouter.get('/crm-guide.pdf', async (_req, res, next) => {
 
 publicRouter.post('/warranty/register', upload.any(), (req, res, next) => {
   try {
-    const files = extractFiles(req as AuthRequest);
+    const files = extractUploadedFiles(req as AuthRequest);
     const { warranty, serial } = doWarrantyRegister(req.body || {}, files);
     res.json({ warranty: enrichWarranty(warranty), serial_no: serial.serial_no });
   } catch (err) {
@@ -138,7 +106,12 @@ publicRouter.get('/warranty/certificate/:serialFile', async (req, res, next) => 
 publicRouter.post('/complaint/register', upload.any(), (req, res, next) => {
   try {
     const b = req.body || {};
-    const media_urls = extractMediaList(req as AuthRequest);
+    const files = extractUploadedFiles(req as AuthRequest);
+    const media_urls = extractUploadedMediaList(req as AuthRequest);
+    const photo_serial_url =
+      files.photo_serial_url || files.photo_serial || b.photo_serial_url || null;
+    const photo_card_url =
+      files.photo_card_url || files.photo_card || b.photo_card_url || null;
     const c = registerComplaint({
       serial_no: b.serial || b.serial_no,
       customer_name: b.customer_name,
@@ -146,6 +119,7 @@ publicRouter.post('/complaint/register', upload.any(), (req, res, next) => {
       house: b.house,
       area: b.area,
       city: b.city,
+      taluka: b.taluka,
       district: b.district,
       state: b.state,
       pin_code: b.pin_code,
@@ -156,6 +130,8 @@ publicRouter.post('/complaint/register', upload.any(), (req, res, next) => {
       dealer_location: b.dealer_location,
       purchase_date: b.purchase_date,
       media_urls,
+      photo_serial_url,
+      photo_card_url,
       created_via: b.created_via || 'website',
     });
     const centre = c.centre_id ? db.centres.find((ce) => ce.id === c.centre_id) : null;
@@ -164,6 +140,7 @@ publicRouter.post('/complaint/register', upload.any(), (req, res, next) => {
       status: c.status,
       centre_id: c.centre_id,
       centre_name: centre?.name || null,
+      taluka: c.taluka || null,
       service_address: c.service_address || null,
       sla_hours: c.sla_hours,
       sla_deadline: c.sla_deadline,
@@ -197,26 +174,26 @@ publicRouter.get('/pincode/:pin', async (req, res) => {
     return;
   }
   let geo = lookupPinGeo(pin);
-  if ((!geo || !geo.city || !geo.district || !geo.state) && !isTestRuntime()) {
+  if ((!geo || !geo.city || !geo.taluka || !geo.district || !geo.state) && !isTestRuntime()) {
     try {
       const apiRes = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
-        signal: AbortSignal.timeout(2800),
+        signal: AbortSignal.timeout(3000),
       });
       if (apiRes.ok) {
         const parsed = (await apiRes.json()) as any[];
         const poList = parsed?.[0]?.Status === 'Success' ? parsed?.[0]?.PostOffice : null;
-        const po = Array.isArray(poList) ? poList[0] : null;
-        if (po) {
-          const area = String(po.Name || '').trim();
-          const block = po.Block && po.Block !== 'NA' ? String(po.Block).trim() : '';
-          const division = po.Division && po.Division !== 'NA' ? String(po.Division).trim() : '';
-          const district = String(po.District || division || block || area || '').trim();
-          const city = block || division || district || area;
-          const state = String(po.State || '').trim();
-          if (city || district || state) {
-            cachePinDirectoryEntry(pin, { city, district, state, area });
-            geo = { pin_code: pin, city, district, state, area };
-          }
+        const resolved = Array.isArray(poList) ? parseIndiaPostGeo(pin, poList) : null;
+        if (resolved) {
+          cachePinDirectoryEntry(pin, {
+            city: resolved.city,
+            taluka: resolved.taluka || '',
+            taluka_options: resolved.taluka_options,
+            district: resolved.district,
+            state: resolved.state,
+            area: resolved.area,
+          });
+          scheduleSupabaseSync();
+          geo = resolved;
         }
       }
     } catch {
@@ -232,6 +209,8 @@ publicRouter.get('/pincode/:pin', async (req, res) => {
   res.json({
     pin_code: pin,
     city: geo?.city || mapping?.city || centre?.city || '',
+    taluka: geo?.taluka || mapping?.taluka || '',
+    taluka_options: geo?.taluka_options || (geo?.taluka ? [geo.taluka] : []),
     district: geo?.district || mapping?.district || centre?.district || '',
     state: geo?.state || mapping?.state || centre?.state || '',
     area: geo?.area || mapping?.area || '',
@@ -259,6 +238,7 @@ publicRouter.get('/serial/check', (req, res) => {
       : null;
   const w = db.warranties.find((x) => x.serial_id === s.id);
   const cust = w ? db.customers.find((c) => c.id === w.customer_id) : null;
+  const custGeo = cust?.pin_code ? lookupPinGeo(cust.pin_code) : null;
   res.json({
     serial_no: s.serial_no,
     status: s.status,
@@ -278,6 +258,7 @@ publicRouter.get('/serial/check', (req, res) => {
           house: cust?.house || null,
           area: cust?.area || null,
           city: cust?.city || null,
+          taluka: cust?.taluka || custGeo?.taluka || null,
           district: cust?.district || null,
           state: cust?.state || null,
           pin_code: cust?.pin_code || null,
@@ -384,7 +365,7 @@ careRouter.get('/search', careOnly, (req, res) => {
 
 careRouter.post('/warranty', careOnly, upload.any(), (req, res, next) => {
   try {
-    const files = extractFiles(req as AuthRequest);
+    const files = extractUploadedFiles(req as AuthRequest);
     const { warranty, serial } = doWarrantyRegister(req.body || {}, files);
     res.json({ warranty: enrichWarranty(warranty), serial_no: serial.serial_no });
   } catch (err) {
@@ -395,7 +376,12 @@ careRouter.post('/warranty', careOnly, upload.any(), (req, res, next) => {
 careRouter.post('/complaint', careOnly, upload.any(), (req: AuthRequest, res, next) => {
   try {
     const b = req.body || {};
-    const media_urls = extractMediaList(req as AuthRequest);
+    const files = extractUploadedFiles(req as AuthRequest);
+    const media_urls = extractUploadedMediaList(req as AuthRequest);
+    const photo_serial_url =
+      files.photo_serial_url || files.photo_serial || b.photo_serial_url || null;
+    const photo_card_url =
+      files.photo_card_url || files.photo_card || b.photo_card_url || null;
     const c = registerComplaint({
       serial_no: b.serial || b.serial_no,
       customer_name: b.customer_name,
@@ -403,6 +389,7 @@ careRouter.post('/complaint', careOnly, upload.any(), (req: AuthRequest, res, ne
       house: b.house,
       area: b.area,
       city: b.city,
+      taluka: b.taluka,
       district: b.district,
       state: b.state,
       pin_code: b.pin_code,
@@ -413,6 +400,8 @@ careRouter.post('/complaint', careOnly, upload.any(), (req: AuthRequest, res, ne
       dealer_location: b.dealer_location,
       purchase_date: b.purchase_date,
       media_urls,
+      photo_serial_url,
+      photo_card_url,
       created_via: 'phone',
       actor_name: req.user!.name,
     });
@@ -422,6 +411,7 @@ careRouter.post('/complaint', careOnly, upload.any(), (req: AuthRequest, res, ne
       status: c.status,
       centre_id: c.centre_id,
       centre_name: centre?.name || null,
+      taluka: c.taluka || null,
       id: c.id,
     });
   } catch (err) {

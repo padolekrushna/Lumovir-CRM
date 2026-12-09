@@ -6,12 +6,14 @@ import {
   formatSerialNo,
   logActivity,
   lookupPinGeo,
+  markFullSupabaseReconcile,
   nextBatchNo,
   nextChallanNo,
   nextComplaintNo,
   nextId,
   notifyCustomer,
   nowIso,
+  setCounter,
   todayIso,
   type BackupSnapshot,
   type Centre,
@@ -175,6 +177,9 @@ export function doWarrantyRegister(
 
   const mobile = String(data.mobile || '').trim();
   if (!mobile) throw new HttpError(400, 'Customer mobile is required');
+  const pinCodeVal = data.pin_code ? String(data.pin_code).trim() : null;
+  const pinGeo = pinCodeVal ? lookupPinGeo(pinCodeVal) : null;
+  const talukaVal = data.taluka ? String(data.taluka).trim() : (pinGeo?.taluka || null);
   let customer = db.customers.find((c) => c.mobile === mobile);
   if (!customer) {
     customer = {
@@ -184,9 +189,10 @@ export function doWarrantyRegister(
       house: data.house ? String(data.house).trim() : null,
       area: data.area ? String(data.area).trim() : null,
       city: data.city ? String(data.city).trim() : null,
+      taluka: talukaVal,
       district: data.district ? String(data.district).trim() : null,
       state: data.state ? String(data.state).trim() : null,
-      pin_code: data.pin_code ? String(data.pin_code).trim() : null,
+      pin_code: pinCodeVal,
       created_at: nowIso(),
     };
     db.customers.push(customer);
@@ -195,6 +201,7 @@ export function doWarrantyRegister(
     if (nextName) customer.name = nextName;
     if (data.pin_code) customer.pin_code = String(data.pin_code).trim();
     if (data.city) customer.city = String(data.city).trim();
+    if (talukaVal) customer.taluka = talukaVal;
     if (data.district) customer.district = String(data.district).trim();
     if (data.state) customer.state = String(data.state).trim();
     if (data.area) customer.area = String(data.area).trim();
@@ -272,6 +279,7 @@ export function registerComplaint(params: {
   house?: string | null;
   area?: string | null;
   city?: string | null;
+  taluka?: string | null;
   district?: string | null;
   state?: string | null;
   pin_code?: string | null;
@@ -282,6 +290,8 @@ export function registerComplaint(params: {
   dealer_location?: string | null;
   purchase_date?: string | null;
   media_urls?: string[];
+  photo_serial_url?: string | null;
+  photo_card_url?: string | null;
   created_via?: string;
   actor_name?: string;
 }): Complaint {
@@ -296,6 +306,9 @@ export function registerComplaint(params: {
   const product = model ? db.products.find((p) => p.id === model.product_id) : undefined;
 
   let warranty = db.warranties.find((w) => w.serial_id === serial.id) || null;
+  const inputPin = params.pin_code ? String(params.pin_code).trim() : null;
+  const inputGeo = inputPin ? lookupPinGeo(inputPin) : null;
+  const inputTaluka = params.taluka && String(params.taluka).trim() ? String(params.taluka).trim() : (inputGeo?.taluka || null);
 
   let customer = db.customers.find((c) => c.mobile === params.mobile);
   if (!customer) {
@@ -306,9 +319,10 @@ export function registerComplaint(params: {
       house: params.house || null,
       area: params.area || null,
       city: params.city || null,
+      taluka: inputTaluka,
       district: params.district || null,
       state: params.state || null,
-      pin_code: params.pin_code || null,
+      pin_code: inputPin,
       created_at: nowIso(),
     };
     db.customers.push(customer);
@@ -316,8 +330,9 @@ export function registerComplaint(params: {
     if (params.customer_name && String(params.customer_name).trim()) {
       customer.name = String(params.customer_name).trim();
     }
-    if (params.pin_code && String(params.pin_code).trim()) customer.pin_code = String(params.pin_code).trim();
+    if (inputPin) customer.pin_code = inputPin;
     if (params.city && String(params.city).trim()) customer.city = String(params.city).trim();
+    if (inputTaluka) customer.taluka = inputTaluka;
     if (params.district && String(params.district).trim()) customer.district = String(params.district).trim();
     if (params.state && String(params.state).trim()) customer.state = String(params.state).trim();
     if (params.area && String(params.area).trim()) customer.area = String(params.area).trim();
@@ -360,8 +375,8 @@ export function registerComplaint(params: {
       motor_expiry_date: motor,
       electrical_expiry_date: electrical,
       photo_product_url: null,
-      photo_serial_url: null,
-      photo_card_url: null,
+      photo_serial_url: params.photo_serial_url ? String(params.photo_serial_url) : null,
+      photo_card_url: params.photo_card_url ? String(params.photo_card_url) : null,
       status: 'active',
       manual_verified: false,
       manual_verified_by: null,
@@ -381,6 +396,13 @@ export function registerComplaint(params: {
       'warranty',
       warranty.id
     );
+  } else {
+    if (params.photo_serial_url && !warranty.photo_serial_url) {
+      warranty.photo_serial_url = String(params.photo_serial_url);
+    }
+    if (params.photo_card_url && !warranty.photo_card_url) {
+      warranty.photo_card_url = String(params.photo_card_url);
+    }
   }
 
   if (warranty.status !== 'active' || warranty.expiry_date < todayIso()) {
@@ -416,14 +438,27 @@ export function registerComplaint(params: {
   const resolvedHouse = params.house || customer.house || null;
   const resolvedArea = params.area || pinGeo?.area || customer.area || null;
   const resolvedCity = params.city || pinGeo?.city || customer.city || null;
+  const resolvedTaluka = (params.taluka && String(params.taluka).trim()) || pinGeo?.taluka || customer.taluka || null;
   const resolvedDistrict = params.district || pinGeo?.district || customer.district || null;
   const resolvedState = params.state || pinGeo?.state || customer.state || null;
-  const resolvedServiceAddress =
-    (params.service_address && String(params.service_address).trim()) ||
-    [resolvedHouse, resolvedArea, resolvedCity, resolvedDistrict, resolvedState, effectivePin]
-      .filter(Boolean)
-      .join(', ') ||
-    null;
+  const rawAddr = params.service_address ? String(params.service_address).trim() : '';
+  const resolvedServiceAddress = rawAddr
+    ? (resolvedTaluka && !rawAddr.toLowerCase().includes(resolvedTaluka.toLowerCase())
+        ? `${rawAddr}, Taluka ${resolvedTaluka}`
+        : rawAddr)
+    : ([resolvedHouse, resolvedArea, resolvedCity, resolvedTaluka ? `Taluka ${resolvedTaluka}` : null, resolvedDistrict, resolvedState, effectivePin]
+        .filter(Boolean)
+        .join(', ') || null);
+
+  const combinedMedia = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(params.media_urls) ? params.media_urls : []),
+        ...(params.photo_serial_url ? [String(params.photo_serial_url)] : []),
+        ...(params.photo_card_url ? [String(params.photo_card_url)] : []),
+      ].filter(Boolean)
+    )
+  );
 
   const now = Date.now();
   const hours = slaHoursForBand(band);
@@ -437,7 +472,7 @@ export function registerComplaint(params: {
     technician_id: null,
     problem_id: params.problem_id ? Number(params.problem_id) : null,
     problem_text: params.problem_text || null,
-    media_urls: Array.isArray(params.media_urls) ? params.media_urls : [],
+    media_urls: combinedMedia,
     status: centreId ? 'centre_assigned' : 'registered',
     sla_deadline: new Date(now + hours * 3600 * 1000).toISOString(),
     sla_hours: hours,
@@ -445,6 +480,7 @@ export function registerComplaint(params: {
     house: resolvedHouse,
     area: resolvedArea,
     city: resolvedCity,
+    taluka: resolvedTaluka,
     district: resolvedDistrict,
     state: resolvedState,
     pin_code: effectivePin || null,
@@ -1029,6 +1065,7 @@ export function createBackupSnapshot(
     models: db.models,
     serialBatches: db.serialBatches,
     serials: db.serials,
+    serialSequences: db.serialSequences,
     dealers: db.dealers,
     centres: db.centres,
     pinMappings: db.pinMappings,
@@ -1036,16 +1073,22 @@ export function createBackupSnapshot(
     warranties: db.warranties,
     problems: db.problems,
     complaints: db.complaints,
+    complaintEvents: db.complaintEvents,
     serviceReports: db.serviceReports,
     parts: db.parts,
+    partUsages: db.partUsages,
     warehouseStock: db.warehouseStock,
+    warehousePurchases: db.warehousePurchases,
     centreStock: db.centreStock,
     techStock: db.techStock,
     stockRequests: db.stockRequests,
     challans: db.challans,
+    discrepancyReports: db.discrepancyReports,
     replacements: db.replacements,
     payments: db.payments,
     feedback: db.feedback,
+    notifications: db.notifications,
+    alerts: db.alerts,
   };
   const json = JSON.stringify(payload);
   const checksum = 'sha256:' + crypto.createHash('sha256').update(json).digest('hex').slice(0, 20);
@@ -1111,11 +1154,38 @@ export function simulateBackupFailure(actorName: string): BackupSnapshot {
   return snap;
 }
 
+function parseValidatedSnapshot(snap: BackupSnapshot): Record<string, any[]> {
+  if (!snap.snapshot_json || !snap.snapshot_json.trim()) {
+    throw new HttpError(
+      409,
+      'Snapshot has no stored JSON payload (legacy seed record). Run a Manual Backup first.'
+    );
+  }
+  const computed =
+    'sha256:' + crypto.createHash('sha256').update(snap.snapshot_json).digest('hex').slice(0, 20);
+  if (snap.checksum && snap.checksum !== computed) {
+    throw new HttpError(409, 'Backup checksum verification failed — snapshot archive may be corrupted');
+  }
+  let parsed: any;
+  try {
+    parsed = JSON.parse(snap.snapshot_json);
+  } catch {
+    throw new HttpError(409, 'Backup archive JSON could not be parsed');
+  }
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.products)) {
+    throw new HttpError(409, 'Backup archive payload is incomplete');
+  }
+  return parsed;
+}
+
 export function verifyBackupSnapshot(id: number, actorName: string): BackupSnapshot {
   const snap = db.backups.find((b) => b.id === id);
   if (!snap) throw new HttpError(404, 'Backup snapshot not found');
   if (snap.status === 'failed') {
     throw new HttpError(409, 'Failed backup snapshot cannot be verified');
+  }
+  if (snap.snapshot_json && snap.snapshot_json.trim()) {
+    parseValidatedSnapshot(snap);
   }
   snap.status = 'verified';
   snap.last_restore_test_at = nowIso();
@@ -1142,6 +1212,90 @@ export function restoreBackupSnapshot(
   if (snap.status === 'failed') {
     throw new HttpError(409, 'Cannot restore from a failed backup snapshot');
   }
+  const parsed = parseValidatedSnapshot(snap);
+  const replaceArr = <T>(target: T[], next: unknown) => {
+    if (Array.isArray(next)) {
+      target.splice(0, target.length, ...(next as T[]));
+    }
+  };
+
+  replaceArr(db.products, parsed.products);
+  replaceArr(db.ranges, parsed.ranges);
+  replaceArr(db.models, parsed.models);
+  replaceArr(db.serialBatches, parsed.serialBatches);
+  replaceArr(db.serials, parsed.serials);
+  replaceArr(db.serialSequences, parsed.serialSequences);
+  replaceArr(db.dealers, parsed.dealers);
+  replaceArr(db.centres, parsed.centres);
+  replaceArr(db.pinMappings, parsed.pinMappings);
+  replaceArr(db.customers, parsed.customers);
+  replaceArr(db.warranties, parsed.warranties);
+  replaceArr(db.problems, parsed.problems);
+  replaceArr(db.complaints, parsed.complaints);
+  replaceArr(db.complaintEvents, parsed.complaintEvents);
+  replaceArr(db.serviceReports, parsed.serviceReports);
+  replaceArr(db.parts, parsed.parts);
+  replaceArr(db.partUsages, parsed.partUsages);
+  replaceArr(db.warehouseStock, parsed.warehouseStock);
+  replaceArr(db.warehousePurchases, parsed.warehousePurchases);
+  replaceArr(db.centreStock, parsed.centreStock);
+  replaceArr(db.techStock, parsed.techStock);
+  replaceArr(db.stockRequests, parsed.stockRequests);
+  replaceArr(db.challans, parsed.challans);
+  replaceArr(db.discrepancyReports, parsed.discrepancyReports);
+  replaceArr(db.replacements, parsed.replacements);
+  replaceArr(db.payments, parsed.payments);
+  replaceArr(db.feedback, parsed.feedback);
+  replaceArr(db.notifications, parsed.notifications);
+  replaceArr(db.alerts, parsed.alerts);
+
+  const syncMax = (key: string, rows: Array<{ id?: number }>) => {
+    let max = 0;
+    for (const r of rows) {
+      if (typeof r.id === 'number' && r.id > max) max = r.id;
+    }
+    setCounter(key, max);
+  };
+  syncMax('products', db.products);
+  syncMax('ranges', db.ranges);
+  syncMax('models', db.models);
+  syncMax('serial_batches', db.serialBatches);
+  syncMax('serials', db.serials);
+  syncMax('dealers', db.dealers);
+  syncMax('centres', db.centres);
+  syncMax('pin_mappings', db.pinMappings);
+  syncMax('customers', db.customers);
+  syncMax('warranties', db.warranties);
+  syncMax('problems', db.problems);
+  syncMax('complaints', db.complaints);
+  syncMax('complaint_events', db.complaintEvents);
+  syncMax('service_reports', db.serviceReports);
+  syncMax('parts', db.parts);
+  syncMax('part_usages', db.partUsages);
+  syncMax('warehouse_purchases', db.warehousePurchases);
+  syncMax('stock_requests', db.stockRequests);
+  syncMax('challans', db.challans);
+  syncMax('discrepancy_reports', db.discrepancyReports);
+  syncMax('replacements', db.replacements);
+  syncMax('payments', db.payments);
+  syncMax('feedback', db.feedback);
+  syncMax('notifications', db.notifications);
+  syncMax('alerts', db.alerts);
+
+  let maxCompSeq = 141;
+  for (const c of db.complaints) {
+    const m = /-(\d+)$/.exec(c.complaint_no || '');
+    if (m) maxCompSeq = Math.max(maxCompSeq, parseInt(m[1], 10) || 0);
+  }
+  db.complaintSeq = maxCompSeq;
+  let maxChallanSeq = 0;
+  for (const ch of db.challans) {
+    const m = /-(\d+)$/.exec(ch.challan_no || '');
+    if (m) maxChallanSeq = Math.max(maxChallanSeq, parseInt(m[1], 10) || 0);
+  }
+  db.challanSeq = maxChallanSeq;
+
+  markFullSupabaseReconcile();
   snap.status = 'verified';
   snap.last_restore_test_at = nowIso();
   logActivity(
@@ -1621,15 +1775,20 @@ export function technicianReturnDefective(params: {
   const part = db.parts.find((p) => p.id === Number(params.part_id));
   if (!part) throw new HttpError(404, 'Spare part not found');
   const ts = getTechnicianStock(Number(params.technician_id), Number(params.centre_id), part.id);
-  if (ts.good_qty < qty) {
+  const pendingDef = ts.defective_qty || 0;
+  if (pendingDef < qty && ts.good_qty < qty) {
     throw new HttpError(
       400,
-      `Technician holds only ${ts.good_qty} Good "${part.name}" to consume and return defective`
+      `Technician holds ${pendingDef} defective and ${ts.good_qty} Good "${part.name}" to consume and return defective`
     );
   }
   const cs = getCentreStock(Number(params.centre_id), part.id);
 
-  ts.good_qty -= qty;
+  if (pendingDef >= qty) {
+    ts.defective_qty = pendingDef - qty;
+  } else {
+    ts.good_qty -= qty;
+  }
   ts.defective_handed_back += qty;
   cs.defective_qty += qty;
   cs.defective_received_tech += qty;
@@ -1643,6 +1802,9 @@ export function technicianReturnDefective(params: {
         part_id: part.id,
         qty,
         used_by: params.actor_name,
+        technician_id: Number(params.technician_id),
+        defective_collected: true,
+        defective_submitted_to_centre: true,
         created_at: nowIso(),
       });
     }
@@ -1931,6 +2093,7 @@ export function assignPinsToCentre(params: {
       if (existing.centre_id === centre.id) {
         existing.distance_band = band;
         existing.city = geo?.city || existing.city || centre.city;
+        existing.taluka = geo?.taluka || existing.taluka || null;
         existing.district = geo?.district || existing.district || centre.district;
         existing.state = geo?.state || existing.state || centre.state;
         existing.area = geo?.area || existing.area || null;
@@ -1941,6 +2104,7 @@ export function assignPinsToCentre(params: {
         existing.centre_id = centre.id;
         existing.distance_band = band;
         existing.city = geo?.city || existing.city || centre.city;
+        existing.taluka = geo?.taluka || existing.taluka || null;
         existing.district = geo?.district || existing.district || centre.district;
         existing.state = geo?.state || existing.state || centre.state;
         existing.area = geo?.area || existing.area || null;
@@ -1961,6 +2125,7 @@ export function assignPinsToCentre(params: {
         centre_id: centre.id,
         distance_band: band,
         city: geo?.city || centre.city,
+        taluka: geo?.taluka || null,
         district: geo?.district || centre.district,
         state: geo?.state || centre.state,
         area: geo?.area || null,

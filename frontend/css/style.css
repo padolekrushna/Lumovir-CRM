@@ -95,7 +95,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   flex-shrink: 0;
 }
 .brand-wordmark:hover { text-decoration: none; color: var(--navy); }
-.brand-wordmark img { width: 28px; height: 28px; border-radius: 6px; }
+.brand-wordmark img { height: 38px; width: auto; max-width: 195px; object-fit: contain; border-radius: 0; }
 
 .pub-nav {
   display: flex;
@@ -590,9 +590,10 @@ td .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
 }
 .sidebar .brand {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 15px 16px 12px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 14px 16px 12px;
   color: #FFFFFF;
   font-weight: 800;
   font-size: 16px;
@@ -600,7 +601,22 @@ td .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
   border-bottom: 1px solid var(--slate-800);
 }
 .sidebar .brand:hover { text-decoration: none; }
-.sidebar .brand img { width: 28px; height: 28px; border-radius: 6px; }
+.sidebar .brand-logo-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  background: #FFFFFF;
+  border-radius: 7px;
+  padding: 6px 10px;
+}
+.sidebar .brand-logo-wrap img {
+  width: auto;
+  max-width: 100%;
+  height: 34px;
+  object-fit: contain;
+  border-radius: 0;
+}
 .sidebar .brand small {
   display: block;
   font-size: 11px;

@@ -29,6 +29,7 @@ import {
   receiveCollectedDefectiveFromTech,
   recomputePendingPaymentForComplaint,
   settleCentrePayments,
+  settleTechnicianPayments,
   submitServiceReport,
   syncComplaintsByPinRouting,
   technicianReturnDefective,
@@ -47,6 +48,7 @@ import {
   paginate,
   todayIso,
 } from '../store.js';
+import { extractUploadedMediaList } from '../uploads.js';
 
 const upload = multer({ storage: multer.memoryStorage() });
 
@@ -498,6 +500,28 @@ centreRouter.post('/technicians/:tid/reactivate', centreOnly, (req: AuthRequest,
   res.json({ ok: true });
 });
 
+centreRouter.post('/technicians/:tid/settle', centreOnly, (req: AuthRequest, res, next) => {
+  try {
+    const cid = getCentreId(req)!;
+    const b = req.body || {};
+    const out = settleTechnicianPayments({
+      centre_id: cid,
+      technician_id: Number(req.params.tid),
+      payment_ids: Array.isArray(b.payment_ids) ? b.payment_ids : null,
+      mode: b.mode,
+      reference_id: b.reference_id,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+    res.json({
+      ...out,
+      summary: computeCentrePaymentSummaries(cid),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 centreRouter.post('/complaints/:cid/assign-technician', centreOnly, (req: AuthRequest, res) => {
   const cid = getCentreId(req);
   const c = db.complaints.find((x) => x.id === Number(req.params.cid));
@@ -920,12 +944,7 @@ centreRouter.post('/replacements', centreOnly, upload.any(), (req: AuthRequest, 
     res.status(404).json({ detail: 'Old serial not found' });
     return;
   }
-  const photoNames: string[] = [];
-  if (Array.isArray(req.files)) {
-    for (const f of req.files) {
-      photoNames.push(`uploads/${f.originalname || 'photo.jpg'}`);
-    }
-  }
+  const photoNames = extractUploadedMediaList(req);
   const r = {
     id: nextId('replacements'),
     complaint_id: c.id,
@@ -1274,17 +1293,14 @@ technicianRouter.post('/jobs/:cid/replacement', techOnly, upload.any(), (req: Au
     return;
   }
   const b = req.body || {};
-  const photoNames: string[] = [];
-  if (Array.isArray(req.files)) {
-    for (const f of req.files) photoNames.push(`uploads/${f.originalname || 'photo.jpg'}`);
-  }
+  const photoNames = extractUploadedMediaList(req);
   const r = {
     id: nextId('replacements'),
     complaint_id: c.id,
     old_serial_id: c.serial_id,
     new_serial_id: null,
     reason: b.reason || null,
-    photos: photoNames.length ? photoNames : null,
+    photos: photoNames.length ? photoNames : Array.isArray(b.photos) ? b.photos : null,
     inspection: b.inspection || null,
     status: 'requested',
     decided_by: null,
@@ -1973,11 +1989,30 @@ paymentsRouter.get('/', stockStaff, (req: AuthRequest, res) => {
   const paged = paginate(enriched, Number(req.query.page || 1), Number(req.query.page_size || 50));
   const summary = computeCentrePaymentSummaries(isCentreAdmin ? req.user!.centre_id : null);
   const payment_history = getCentrePaymentHistory(isCentreAdmin ? req.user!.centre_id : filterCid);
+  const detailCid = isCentreAdmin ? req.user!.centre_id : filterCid;
+  const centre_stock_parts = detailCid
+    ? db.parts.map((part) => {
+        const st = getCentreStock(detailCid, part.id);
+        const mod = part.model_id ? db.models.find((m) => m.id === part.model_id) : null;
+        return {
+          part_id: part.id,
+          model_id: part.model_id,
+          model_name: mod?.name || null,
+          part_name: part.name,
+          good_received: st.good_received,
+          good_qty: st.good_qty,
+          good_issued_tech: st.good_issued_tech,
+          defective_qty: st.defective_qty,
+          defective_returned_owner: st.defective_returned_owner,
+        };
+      })
+    : [];
   res.json({
     ...paged,
     summary,
     payment_history,
     technician_summary: Array.from(techMap.values()),
+    centre_stock_parts,
   });
 });
 
@@ -2122,17 +2157,21 @@ paymentsRouter.post(
   '/:pid/mark-tech-paid',
   requireRole('owner', 'centre_admin'),
   (req: AuthRequest, res) => {
+    if (req.user!.role === 'owner') {
+      res.status(403).json({
+        detail: 'Owner settles payments to Service Centres only; Service Centres pay technicians directly.',
+      });
+      return;
+    }
     const p = db.payments.find((x) => x.id === Number(req.params.pid));
     if (!p) {
       res.status(404).json({ detail: 'Payment not found' });
       return;
     }
-    if (req.user!.role === 'centre_admin') {
-      const cerr = assertCentreAccess(req.user!, p.centre_id);
-      if (cerr) {
-        res.status(403).json({ detail: cerr });
-        return;
-      }
+    const cerr = assertCentreAccess(req.user!, p.centre_id);
+    if (cerr) {
+      res.status(403).json({ detail: cerr });
+      return;
     }
     const comp = db.complaints.find((c) => c.id === p.complaint_id);
     const techId = p.technician_id ?? comp?.technician_id ?? null;
