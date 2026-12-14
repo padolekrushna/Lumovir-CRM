@@ -1,0 +1,391 @@
+import { Router } from 'express';
+import multer from 'multer';
+import { ownerOnly, requireRole, type AuthRequest } from '../auth.js';
+import { purchaseBillPdfBuffer, salesInvoicePdfBuffer } from '../exports.js';
+import {
+  createPurchaseInvoice,
+  createSalesInvoice,
+  createVendor,
+  enrichPurchaseInvoice,
+  enrichSalesInvoice,
+  getAvailableSerialBatchesForSale,
+  getPurchaseSalesSummary,
+  HttpError,
+  recordPurchasePayment,
+  recordSalesPayment,
+  updateVendor,
+} from '../logic.js';
+import { db } from '../store.js';
+import { persistUploadedFile } from '../uploads.js';
+
+const upload = multer({ storage: multer.memoryStorage() });
+
+export const purchaseSalesRouter = Router();
+const ownerOrCentre = requireRole('owner', 'centre_admin');
+
+function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+// ---------- Vendors (Owner only) ----------
+purchaseSalesRouter.get('/vendors', ownerOnly, (req, res) => {
+  const search = String(req.query.search || '').trim().toLowerCase();
+  const activeParam = req.query.active;
+  let rows = [...db.vendors];
+  if (activeParam === 'true' || activeParam === 'false') {
+    const want = activeParam === 'true';
+    rows = rows.filter((v) => v.active === want);
+  }
+  if (search) {
+    rows = rows.filter(
+      (v) =>
+        v.name.toLowerCase().includes(search) ||
+        (v.contact_person || '').toLowerCase().includes(search) ||
+        (v.gstin || '').toLowerCase().includes(search) ||
+        (v.mobile || '').toLowerCase().includes(search) ||
+        (v.city || '').toLowerCase().includes(search) ||
+        (v.taluka || '').toLowerCase().includes(search) ||
+        (v.pin_code || '').includes(search)
+    );
+  }
+  rows.sort((a, b) => a.name.localeCompare(b.name));
+  res.json({ items: rows, total: rows.length });
+});
+
+purchaseSalesRouter.post('/vendors', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const vendor = createVendor(req.body || {}, req.user!.name, req.user!.role);
+    res.status(201).json(vendor);
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.put('/vendors/:id', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const vendor = updateVendor(Number(req.params.id), req.body || {}, req.user!.name, req.user!.role);
+    res.json(vendor);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---------- Purchases (Owner only) ----------
+purchaseSalesRouter.get('/purchases', ownerOnly, (req, res) => {
+  const search = String(req.query.search || '').trim().toLowerCase();
+  const vendorId = req.query.vendor_id ? Number(req.query.vendor_id) : null;
+  const paymentStatus = req.query.payment_status ? String(req.query.payment_status) : null;
+  const dateFrom = req.query.date_from ? String(req.query.date_from) : null;
+  const dateTo = req.query.date_to ? String(req.query.date_to) : null;
+
+  let rows = db.purchaseInvoices.map(enrichPurchaseInvoice);
+  if (vendorId) rows = rows.filter((r) => r.vendor_id === vendorId);
+  if (paymentStatus) rows = rows.filter((r) => r.payment_status === paymentStatus);
+  if (dateFrom) rows = rows.filter((r) => r.bill_date >= dateFrom);
+  if (dateTo) rows = rows.filter((r) => r.bill_date <= dateTo);
+  if (search) {
+    rows = rows.filter(
+      (r) =>
+        r.purchase_no.toLowerCase().includes(search) ||
+        (r.supplier_bill_no || '').toLowerCase().includes(search) ||
+        r.vendor_name.toLowerCase().includes(search) ||
+        r.items.some(
+          (it) =>
+            (it.model_name || '').toLowerCase().includes(search) ||
+            (it.part_name || '').toLowerCase().includes(search) ||
+            (it.batch_no || '').toLowerCase().includes(search)
+        )
+    );
+  }
+  rows.sort((a, b) => b.bill_date.localeCompare(a.bill_date) || b.id - a.id);
+
+  const totalAmount = round2(rows.reduce((s, r) => s + r.grand_total, 0));
+  const paidAmount = round2(rows.reduce((s, r) => s + r.paid_amount, 0));
+  res.json({
+    items: rows,
+    total: rows.length,
+    summary: {
+      ...getPurchaseSalesSummary(),
+      filtered_count: rows.length,
+      filtered_total: totalAmount,
+      filtered_paid: paidAmount,
+      filtered_due: Math.max(0, round2(totalAmount - paidAmount)),
+    },
+  });
+});
+
+purchaseSalesRouter.get('/purchases/:id', ownerOnly, (req, res, next) => {
+  try {
+    const row = db.purchaseInvoices.find((p) => p.id === Number(req.params.id));
+    if (!row) throw new HttpError(404, 'Purchase bill not found');
+    res.json(enrichPurchaseInvoice(row));
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.post(
+  '/purchases',
+  ownerOnly,
+  upload.single('attachment'),
+  (req: AuthRequest, res, next) => {
+    try {
+      let body: Record<string, any> = {};
+      if (req.body && typeof req.body.payload === 'string') {
+        try {
+          body = JSON.parse(req.body.payload);
+        } catch {
+          throw new HttpError(400, 'Invalid JSON payload');
+        }
+      } else {
+        body = req.body || {};
+      }
+      if (req.file) {
+        const stored = persistUploadedFile(req.file, 'purchase_bill');
+        if (stored) body.attachment_url = stored;
+      }
+      const out = createPurchaseInvoice(
+        {
+          vendor_id: Number(body.vendor_id),
+          supplier_bill_no: body.supplier_bill_no || null,
+          bill_date: body.bill_date || null,
+          gst_type: body.gst_type || 'cgst_sgst',
+          attachment_url: body.attachment_url || null,
+          notes: body.notes || null,
+          items: Array.isArray(body.items) ? body.items : [],
+          initial_payment: body.initial_payment || null,
+        },
+        req.user!.name,
+        req.user!.role
+      );
+      res.status(201).json(out);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+purchaseSalesRouter.post('/purchases/:id/payments', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const updated = recordPurchasePayment(
+      Number(req.params.id),
+      req.body || {},
+      req.user!.name,
+      req.user!.role
+    );
+    res.json(updated);
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.get('/purchases/:id/pdf', ownerOnly, async (req, res, next) => {
+  try {
+    const row = db.purchaseInvoices.find((p) => p.id === Number(req.params.id));
+    if (!row) throw new HttpError(404, 'Purchase bill not found');
+    const enriched = enrichPurchaseInvoice(row);
+    const pdf = await purchaseBillPdfBuffer(enriched);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${enriched.purchase_no.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf"`
+    );
+    res.send(pdf);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---------- Sales & Invoices (Owner write; Service Centre read-only own invoices) ----------
+purchaseSalesRouter.get('/sales/serial-batches/:modelId', ownerOnly, (req, res, next) => {
+  try {
+    const modelId = Number(req.params.modelId);
+    const model = db.models.find((m) => m.id === modelId);
+    if (!model) throw new HttpError(404, 'Model not found');
+    res.json({
+      model_id: model.id,
+      model_name: model.name,
+      model_code: model.code,
+      batches: getAvailableSerialBatchesForSale(model.id),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.get('/sales', ownerOnly, (req, res) => {
+  const search = String(req.query.search || '').trim().toLowerCase();
+  const buyerType = req.query.buyer_type ? String(req.query.buyer_type) : null;
+  const dealerId = req.query.dealer_id ? Number(req.query.dealer_id) : null;
+  const centreId = req.query.centre_id ? Number(req.query.centre_id) : null;
+  const paymentStatus = req.query.payment_status ? String(req.query.payment_status) : null;
+  const dateFrom = req.query.date_from ? String(req.query.date_from) : null;
+  const dateTo = req.query.date_to ? String(req.query.date_to) : null;
+
+  let rows = db.salesInvoices.map(enrichSalesInvoice);
+  if (buyerType) rows = rows.filter((r) => r.buyer_type === buyerType);
+  if (dealerId) rows = rows.filter((r) => r.dealer_id === dealerId);
+  if (centreId) rows = rows.filter((r) => r.centre_id === centreId);
+  if (paymentStatus) rows = rows.filter((r) => r.payment_status === paymentStatus);
+  if (dateFrom) rows = rows.filter((r) => r.invoice_date >= dateFrom);
+  if (dateTo) rows = rows.filter((r) => r.invoice_date <= dateTo);
+  if (search) {
+    rows = rows.filter(
+      (r) =>
+        r.invoice_no.toLowerCase().includes(search) ||
+        r.buyer_name.toLowerCase().includes(search) ||
+        (r.buyer_mobile || '').toLowerCase().includes(search) ||
+        (r.dealer_name || '').toLowerCase().includes(search) ||
+        (r.centre_name || '').toLowerCase().includes(search) ||
+        r.items.some(
+          (it) =>
+            (it.model_name || '').toLowerCase().includes(search) ||
+            (it.part_name || '').toLowerCase().includes(search) ||
+            (it.batch_no || '').toLowerCase().includes(search) ||
+            (it.serial_nos || []).some((sn) => sn.toLowerCase().includes(search))
+        )
+    );
+  }
+  rows.sort((a, b) => b.invoice_date.localeCompare(a.invoice_date) || b.id - a.id);
+
+  const totalAmount = round2(rows.reduce((s, r) => s + r.grand_total, 0));
+  const collectedAmount = round2(rows.reduce((s, r) => s + r.paid_amount, 0));
+  res.json({
+    items: rows,
+    total: rows.length,
+    summary: {
+      ...getPurchaseSalesSummary(),
+      filtered_count: rows.length,
+      filtered_total: totalAmount,
+      filtered_collected: collectedAmount,
+      filtered_due: Math.max(0, round2(totalAmount - collectedAmount)),
+    },
+  });
+});
+
+purchaseSalesRouter.get('/centre/invoices', ownerOrCentre, (req: AuthRequest, res, next) => {
+  try {
+    const isOwner = req.user!.role === 'owner';
+    const cid = isOwner
+      ? req.query.centre_id
+        ? Number(req.query.centre_id)
+        : null
+      : req.user!.centre_id;
+    if (!isOwner && !cid) {
+      throw new HttpError(400, 'Centre admin has no centre assigned');
+    }
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const paymentStatus = req.query.payment_status ? String(req.query.payment_status) : null;
+
+    let rows = db.salesInvoices
+      .filter((si) => si.buyer_type === 'centre' && (!cid || si.centre_id === cid))
+      .map(enrichSalesInvoice);
+    if (paymentStatus) rows = rows.filter((r) => r.payment_status === paymentStatus);
+    if (search) {
+      rows = rows.filter(
+        (r) =>
+          r.invoice_no.toLowerCase().includes(search) ||
+          r.buyer_name.toLowerCase().includes(search) ||
+          r.items.some(
+            (it) =>
+              (it.part_name || '').toLowerCase().includes(search) ||
+              (it.model_name || '').toLowerCase().includes(search)
+          )
+      );
+    }
+    rows.sort((a, b) => b.invoice_date.localeCompare(a.invoice_date) || b.id - a.id);
+
+    const totalBilled = round2(rows.reduce((s, r) => s + r.grand_total, 0));
+    const totalPaid = round2(rows.reduce((s, r) => s + r.paid_amount, 0));
+    res.json({
+      items: rows,
+      total: rows.length,
+      summary: {
+        total_invoices: rows.length,
+        total_billed: totalBilled,
+        total_paid: totalPaid,
+        balance_due: Math.max(0, round2(totalBilled - totalPaid)),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.get('/sales/:id', ownerOrCentre, (req: AuthRequest, res, next) => {
+  try {
+    const row = db.salesInvoices.find((s) => s.id === Number(req.params.id));
+    if (!row) throw new HttpError(404, 'Sales invoice not found');
+    if (req.user!.role !== 'owner') {
+      if (row.buyer_type !== 'centre' || row.centre_id !== req.user!.centre_id) {
+        throw new HttpError(403, 'Access denied for this invoice');
+      }
+    }
+    res.json(enrichSalesInvoice(row));
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.post('/sales', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const body = req.body || {};
+    const created = createSalesInvoice(
+      {
+        buyer_type: body.buyer_type || 'dealer',
+        dealer_id: body.dealer_id ? Number(body.dealer_id) : null,
+        centre_id: body.centre_id ? Number(body.centre_id) : null,
+        buyer_name: body.buyer_name || null,
+        buyer_mobile: body.buyer_mobile || null,
+        buyer_gstin: body.buyer_gstin || null,
+        buyer_address: body.buyer_address || null,
+        invoice_date: body.invoice_date || null,
+        gst_type: body.gst_type || 'cgst_sgst',
+        notes: body.notes || null,
+        items: Array.isArray(body.items) ? body.items : [],
+        initial_payment: body.initial_payment || null,
+      },
+      req.user!.name,
+      req.user!.role
+    );
+    res.status(201).json(created);
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.post('/sales/:id/payments', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const updated = recordSalesPayment(
+      Number(req.params.id),
+      req.body || {},
+      req.user!.name,
+      req.user!.role
+    );
+    res.json(updated);
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.get('/sales/:id/pdf', ownerOrCentre, async (req: AuthRequest, res, next) => {
+  try {
+    const row = db.salesInvoices.find((s) => s.id === Number(req.params.id));
+    if (!row) throw new HttpError(404, 'Sales invoice not found');
+    if (req.user!.role !== 'owner') {
+      if (row.buyer_type !== 'centre' || row.centre_id !== req.user!.centre_id) {
+        throw new HttpError(403, 'Access denied for this invoice');
+      }
+    }
+    const enriched = enrichSalesInvoice(row);
+    const pdf = await salesInvoicePdfBuffer(enriched);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${enriched.invoice_no.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf"`
+    );
+    res.send(pdf);
+  } catch (err) {
+    next(err);
+  }
+});

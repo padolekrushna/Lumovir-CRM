@@ -58,6 +58,9 @@ export interface Serial {
   mfg_date: string | null;
   status: 'active' | 'registered' | 'cancelled';
   cancel_reason: string | null;
+  dealer_id?: number | null;
+  sales_invoice_id?: number | null;
+  purchase_invoice_id?: number | null;
   created_at: string;
 }
 
@@ -449,6 +452,129 @@ export interface BackupSnapshot {
   created_at: string;
 }
 
+export interface Vendor {
+  id: number;
+  name: string;
+  contact_person: string | null;
+  gstin: string | null;
+  mobile: string | null;
+  email: string | null;
+  pin_code: string | null;
+  city: string | null;
+  taluka?: string | null;
+  district: string | null;
+  state: string | null;
+  address: string | null;
+  active: boolean;
+  created_at: string;
+}
+
+export interface FinishedStock {
+  model_id: number;
+  good_qty: number;
+  sold_qty: number;
+}
+
+export interface PurchaseInvoice {
+  id: number;
+  purchase_no: string;
+  vendor_id: number;
+  supplier_bill_no: string | null;
+  bill_date: string;
+  gst_type: 'cgst_sgst' | 'igst' | 'none';
+  subtotal: number;
+  gst_total: number;
+  grand_total: number;
+  paid_amount: number;
+  payment_status: 'unpaid' | 'partial' | 'paid';
+  attachment_url: string | null;
+  notes: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface PurchaseItem {
+  id: number;
+  purchase_id: number;
+  item_type: 'part' | 'finished_product';
+  product_id: number | null;
+  range_id: number | null;
+  model_id: number | null;
+  part_id: number | null;
+  qty: number;
+  rate: number;
+  gst_percent: number;
+  taxable_amount: number;
+  gst_amount: number;
+  line_total: number;
+  batch_id: number | null;
+}
+
+export interface PurchasePayment {
+  id: number;
+  purchase_id: number;
+  amount: number;
+  mode: string;
+  reference_id: string | null;
+  paid_at: string;
+  note: string | null;
+  recorded_by: string | null;
+  created_at: string;
+}
+
+export interface SalesInvoice {
+  id: number;
+  invoice_no: string;
+  invoice_date: string;
+  buyer_type: 'dealer' | 'centre' | 'direct';
+  dealer_id: number | null;
+  centre_id: number | null;
+  buyer_name: string;
+  buyer_mobile: string | null;
+  buyer_gstin: string | null;
+  buyer_address: string | null;
+  gst_type: 'cgst_sgst' | 'igst' | 'none';
+  subtotal: number;
+  gst_total: number;
+  grand_total: number;
+  paid_amount: number;
+  payment_status: 'unpaid' | 'partial' | 'paid';
+  notes: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface SalesItem {
+  id: number;
+  sales_id: number;
+  item_type: 'part' | 'finished_product';
+  product_id: number | null;
+  range_id: number | null;
+  model_id: number | null;
+  part_id: number | null;
+  qty: number;
+  rate: number;
+  gst_percent: number;
+  taxable_amount: number;
+  gst_amount: number;
+  line_total: number;
+  batch_id: number | null;
+  serial_nos: string[];
+  credit_centre_stock: boolean;
+}
+
+export interface SalesPayment {
+  id: number;
+  sales_id: number;
+  amount: number;
+  mode: string;
+  reference_id: string | null;
+  paid_at: string;
+  note: string | null;
+  recorded_by: string | null;
+  created_at: string;
+}
+
 export const db = {
   products: [] as Product[],
   ranges: [] as ProductRange[],
@@ -471,6 +597,7 @@ export const db = {
   parts: [] as Part[],
   warehouseStock: [] as WarehouseStock[],
   warehousePurchases: [] as WarehousePurchase[],
+  finishedStock: [] as FinishedStock[],
   centreStock: [] as CentreStock[],
   techStock: [] as TechnicianStock[],
   stockRequests: [] as StockRequest[],
@@ -478,6 +605,13 @@ export const db = {
   discrepancyReports: [] as DiscrepancyReport[],
   replacements: [] as Replacement[],
   payments: [] as Payment[],
+  vendors: [] as Vendor[],
+  purchaseInvoices: [] as PurchaseInvoice[],
+  purchaseItems: [] as PurchaseItem[],
+  purchasePayments: [] as PurchasePayment[],
+  salesInvoices: [] as SalesInvoice[],
+  salesItems: [] as SalesItem[],
+  salesPayments: [] as SalesPayment[],
   feedback: [] as Feedback[],
   notifications: [] as NotificationRow[],
   alerts: [] as AlertRow[],
@@ -486,6 +620,8 @@ export const db = {
   backups: [] as BackupSnapshot[],
   complaintSeq: 141,
   challanSeq: 0,
+  purchaseSeq: 0,
+  salesSeq: 0,
   customerOtps: new Map<string, { codeHash: string; expiresAt: number }>(),
   plainHappyCodes: new Map<number, string>(),
 };
@@ -721,16 +857,37 @@ export function nextSerial(model: ProductModel, series: string, mfgDate: string 
   return candidate;
 }
 
-export function nextComplaintNo(): string {
+export function nextComplaintNo(productCode?: string | null, registeredAt?: string | null): string {
   db.complaintSeq += 1;
-  const year = new Date().getUTCFullYear();
-  return `LUM-CMP-${year}-${String(db.complaintSeq).padStart(5, '0')}`;
+  const cleanProd =
+    String(productCode || 'GEN')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '') || 'GEN';
+  const dateRaw = registeredAt ? String(registeredAt).trim() : todayIso();
+  const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateRaw);
+  const datePart = ymdMatch
+    ? `${ymdMatch[1]}${ymdMatch[2]}${ymdMatch[3]}`
+    : todayIso().replace(/-/g, '');
+  return `LUM/CRM/${cleanProd}/${datePart}-${String(db.complaintSeq).padStart(4, '0')}`;
 }
 
 export function nextChallanNo(): string {
   db.challanSeq += 1;
   const year = new Date().getUTCFullYear();
   return `LUM-CH-${year}-${String(db.challanSeq).padStart(4, '0')}`;
+}
+
+export function nextPurchaseNo(): string {
+  db.purchaseSeq += 1;
+  const year = new Date().getUTCFullYear();
+  return `LUM-PUR-${year}-${String(db.purchaseSeq).padStart(4, '0')}`;
+}
+
+export function nextSalesInvoiceNo(): string {
+  db.salesSeq += 1;
+  const year = new Date().getUTCFullYear();
+  return `LUM-SAL-${year}-${String(db.salesSeq).padStart(4, '0')}`;
 }
 
 export function nextBatchNo(): string {
@@ -845,8 +1002,10 @@ export function enrichComplaint(c: Complaint) {
     no_spare_reason: c.no_spare_reason || null,
     serial_no: serial?.serial_no || null,
     product_id: product?.id || null,
+    product_code: product?.code || null,
     product_name: product?.name || null,
     model_name: model?.name || null,
+    fee_amount: c.distance_band === 'outside' || c.distance_band === 'far' ? 300 : 180,
     warranty_status: warranty?.status || null,
     warranty_expiry: warranty?.expiry_date || null,
     customer_name: cust?.name || null,
@@ -872,6 +1031,12 @@ export function enrichWarranty(w: Warranty) {
   const product = model ? db.products.find((p) => p.id === model.product_id) : null;
   const cust = db.customers.find((c) => c.id === w.customer_id);
   const dealer = w.dealer_id ? db.dealers.find((d) => d.id === w.dealer_id) : null;
+  const dispatchedDealer = serial?.dealer_id
+    ? db.dealers.find((d) => d.id === serial.dealer_id)
+    : null;
+  const salesInv = serial?.sales_invoice_id
+    ? db.salesInvoices.find((si) => si.id === serial.sales_invoice_id)
+    : null;
   const effectiveStatus =
     w.status === 'active' && w.expiry_date && w.expiry_date < todayIso() ? 'expired' : w.status;
   return {
@@ -884,8 +1049,10 @@ export function enrichWarranty(w: Warranty) {
     customer_name: cust?.name || null,
     customer_mobile: cust?.mobile || null,
     mobile: cust?.mobile || null,
-    dealer_name: dealer?.name || null,
-    dealer_city: dealer?.city || null,
+    dealer_name: dealer?.name || dispatchedDealer?.name || null,
+    dealer_city: dealer?.city || dispatchedDealer?.city || null,
+    dispatched_dealer_name: dispatchedDealer?.name || null,
+    sales_invoice_no: salesInv?.invoice_no || null,
   };
 }
 
@@ -1512,8 +1679,8 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     problem_text: 'Fan not working',
     media_urls: [],
     status: 'closed',
-    sla_deadline: new Date(now + 48 * 3600 * 1000).toISOString(),
-    sla_hours: 72,
+    sla_deadline: new Date(now + 36 * 3600 * 1000).toISOString(),
+    sla_hours: 48,
     distance_band: 'local',
     house: cust1.house,
     area: cust1.area,
@@ -1546,8 +1713,8 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     problem_text: 'Mixer jar coupler loose and vibrating loudly',
     media_urls: ['uploads/mixer-noise.mp4'],
     status: 'in_progress',
-    sla_deadline: new Date(now + 42 * 3600 * 1000).toISOString(),
-    sla_hours: 72,
+    sla_deadline: new Date(now + 18 * 3600 * 1000).toISOString(),
+    sla_hours: 48,
     distance_band: 'local',
     house: cust1.house,
     area: cust1.area,
@@ -1580,8 +1747,8 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     problem_text: 'Bearing noise at high speed',
     media_urls: [],
     status: 'registered',
-    sla_deadline: new Date(now + 96 * 3600 * 1000).toISOString(),
-    sla_hours: 96,
+    sla_deadline: new Date(now + 66 * 3600 * 1000).toISOString(),
+    sla_hours: 72,
     distance_band: 'far',
     house: cust3.house,
     area: cust3.area,
@@ -1615,7 +1782,7 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     media_urls: [],
     status: 'technician_assigned',
     sla_deadline: new Date(now - 5 * 3600 * 1000).toISOString(),
-    sla_hours: 96,
+    sla_hours: 72,
     distance_band: 'outside',
     house: cust2.house,
     area: cust2.area,
@@ -1623,7 +1790,7 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     district: cust2.district,
     state: cust2.state,
     pin_code: '411002',
-    created_at: new Date(now - 101 * 3600 * 1000).toISOString(),
+    created_at: new Date(now - 77 * 3600 * 1000).toISOString(),
     closed_at: null,
     delay_reason: null,
     cancel_reason: null,
@@ -1649,7 +1816,7 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     media_urls: [],
     status: 'closed',
     sla_deadline: new Date(now - 10 * 3600 * 1000).toISOString(),
-    sla_hours: 96,
+    sla_hours: 72,
     distance_band: 'outside',
     house: cust2.house,
     area: cust2.area,
@@ -1682,8 +1849,8 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     problem_text: 'Induction cooktop shows E0 error on power on',
     media_urls: [],
     status: 'centre_assigned',
-    sla_deadline: new Date(now + 64 * 3600 * 1000).toISOString(),
-    sla_hours: 72,
+    sla_deadline: new Date(now + 40 * 3600 * 1000).toISOString(),
+    sla_hours: 48,
     distance_band: 'local',
     house: cust4.house,
     area: cust4.area,
@@ -1716,8 +1883,8 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     problem_text: 'Remote control pairing dropped',
     media_urls: [],
     status: 'service_completed',
-    sla_deadline: new Date(now + 50 * 3600 * 1000).toISOString(),
-    sla_hours: 72,
+    sla_deadline: new Date(now + 26 * 3600 * 1000).toISOString(),
+    sla_hours: 48,
     distance_band: 'local',
     house: cust4.house,
     area: cust4.area,
@@ -2012,6 +2179,224 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     created_by: 'Daily Scheduler',
     last_restore_test_at: nowIso(),
     snapshot_json: '',
+    created_at: nowIso(),
+  });
+
+  // Vendors, Finished Goods Stock, Sample Purchase Bill & Sales Invoices
+  const v1: Vendor = {
+    id: nextId('vendors'),
+    name: 'Apex Precision Motors Pvt Ltd',
+    contact_person: 'Rajesh Verma',
+    gstin: '27AABCA1234D1Z5',
+    mobile: '9822011223',
+    email: 'accounts@apexmotors.in',
+    pin_code: '411001',
+    city: 'Pune',
+    taluka: 'Pune City',
+    district: 'Pune',
+    state: 'Maharashtra',
+    address: 'Plot 14, Bhosari MIDC, Pune',
+    active: true,
+    created_at: nowIso(),
+  };
+  const v2: Vendor = {
+    id: nextId('vendors'),
+    name: 'Shree Ganesh Electrical Components',
+    contact_person: 'Mahesh Kulkarni',
+    gstin: '27AAACS5678E1Z2',
+    mobile: '9822044556',
+    email: 'sales@ganeshelectricals.in',
+    pin_code: '414003',
+    city: 'Ahilyanagar',
+    taluka: 'Ahilyanagar',
+    district: 'Ahilyanagar',
+    state: 'Maharashtra',
+    address: 'Gala 8, MIDC Nagapur, Ahilyanagar',
+    active: true,
+    created_at: nowIso(),
+  };
+  db.vendors.push(v1, v2);
+
+  db.finishedStock.push(
+    { model_id: bcf.id, good_qty: 24, sold_qty: 4 },
+    { model_id: mcf.id, good_qty: 12, sold_qty: 2 },
+    { model_id: icf.id, good_qty: 15, sold_qty: 1 }
+  );
+
+  const pur1No = nextPurchaseNo();
+  const pur1: PurchaseInvoice = {
+    id: nextId('purchase_invoices'),
+    purchase_no: pur1No,
+    vendor_id: v1.id,
+    supplier_bill_no: 'APM/26-27/0418',
+    bill_date: '2026-11-15',
+    gst_type: 'cgst_sgst',
+    subtotal: 29000,
+    gst_total: 5220,
+    grand_total: 34220,
+    paid_amount: 20000,
+    payment_status: 'partial',
+    attachment_url: null,
+    notes: 'Motor Winding & Capacitor restock + finished ceiling fan assembly batch',
+    created_by: 'Owner',
+    created_at: nowIso(),
+  };
+  db.purchaseInvoices.push(pur1);
+  const capPart = partsMap.get('CAP-25')!;
+  const motPart = partsMap.get('MOT-WND')!;
+  db.purchaseItems.push(
+    {
+      id: nextId('purchase_items'),
+      purchase_id: pur1.id,
+      item_type: 'part',
+      product_id: bcf.product_id,
+      range_id: bcf.range_id,
+      model_id: bcf.id,
+      part_id: capPart.id,
+      qty: 50,
+      rate: 80,
+      gst_percent: 18,
+      taxable_amount: 4000,
+      gst_amount: 720,
+      line_total: 4720,
+      batch_id: null,
+    },
+    {
+      id: nextId('purchase_items'),
+      purchase_id: pur1.id,
+      item_type: 'part',
+      product_id: bcf.product_id,
+      range_id: bcf.range_id,
+      model_id: bcf.id,
+      part_id: motPart.id,
+      qty: 50,
+      rate: 500,
+      gst_percent: 18,
+      taxable_amount: 25000,
+      gst_amount: 4500,
+      line_total: 29500,
+      batch_id: null,
+    }
+  );
+  db.purchasePayments.push({
+    id: nextId('purchase_payments'),
+    purchase_id: pur1.id,
+    amount: 20000,
+    mode: 'NEFT',
+    reference_id: 'NEFT-APM-9012',
+    paid_at: '2026-11-16',
+    note: 'Advance transfer against supplier bill',
+    recorded_by: 'Owner',
+    created_at: nowIso(),
+  });
+
+  const patilDealer = dealersMap.get('Patil Electronics')!;
+  serialsB1[4].dealer_id = patilDealer.id;
+  const sal1No = nextSalesInvoiceNo();
+  const sal1: SalesInvoice = {
+    id: nextId('sales_invoices'),
+    invoice_no: sal1No,
+    invoice_date: '2026-11-18',
+    buyer_type: 'dealer',
+    dealer_id: patilDealer.id,
+    centre_id: null,
+    buyer_name: patilDealer.name,
+    buyer_mobile: patilDealer.mobile,
+    buyer_gstin: null,
+    buyer_address: patilDealer.address,
+    gst_type: 'cgst_sgst',
+    subtotal: 18500,
+    gst_total: 3330,
+    grand_total: 21830,
+    paid_amount: 15000,
+    payment_status: 'partial',
+    notes: 'Dealer dispatch with Breeze Pro serial batch attached',
+    created_by: 'Owner',
+    created_at: nowIso(),
+  };
+  db.salesInvoices.push(sal1);
+  serialsB1[4].sales_invoice_id = sal1.id;
+  db.salesItems.push({
+    id: nextId('sales_items'),
+    sales_id: sal1.id,
+    item_type: 'finished_product',
+    product_id: bcf.product_id,
+    range_id: bcf.range_id,
+    model_id: bcf.id,
+    part_id: null,
+    qty: 10,
+    rate: 1850,
+    gst_percent: 18,
+    taxable_amount: 18500,
+    gst_amount: 3330,
+    line_total: 21830,
+    batch_id: batch1.id,
+    serial_nos: [serialsB1[4].serial_no],
+    credit_centre_stock: false,
+  });
+  db.salesPayments.push({
+    id: nextId('sales_payments'),
+    sales_id: sal1.id,
+    amount: 15000,
+    mode: 'RTGS',
+    reference_id: 'RTGS-PTL-7710',
+    paid_at: '2026-11-19',
+    note: 'Part payment on dispatch',
+    recorded_by: 'Owner',
+    created_at: nowIso(),
+  });
+
+  const ahilyaCentre = centreObjs.get('Ahilyanagar')!;
+  const sal2No = nextSalesInvoiceNo();
+  const sal2: SalesInvoice = {
+    id: nextId('sales_invoices'),
+    invoice_no: sal2No,
+    invoice_date: '2026-11-21',
+    buyer_type: 'centre',
+    dealer_id: null,
+    centre_id: ahilyaCentre.id,
+    buyer_name: ahilyaCentre.name,
+    buyer_mobile: ahilyaCentre.mobile,
+    buyer_gstin: null,
+    buyer_address: ahilyaCentre.address,
+    gst_type: 'cgst_sgst',
+    subtotal: 2400,
+    gst_total: 432,
+    grand_total: 2832,
+    paid_amount: 2832,
+    payment_status: 'paid',
+    notes: 'Paid spare parts purchase for workshop counter',
+    created_by: 'Owner',
+    created_at: nowIso(),
+  };
+  db.salesInvoices.push(sal2);
+  db.salesItems.push({
+    id: nextId('sales_items'),
+    sales_id: sal2.id,
+    item_type: 'part',
+    product_id: bcf.product_id,
+    range_id: bcf.range_id,
+    model_id: bcf.id,
+    part_id: capPart.id,
+    qty: 20,
+    rate: 120,
+    gst_percent: 18,
+    taxable_amount: 2400,
+    gst_amount: 432,
+    line_total: 2832,
+    batch_id: null,
+    serial_nos: [],
+    credit_centre_stock: true,
+  });
+  db.salesPayments.push({
+    id: nextId('sales_payments'),
+    sales_id: sal2.id,
+    amount: 2832,
+    mode: 'UPI',
+    reference_id: 'UPI-AHLY-5092',
+    paid_at: '2026-11-21',
+    note: 'Settled in full by centre',
+    recorded_by: 'Owner',
     created_at: nowIso(),
   });
 

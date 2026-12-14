@@ -24,6 +24,8 @@ import {
   generateHappyCodeFor,
   generateSerialBatchAtomic,
   getCentreStock,
+  getFinishedStock,
+  getPurchaseSalesSummary,
   getWarehouseStock,
   issueGoodToCentre,
   isSevenMonthWarrantyLimitEnabled,
@@ -47,6 +49,7 @@ import {
   enrichWarranty,
   formatMfgYymmdd,
   logActivity,
+  lookupPinGeo,
   nextBatchNo,
   nextId,
   nextSerial,
@@ -221,6 +224,7 @@ ownerRouter.get('/dashboard/owner', ownerOnly, (req, res) => {
     ).length,
     total_complaints: filtered.length,
     enforce_seven_month_warranty_limit: isSevenMonthWarrantyLimitEnabled(),
+    purchase_sales: getPurchaseSalesSummary(),
   });
 });
 
@@ -515,6 +519,7 @@ ownerRouter.get('/inventory/overview', ownerOnly, (req, res) => {
       (s) => s.model_id === m.id && s.series === m.series && s.mfg_yymmdd === targetYymmdd
     );
     const sequences = db.serialSequences.filter((s) => s.model_id === m.id && s.series === m.series);
+    const finStock = getFinishedStock(m.id);
     return {
       ...m,
       product_name: prod?.name || null,
@@ -526,6 +531,8 @@ ownerRouter.get('/inventory/overview', ownerOnly, (req, res) => {
       sequences,
       parts_count: db.parts.filter((pt) => pt.model_id === m.id).length,
       batches_count: db.serialBatches.filter((b) => b.model_id === m.id).length,
+      finished_good_qty: finStock.good_qty,
+      finished_sold_qty: finStock.sold_qty,
     };
   });
   const spare_parts = db.parts.map((pt) => {
@@ -680,17 +687,26 @@ ownerRouter.get('/serials/batches', staffRole, (req, res) => {
       const active = list.filter((s) => s.status === 'active').length;
       const registered = list.filter((s) => s.status === 'registered').length;
       const cancelled = list.filter((s) => s.status === 'cancelled').length;
+      const firstSerial = list[0]?.serial_no || null;
+      const lastSerial = list[list.length - 1]?.serial_no || null;
+      const serialRange =
+        b.seq_start && b.seq_end
+          ? `${String(b.seq_start).padStart(6, '0')} - ${String(b.seq_end).padStart(6, '0')}`
+          : firstSerial && lastSerial
+            ? firstSerial === lastSerial
+              ? firstSerial
+              : `${firstSerial} – ${lastSerial}`
+            : null;
       return {
         ...b,
+        product_id: product?.id || null,
+        product_code: product?.code || null,
         product_name: product?.name || null,
         range_name: range?.name || null,
         range_code: range?.code || b.series,
         model_name: model?.name || null,
         model_code: model?.code || null,
-        serial_range:
-          b.seq_start && b.seq_end
-            ? `${String(b.seq_start).padStart(6, '0')} - ${String(b.seq_end).padStart(6, '0')}`
-            : null,
+        serial_range: serialRange,
         total: list.length,
         active,
         registered,
@@ -984,16 +1000,23 @@ ownerRouter.get('/centres', staffRole, (_req, res) => {
       }));
     const pin_mappings = db.pinMappings
       .filter((m) => m.centre_id === ce.id)
-      .map((m) => ({
-        ...m,
-        centre_name: ce.name,
-        open_complaints_count: db.complaints.filter(
-          (c) =>
-            c.centre_id === ce.id &&
-            String(c.pin_code || '').trim() === m.pin_code &&
-            OPEN_STATUSES.includes(c.status)
-        ).length,
-      }));
+      .map((m) => {
+        const geo = lookupPinGeo(m.pin_code);
+        return {
+          ...m,
+          city: m.city || geo?.city || ce.city || null,
+          taluka: m.taluka || geo?.taluka || null,
+          district: m.district || geo?.district || ce.district || null,
+          state: m.state || geo?.state || ce.state || 'Maharashtra',
+          centre_name: ce.name,
+          open_complaints_count: db.complaints.filter(
+            (c) =>
+              c.centre_id === ce.id &&
+              String(c.pin_code || '').trim() === m.pin_code &&
+              OPEN_STATUSES.includes(c.status)
+          ).length,
+        };
+      });
     const paySummary = payByCentre.get(ce.id) || {
       pending_count: 0,
       pending_amount: 0,
@@ -1552,17 +1575,32 @@ ownerRouter.get('/complaints', staffRole, (req: AuthRequest, res) => {
         c.complaint_no.toLowerCase().includes(q) ||
         (serial?.serial_no || '').toLowerCase().includes(q) ||
         (cust?.mobile || '').toLowerCase().includes(q) ||
-        (cust?.name || '').toLowerCase().includes(q)
+        (cust?.name || '').toLowerCase().includes(q) ||
+        (c.pin_code || '').toLowerCase().includes(q) ||
+        (c.taluka || '').toLowerCase().includes(q) ||
+        (c.city || '').toLowerCase().includes(q)
       );
     });
   }
   if (date_from) {
-    const fromIso = new Date(String(date_from)).toISOString();
-    rows = rows.filter((c) => c.created_at >= fromIso);
+    const rawFrom = String(date_from).trim();
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom)
+      ? new Date(`${rawFrom}T00:00:00.000Z`)
+      : new Date(rawFrom);
+    if (!Number.isNaN(fromDate.getTime())) {
+      const fromIso = fromDate.toISOString();
+      rows = rows.filter((c) => c.created_at >= fromIso);
+    }
   }
   if (date_to) {
-    const toIso = new Date(String(date_to) + 'T23:59:59.999Z').toISOString();
-    rows = rows.filter((c) => c.created_at <= toIso);
+    const rawTo = String(date_to).trim();
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTo)
+      ? new Date(`${rawTo}T23:59:59.999Z`)
+      : new Date(rawTo);
+    if (!Number.isNaN(toDate.getTime())) {
+      const toIso = toDate.toISOString();
+      rows = rows.filter((c) => c.created_at <= toIso);
+    }
   }
   if (product_id) {
     const pid = Number(product_id);
@@ -1730,6 +1768,55 @@ ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res)
     String(old ?? 'unassigned'),
     String(c.centre_id)
   );
+  res.json(enrichComplaint(c));
+});
+
+ownerRouter.post('/complaints/:cid/sla', ownerOnly, (req: AuthRequest, res) => {
+  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+  if (!c) {
+    res.status(404).json({ detail: 'Complaint not found' });
+    return;
+  }
+  const b = req.body || {};
+  const allowedBands = new Set(['local', 'outside', 'far']);
+  const nextBand = b.distance_band ? String(b.distance_band).trim().toLowerCase() : c.distance_band || 'local';
+  if (!allowedBands.has(nextBand)) {
+    res.status(400).json({ detail: 'distance_band must be local, outside, or far' });
+    return;
+  }
+  const parsedCustomHours = b.sla_hours !== undefined && b.sla_hours !== null && b.sla_hours !== '' ? Number(b.sla_hours) : null;
+  const nextHours =
+    parsedCustomHours !== null && Number.isFinite(parsedCustomHours) && parsedCustomHours > 0
+      ? Math.round(parsedCustomHours)
+      : slaHoursForBand(nextBand);
+
+  const oldBand = c.distance_band || 'local';
+  const oldHours = c.sla_hours ?? slaHoursForBand(oldBand);
+  c.distance_band = nextBand;
+  c.sla_hours = nextHours;
+  const createdMs = new Date(c.created_at).getTime() || Date.now();
+  c.sla_deadline = new Date(createdMs + nextHours * 3600 * 1000).toISOString();
+  recomputePendingPaymentForComplaint(c);
+
+  const noteText = b.note ? ` — ${String(b.note).trim()}` : '';
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: c.id,
+    step: 'SLA Updated',
+    note: `SLA updated to ${nextHours}h (${nextBand}, Rs.${nextBand === 'local' ? 180 : 300})${noteText}`,
+    actor_name: req.user!.name,
+    created_at: nowIso(),
+  });
+  logActivity(
+    req.user!.name,
+    req.user!.role,
+    `Updated SLA on ${c.complaint_no} to ${nextHours}h (${nextBand})`,
+    'complaint',
+    c.id,
+    `${oldBand}/${oldHours}h`,
+    `${nextBand}/${nextHours}h`
+  );
+  scheduleSupabaseSync();
   res.json(enrichComplaint(c));
 });
 

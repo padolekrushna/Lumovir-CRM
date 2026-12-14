@@ -11,6 +11,8 @@ import {
   nextChallanNo,
   nextComplaintNo,
   nextId,
+  nextPurchaseNo,
+  nextSalesInvoiceNo,
   notifyCustomer,
   nowIso,
   setCounter,
@@ -20,15 +22,23 @@ import {
   type CentreStock,
   type Complaint,
   type Dealer,
+  type FinishedStock,
   type Part,
   type Payment,
   type PinMapping,
   type Product,
   type ProductModel,
   type ProductRange,
+  type PurchaseInvoice,
+  type PurchaseItem,
+  type PurchasePayment,
+  type SalesInvoice,
+  type SalesItem,
+  type SalesPayment,
   type Serial,
   type SerialBatch,
   type TechnicianStock,
+  type Vendor,
   type WarehouseStock,
   type Warranty,
 } from './store.js';
@@ -269,8 +279,8 @@ export function doWarrantyRegister(
 }
 
 export function slaHoursForBand(band: string | null): number {
-  if (band === 'outside' || band === 'far') return 96;
-  return 72;
+  if (band === 'outside' || band === 'far') return 72;
+  return 48;
 }
 
 export function rateForBand(band: string | null): number {
@@ -496,10 +506,11 @@ export function registerComplaint(params: {
   );
 
   const now = Date.now();
+  const createdIso = new Date(now).toISOString();
   const hours = slaHoursForBand(band);
   const complaint: Complaint = {
     id: nextId('complaints'),
-    complaint_no: nextComplaintNo(),
+    complaint_no: nextComplaintNo(product?.code, createdIso),
     serial_id: serial.id,
     warranty_id: warranty.id,
     customer_id: customer.id,
@@ -1121,6 +1132,14 @@ export function createBackupSnapshot(
     discrepancyReports: db.discrepancyReports,
     replacements: db.replacements,
     payments: db.payments,
+    vendors: db.vendors,
+    finishedStock: db.finishedStock,
+    purchaseInvoices: db.purchaseInvoices,
+    purchaseItems: db.purchaseItems,
+    purchasePayments: db.purchasePayments,
+    salesInvoices: db.salesInvoices,
+    salesItems: db.salesItems,
+    salesPayments: db.salesPayments,
     feedback: db.feedback,
     notifications: db.notifications,
     alerts: db.alerts,
@@ -1142,6 +1161,8 @@ export function createBackupSnapshot(
       warranties: db.warranties.length,
       complaints: db.complaints.length,
       payments: db.payments.length,
+      purchases: db.purchaseInvoices.length,
+      sales: db.salesInvoices.length,
     },
     created_by: actorName,
     last_restore_test_at: null,
@@ -1280,6 +1301,14 @@ export function restoreBackupSnapshot(
   replaceArr(db.discrepancyReports, parsed.discrepancyReports);
   replaceArr(db.replacements, parsed.replacements);
   replaceArr(db.payments, parsed.payments);
+  replaceArr(db.vendors, parsed.vendors);
+  replaceArr(db.finishedStock, parsed.finishedStock);
+  replaceArr(db.purchaseInvoices, parsed.purchaseInvoices);
+  replaceArr(db.purchaseItems, parsed.purchaseItems);
+  replaceArr(db.purchasePayments, parsed.purchasePayments);
+  replaceArr(db.salesInvoices, parsed.salesInvoices);
+  replaceArr(db.salesItems, parsed.salesItems);
+  replaceArr(db.salesPayments, parsed.salesPayments);
   replaceArr(db.feedback, parsed.feedback);
   replaceArr(db.notifications, parsed.notifications);
   replaceArr(db.alerts, parsed.alerts);
@@ -1313,6 +1342,13 @@ export function restoreBackupSnapshot(
   syncMax('discrepancy_reports', db.discrepancyReports);
   syncMax('replacements', db.replacements);
   syncMax('payments', db.payments);
+  syncMax('vendors', db.vendors);
+  syncMax('purchase_invoices', db.purchaseInvoices);
+  syncMax('purchase_items', db.purchaseItems);
+  syncMax('purchase_payments', db.purchasePayments);
+  syncMax('sales_invoices', db.salesInvoices);
+  syncMax('sales_items', db.salesItems);
+  syncMax('sales_payments', db.salesPayments);
   syncMax('feedback', db.feedback);
   syncMax('notifications', db.notifications);
   syncMax('alerts', db.alerts);
@@ -1329,6 +1365,18 @@ export function restoreBackupSnapshot(
     if (m) maxChallanSeq = Math.max(maxChallanSeq, parseInt(m[1], 10) || 0);
   }
   db.challanSeq = maxChallanSeq;
+  let maxPurchaseSeq = 0;
+  for (const pi of db.purchaseInvoices) {
+    const m = /-(\d+)$/.exec(pi.purchase_no || '');
+    if (m) maxPurchaseSeq = Math.max(maxPurchaseSeq, parseInt(m[1], 10) || 0);
+  }
+  db.purchaseSeq = maxPurchaseSeq;
+  let maxSalesSeq = 0;
+  for (const si of db.salesInvoices) {
+    const m = /-(\d+)$/.exec(si.invoice_no || '');
+    if (m) maxSalesSeq = Math.max(maxSalesSeq, parseInt(m[1], 10) || 0);
+  }
+  db.salesSeq = maxSalesSeq;
 
   markFullSupabaseReconcile();
   snap.status = 'verified';
@@ -2624,6 +2672,930 @@ export function settleTechnicianPayments(params: {
     technician_name: tech.name,
   };
 }
+
+// ---------- Purchase & Sales Modules (Vendors, Purchase Bills, Sales Invoices & Serial Batch Dispatch) ----------
+
+function round2(n: number): number {
+  return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+}
+
+export function getFinishedStock(modelId: number): FinishedStock {
+  let row = db.finishedStock.find((f) => f.model_id === modelId);
+  if (!row) {
+    row = { model_id: modelId, good_qty: 0, sold_qty: 0 };
+    db.finishedStock.push(row);
+  }
+  return row;
+}
+
+export function createVendor(
+  params: {
+    name: string;
+    contact_person?: string | null;
+    gstin?: string | null;
+    mobile?: string | null;
+    email?: string | null;
+    pin_code?: string | null;
+    city?: string | null;
+    taluka?: string | null;
+    district?: string | null;
+    state?: string | null;
+    address?: string | null;
+    active?: boolean;
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+): Vendor {
+  const name = String(params.name || '').trim();
+  if (!name) throw new HttpError(400, 'Vendor / Supplier name is required');
+  const pinCode = params.pin_code ? String(params.pin_code).trim() : null;
+  if (pinCode && !/^\d{6}$/.test(pinCode)) {
+    throw new HttpError(400, 'PIN code must be a valid 6-digit number');
+  }
+  const geo = pinCode ? lookupPinGeo(pinCode) : null;
+  const vendor: Vendor = {
+    id: nextId('vendors'),
+    name,
+    contact_person: params.contact_person ? String(params.contact_person).trim() : null,
+    gstin: params.gstin ? String(params.gstin).trim().toUpperCase() : null,
+    mobile: params.mobile ? String(params.mobile).trim() : null,
+    email: params.email ? String(params.email).trim() : null,
+    pin_code: pinCode,
+    city: (params.city ? String(params.city).trim() : '') || geo?.city || null,
+    taluka: (params.taluka ? String(params.taluka).trim() : '') || geo?.taluka || null,
+    district: (params.district ? String(params.district).trim() : '') || geo?.district || null,
+    state: (params.state ? String(params.state).trim() : '') || geo?.state || 'Maharashtra',
+    address: params.address ? String(params.address).trim() : null,
+    active: params.active !== false,
+    created_at: nowIso(),
+  };
+  db.vendors.push(vendor);
+  logActivity(actorName, actorRole, `Added Vendor ${vendor.name}`, 'vendor', vendor.id);
+  return vendor;
+}
+
+export function updateVendor(
+  id: number,
+  params: Partial<Vendor>,
+  actorName = 'Owner',
+  actorRole = 'owner'
+): Vendor {
+  const vendor = db.vendors.find((v) => v.id === Number(id));
+  if (!vendor) throw new HttpError(404, 'Vendor not found');
+  if (params.name !== undefined) {
+    const n = String(params.name || '').trim();
+    if (!n) throw new HttpError(400, 'Vendor name cannot be empty');
+    vendor.name = n;
+  }
+  if (params.contact_person !== undefined) {
+    vendor.contact_person = params.contact_person ? String(params.contact_person).trim() : null;
+  }
+  if (params.gstin !== undefined) {
+    vendor.gstin = params.gstin ? String(params.gstin).trim().toUpperCase() : null;
+  }
+  if (params.mobile !== undefined) {
+    vendor.mobile = params.mobile ? String(params.mobile).trim() : null;
+  }
+  if (params.email !== undefined) {
+    vendor.email = params.email ? String(params.email).trim() : null;
+  }
+  if (params.pin_code !== undefined) {
+    const pin = params.pin_code ? String(params.pin_code).trim() : null;
+    if (pin && !/^\d{6}$/.test(pin)) {
+      throw new HttpError(400, 'PIN code must be a valid 6-digit number');
+    }
+    vendor.pin_code = pin;
+  }
+  if (params.city !== undefined) vendor.city = params.city ? String(params.city).trim() : null;
+  if (params.taluka !== undefined) vendor.taluka = params.taluka ? String(params.taluka).trim() : null;
+  if (params.district !== undefined) vendor.district = params.district ? String(params.district).trim() : null;
+  if (params.state !== undefined) vendor.state = params.state ? String(params.state).trim() : null;
+  if (params.address !== undefined) vendor.address = params.address ? String(params.address).trim() : null;
+  if (params.active !== undefined) vendor.active = Boolean(params.active);
+  logActivity(actorName, actorRole, `Updated Vendor ${vendor.name}`, 'vendor', vendor.id);
+  return vendor;
+}
+
+function gstBreakdownFor(gstType: 'cgst_sgst' | 'igst' | 'none', gstTotal: number) {
+  if (gstType === 'none' || gstTotal <= 0) {
+    return { cgst_amount: 0, sgst_amount: 0, igst_amount: 0 };
+  }
+  if (gstType === 'igst') {
+    return { cgst_amount: 0, sgst_amount: 0, igst_amount: round2(gstTotal) };
+  }
+  const half = round2(gstTotal / 2);
+  return {
+    cgst_amount: half,
+    sgst_amount: round2(gstTotal - half),
+    igst_amount: 0,
+  };
+}
+
+function enrichItemMetadata(it: {
+  item_type: 'part' | 'finished_product';
+  product_id: number | null;
+  range_id: number | null;
+  model_id: number | null;
+  part_id: number | null;
+  batch_id: number | null;
+}) {
+  const part = it.part_id ? db.parts.find((p) => p.id === it.part_id) || null : null;
+  const resolvedModelId = it.model_id ?? part?.model_id ?? null;
+  const model = resolvedModelId ? db.models.find((m) => m.id === resolvedModelId) || null : null;
+  const resolvedRangeId = it.range_id ?? model?.range_id ?? null;
+  const range = resolvedRangeId ? db.ranges.find((r) => r.id === resolvedRangeId) || null : null;
+  const resolvedProdId = it.product_id ?? model?.product_id ?? null;
+  const product = resolvedProdId ? db.products.find((p) => p.id === resolvedProdId) || null : null;
+  const batch = it.batch_id ? db.serialBatches.find((b) => b.id === it.batch_id) || null : null;
+  return {
+    product_name: product?.name || null,
+    product_code: product?.code || null,
+    range_name: range?.name || null,
+    range_code: range?.code || null,
+    model_name: model?.name || null,
+    model_code: model?.code || null,
+    part_name: part?.name || null,
+    batch_no: batch?.batch_no || null,
+  };
+}
+
+export function enrichPurchaseInvoice(pi: PurchaseInvoice) {
+  const vendor = db.vendors.find((v) => v.id === pi.vendor_id) || null;
+  const items = db.purchaseItems
+    .filter((it) => it.purchase_id === pi.id)
+    .map((it) => ({
+      ...it,
+      ...enrichItemMetadata(it),
+    }));
+  const payments = db.purchasePayments
+    .filter((p) => p.purchase_id === pi.id)
+    .sort((a, b) => a.paid_at.localeCompare(b.paid_at) || a.id - b.id);
+  const balanceDue = Math.max(0, round2(pi.grand_total - pi.paid_amount));
+  return {
+    ...pi,
+    vendor_name: vendor?.name || `Vendor #${pi.vendor_id}`,
+    vendor_gstin: vendor?.gstin || null,
+    vendor_mobile: vendor?.mobile || null,
+    vendor_city: vendor?.city || null,
+    vendor_address: vendor?.address || null,
+    ...gstBreakdownFor(pi.gst_type, pi.gst_total),
+    balance_due: balanceDue,
+    items,
+    items_count: items.length,
+    total_qty: items.reduce((s, it) => s + it.qty, 0),
+    payments,
+  };
+}
+
+export function enrichSalesInvoice(si: SalesInvoice) {
+  const dealer = si.dealer_id ? db.dealers.find((d) => d.id === si.dealer_id) || null : null;
+  const centre = si.centre_id ? db.centres.find((c) => c.id === si.centre_id) || null : null;
+  const items = db.salesItems
+    .filter((it) => it.sales_id === si.id)
+    .map((it) => {
+      const serials = Array.isArray(it.serial_nos) ? it.serial_nos : [];
+      const serialSummary =
+        serials.length === 1
+          ? serials[0]
+          : serials.length > 1
+            ? `${serials[0]} … ${serials[serials.length - 1]} (${serials.length})`
+            : null;
+      return {
+        ...it,
+        ...enrichItemMetadata(it),
+        serial_range_summary: serialSummary,
+      };
+    });
+  const payments = db.salesPayments
+    .filter((p) => p.sales_id === si.id)
+    .sort((a, b) => a.paid_at.localeCompare(b.paid_at) || a.id - b.id);
+  const balanceDue = Math.max(0, round2(si.grand_total - si.paid_amount));
+  return {
+    ...si,
+    dealer_name: dealer?.name || null,
+    centre_name: centre?.name || null,
+    ...gstBreakdownFor(si.gst_type, si.gst_total),
+    balance_due: balanceDue,
+    items,
+    items_count: items.length,
+    total_qty: items.reduce((s, it) => s + it.qty, 0),
+    attached_serials_count: items.reduce(
+      (s, it) => s + (Array.isArray(it.serial_nos) ? it.serial_nos.length : 0),
+      0
+    ),
+    payments,
+  };
+}
+
+export function getAvailableSerialBatchesForSale(modelId: number) {
+  const batches = db.serialBatches
+    .filter((b) => b.model_id === Number(modelId))
+    .sort((a, b) => b.id - a.id);
+  return batches.map((b) => {
+    const availableSerials = db.serials
+      .filter(
+        (s) =>
+          s.batch_id === b.id &&
+          s.status === 'active' &&
+          !s.sales_invoice_id &&
+          !s.dealer_id
+      )
+      .sort((a, c) => a.id - c.id);
+    const serialNos = availableSerials.map((s) => s.serial_no);
+    return {
+      id: b.id,
+      batch_no: b.batch_no,
+      model_id: b.model_id,
+      mfg_date: b.mfg_date,
+      total_quantity: b.quantity,
+      available_count: serialNos.length,
+      available_range:
+        serialNos.length > 0
+          ? `${serialNos[0]} – ${serialNos[serialNos.length - 1]}`
+          : 'None available',
+      available_serials: serialNos,
+    };
+  });
+}
+
+export interface PurchaseLineInput {
+  item_type: 'part' | 'finished_product';
+  product_id?: number | null;
+  range_id?: number | null;
+  model_id?: number | null;
+  part_id?: number | null;
+  qty: number;
+  rate: number;
+  gst_percent?: number;
+  generate_serial_batch?: boolean;
+  mfg_date?: string | null;
+}
+
+export function createPurchaseInvoice(
+  params: {
+    vendor_id: number;
+    supplier_bill_no?: string | null;
+    bill_date?: string | null;
+    gst_type?: 'cgst_sgst' | 'igst' | 'none';
+    attachment_url?: string | null;
+    notes?: string | null;
+    items: PurchaseLineInput[];
+    initial_payment?: {
+      amount: number;
+      mode?: string;
+      reference_id?: string | null;
+      paid_at?: string | null;
+      note?: string | null;
+    } | null;
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+) {
+  const vendor = db.vendors.find((v) => v.id === Number(params.vendor_id));
+  if (!vendor) throw new HttpError(404, 'Vendor not found');
+  if (!Array.isArray(params.items) || params.items.length === 0) {
+    throw new HttpError(400, 'Add at least one purchase line item');
+  }
+  const gstType: 'cgst_sgst' | 'igst' | 'none' =
+    params.gst_type === 'igst' || params.gst_type === 'none' ? params.gst_type : 'cgst_sgst';
+  const billDate = cleanDateStr(params.bill_date) || todayIso();
+
+  // Validate every line before committing any state mutation
+  const prepared: Array<{
+    item_type: 'part' | 'finished_product';
+    product_id: number | null;
+    range_id: number | null;
+    model_id: number | null;
+    part_id: number | null;
+    qty: number;
+    rate: number;
+    gst_percent: number;
+    taxable_amount: number;
+    gst_amount: number;
+    line_total: number;
+    generate_serial_batch: boolean;
+    mfg_date: string;
+  }> = [];
+
+  for (let i = 0; i < params.items.length; i++) {
+    const raw = params.items[i];
+    const rowNo = i + 1;
+    const itemType: 'part' | 'finished_product' =
+      raw.item_type === 'finished_product' ? 'finished_product' : 'part';
+    const qty = Number(raw.qty);
+    const rate = Number(raw.rate);
+    const gstPercent = gstType === 'none' ? 0 : raw.gst_percent != null ? Number(raw.gst_percent) : 18;
+
+    if (!Number.isInteger(qty) || qty <= 0) {
+      throw new HttpError(400, `Line ${rowNo}: Quantity must be a positive whole number`);
+    }
+    if (!Number.isFinite(rate) || rate < 0) {
+      throw new HttpError(400, `Line ${rowNo}: Rate must be zero or positive`);
+    }
+    if (!Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 40) {
+      throw new HttpError(400, `Line ${rowNo}: Invalid GST %`);
+    }
+
+    let part: Part | null = null;
+    let model: ProductModel | null = null;
+    if (itemType === 'part') {
+      part = db.parts.find((p) => p.id === Number(raw.part_id)) || null;
+      if (!part) throw new HttpError(404, `Line ${rowNo}: Selected spare part not found`);
+      const mId = raw.model_id ?? part.model_id;
+      model = mId ? db.models.find((m) => m.id === Number(mId)) || null : null;
+    } else {
+      model = db.models.find((m) => m.id === Number(raw.model_id)) || null;
+      if (!model) throw new HttpError(404, `Line ${rowNo}: Selected model not found`);
+      if (raw.generate_serial_batch) {
+        if (qty > 10000) {
+          throw new HttpError(400, `Line ${rowNo}: Serial batch max quantity is 10000`);
+        }
+        if (!model.active) {
+          throw new HttpError(409, `Line ${rowNo}: Model ${model.name} is inactive for serial generation`);
+        }
+      }
+    }
+
+    const taxable = round2(qty * rate);
+    const gstAmt = gstType === 'none' ? 0 : round2((taxable * gstPercent) / 100);
+    const lineTotal = round2(taxable + gstAmt);
+
+    prepared.push({
+      item_type: itemType,
+      product_id: raw.product_id ? Number(raw.product_id) : model?.product_id ?? null,
+      range_id: raw.range_id ? Number(raw.range_id) : model?.range_id ?? null,
+      model_id: model?.id ?? null,
+      part_id: part?.id ?? null,
+      qty,
+      rate: round2(rate),
+      gst_percent: round2(gstPercent),
+      taxable_amount: taxable,
+      gst_amount: gstAmt,
+      line_total: lineTotal,
+      generate_serial_batch: Boolean(raw.generate_serial_batch),
+      mfg_date: cleanDateStr(raw.mfg_date) || billDate,
+    });
+  }
+
+  const subtotal = round2(prepared.reduce((s, r) => s + r.taxable_amount, 0));
+  const gstTotal = round2(prepared.reduce((s, r) => s + r.gst_amount, 0));
+  const grandTotal = round2(subtotal + gstTotal);
+
+  const initPayAmt = params.initial_payment ? round2(Number(params.initial_payment.amount || 0)) : 0;
+  if (initPayAmt < 0 || initPayAmt > grandTotal + 0.01) {
+    throw new HttpError(400, 'Initial payment amount cannot exceed bill Grand Total');
+  }
+
+  const purchaseNo = nextPurchaseNo();
+  const invoice: PurchaseInvoice = {
+    id: nextId('purchase_invoices'),
+    purchase_no: purchaseNo,
+    vendor_id: vendor.id,
+    supplier_bill_no: params.supplier_bill_no ? String(params.supplier_bill_no).trim() : null,
+    bill_date: billDate,
+    gst_type: gstType,
+    subtotal,
+    gst_total: gstTotal,
+    grand_total: grandTotal,
+    paid_amount: initPayAmt,
+    payment_status:
+      initPayAmt <= 0 ? 'unpaid' : initPayAmt >= grandTotal - 0.01 ? 'paid' : 'partial',
+    attachment_url: params.attachment_url ? String(params.attachment_url).trim() : null,
+    notes: params.notes ? String(params.notes).trim() : null,
+    created_by: actorName,
+    created_at: nowIso(),
+  };
+  db.purchaseInvoices.push(invoice);
+
+  const generatedBatches: Array<{ batch_no: string; serial_count: number }> = [];
+
+  for (const line of prepared) {
+    let batchId: number | null = null;
+    if (line.item_type === 'part' && line.part_id) {
+      const wh = getWarehouseStock(line.part_id);
+      wh.good_qty += line.qty;
+      db.warehousePurchases.push({
+        id: nextId('warehouse_purchases'),
+        part_id: line.part_id,
+        qty_good: line.qty,
+        qty_defective: 0,
+        entered_by: `${actorName} (${purchaseNo})`,
+        created_at: nowIso(),
+      });
+    } else if (line.item_type === 'finished_product' && line.model_id) {
+      const fs = getFinishedStock(line.model_id);
+      fs.good_qty += line.qty;
+      if (line.generate_serial_batch) {
+        const gen = generateSerialBatchAtomic(
+          {
+            model_id: line.model_id,
+            quantity: line.qty,
+            mfg_date: line.mfg_date,
+          },
+          actorName,
+          actorRole
+        );
+        batchId = gen.batch.id;
+        for (const s of db.serials) {
+          if (s.batch_id === gen.batch.id) {
+            s.purchase_invoice_id = invoice.id;
+          }
+        }
+        generatedBatches.push({ batch_no: gen.batch.batch_no, serial_count: gen.serials.length });
+      }
+    }
+
+    db.purchaseItems.push({
+      id: nextId('purchase_items'),
+      purchase_id: invoice.id,
+      item_type: line.item_type,
+      product_id: line.product_id,
+      range_id: line.range_id,
+      model_id: line.model_id,
+      part_id: line.part_id,
+      qty: line.qty,
+      rate: line.rate,
+      gst_percent: line.gst_percent,
+      taxable_amount: line.taxable_amount,
+      gst_amount: line.gst_amount,
+      line_total: line.line_total,
+      batch_id: batchId,
+    });
+  }
+
+  if (initPayAmt > 0 && params.initial_payment) {
+    db.purchasePayments.push({
+      id: nextId('purchase_payments'),
+      purchase_id: invoice.id,
+      amount: initPayAmt,
+      mode: String(params.initial_payment.mode || 'NEFT').trim() || 'NEFT',
+      reference_id: params.initial_payment.reference_id
+        ? String(params.initial_payment.reference_id).trim()
+        : null,
+      paid_at: cleanDateStr(params.initial_payment.paid_at) || billDate,
+      note: params.initial_payment.note ? String(params.initial_payment.note).trim() : null,
+      recorded_by: actorName,
+      created_at: nowIso(),
+    });
+  }
+
+  logActivity(
+    actorName,
+    actorRole,
+    `Recorded Purchase Bill ${invoice.purchase_no} from ${vendor.name} (Rs.${grandTotal})`,
+    'purchase_invoice',
+    invoice.id
+  );
+
+  return {
+    purchase: enrichPurchaseInvoice(invoice),
+    generated_batches: generatedBatches,
+  };
+}
+
+export function recordPurchasePayment(
+  purchaseId: number,
+  params: {
+    amount: number;
+    mode?: string;
+    reference_id?: string | null;
+    paid_at?: string | null;
+    note?: string | null;
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+) {
+  const invoice = db.purchaseInvoices.find((p) => p.id === Number(purchaseId));
+  if (!invoice) throw new HttpError(404, 'Purchase bill not found');
+  const amount = round2(Number(params.amount || 0));
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new HttpError(400, 'Payment amount must be greater than zero');
+  }
+  const balance = round2(invoice.grand_total - invoice.paid_amount);
+  if (amount > balance + 0.01) {
+    throw new HttpError(400, `Payment Rs.${amount} exceeds remaining balance Rs.${balance}`);
+  }
+  const payment: PurchasePayment = {
+    id: nextId('purchase_payments'),
+    purchase_id: invoice.id,
+    amount,
+    mode: String(params.mode || 'NEFT').trim() || 'NEFT',
+    reference_id: params.reference_id ? String(params.reference_id).trim() : null,
+    paid_at: cleanDateStr(params.paid_at) || todayIso(),
+    note: params.note ? String(params.note).trim() : null,
+    recorded_by: actorName,
+    created_at: nowIso(),
+  };
+  db.purchasePayments.push(payment);
+  invoice.paid_amount = Math.min(invoice.grand_total, round2(invoice.paid_amount + amount));
+  invoice.payment_status = invoice.paid_amount >= invoice.grand_total - 0.01 ? 'paid' : 'partial';
+
+  logActivity(
+    actorName,
+    actorRole,
+    `Paid Rs.${amount} towards Purchase ${invoice.purchase_no} (${payment.mode})`,
+    'purchase_invoice',
+    invoice.id
+  );
+  return enrichPurchaseInvoice(invoice);
+}
+
+export interface SalesLineInput {
+  item_type: 'part' | 'finished_product';
+  product_id?: number | null;
+  range_id?: number | null;
+  model_id?: number | null;
+  part_id?: number | null;
+  qty: number;
+  rate: number;
+  gst_percent?: number;
+  batch_id?: number | null;
+  serial_nos?: string[] | null;
+  credit_centre_stock?: boolean;
+}
+
+export function createSalesInvoice(
+  params: {
+    buyer_type: 'dealer' | 'centre' | 'direct';
+    dealer_id?: number | null;
+    centre_id?: number | null;
+    buyer_name?: string | null;
+    buyer_mobile?: string | null;
+    buyer_gstin?: string | null;
+    buyer_address?: string | null;
+    invoice_date?: string | null;
+    gst_type?: 'cgst_sgst' | 'igst' | 'none';
+    notes?: string | null;
+    items: SalesLineInput[];
+    initial_payment?: {
+      amount: number;
+      mode?: string;
+      reference_id?: string | null;
+      paid_at?: string | null;
+      note?: string | null;
+    } | null;
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+) {
+  const buyerType: 'dealer' | 'centre' | 'direct' =
+    params.buyer_type === 'centre' || params.buyer_type === 'direct' ? params.buyer_type : 'dealer';
+
+  let dealer: Dealer | null = null;
+  let centre: Centre | null = null;
+  if (buyerType === 'dealer') {
+    dealer = db.dealers.find((d) => d.id === Number(params.dealer_id)) || null;
+    if (!dealer) throw new HttpError(404, 'Selected Dealer not found');
+  } else if (buyerType === 'centre') {
+    centre = db.centres.find((c) => c.id === Number(params.centre_id)) || null;
+    if (!centre) throw new HttpError(404, 'Selected Service Centre not found');
+  }
+
+  const buyerName =
+    dealer?.name || centre?.name || String(params.buyer_name || '').trim();
+  if (!buyerName) {
+    throw new HttpError(400, 'Buyer / Customer name is required');
+  }
+
+  if (!Array.isArray(params.items) || params.items.length === 0) {
+    throw new HttpError(400, 'Add at least one sales line item');
+  }
+
+  const gstType: 'cgst_sgst' | 'igst' | 'none' =
+    params.gst_type === 'igst' || params.gst_type === 'none' ? params.gst_type : 'cgst_sgst';
+  const invoiceDate = cleanDateStr(params.invoice_date) || todayIso();
+
+  const partDemand = new Map<number, number>();
+  const claimedSerialIds = new Set<number>();
+
+  const prepared: Array<{
+    item_type: 'part' | 'finished_product';
+    product_id: number | null;
+    range_id: number | null;
+    model_id: number | null;
+    part_id: number | null;
+    qty: number;
+    rate: number;
+    gst_percent: number;
+    taxable_amount: number;
+    gst_amount: number;
+    line_total: number;
+    batch_id: number | null;
+    attachedSerials: Serial[];
+    credit_centre_stock: boolean;
+  }> = [];
+
+  for (let i = 0; i < params.items.length; i++) {
+    const raw = params.items[i];
+    const rowNo = i + 1;
+    const itemType: 'part' | 'finished_product' =
+      raw.item_type === 'finished_product' ? 'finished_product' : 'part';
+    const qty = Number(raw.qty);
+    const rate = Number(raw.rate);
+    const gstPercent = gstType === 'none' ? 0 : raw.gst_percent != null ? Number(raw.gst_percent) : 18;
+
+    if (!Number.isInteger(qty) || qty <= 0) {
+      throw new HttpError(400, `Line ${rowNo}: Quantity must be a positive whole number`);
+    }
+    if (!Number.isFinite(rate) || rate < 0) {
+      throw new HttpError(400, `Line ${rowNo}: Rate must be zero or positive`);
+    }
+    if (!Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 40) {
+      throw new HttpError(400, `Line ${rowNo}: Invalid GST %`);
+    }
+
+    let part: Part | null = null;
+    let model: ProductModel | null = null;
+    let batchId: number | null = raw.batch_id ? Number(raw.batch_id) : null;
+    const attachedSerials: Serial[] = [];
+
+    if (itemType === 'part') {
+      part = db.parts.find((p) => p.id === Number(raw.part_id)) || null;
+      if (!part) throw new HttpError(404, `Line ${rowNo}: Selected spare part not found`);
+      const mId = raw.model_id ?? part.model_id;
+      model = mId ? db.models.find((m) => m.id === Number(mId)) || null : null;
+
+      const totalNeed = (partDemand.get(part.id) || 0) + qty;
+      const wh = getWarehouseStock(part.id);
+      if (wh.good_qty < totalNeed) {
+        throw new HttpError(
+          409,
+          `Line ${rowNo}: Insufficient Warehouse Good stock for "${part.name}" (${wh.good_qty} available, ${totalNeed} requested)`
+        );
+      }
+      partDemand.set(part.id, totalNeed);
+    } else {
+      model = db.models.find((m) => m.id === Number(raw.model_id)) || null;
+      if (!model) throw new HttpError(404, `Line ${rowNo}: Selected model not found`);
+
+      const explicitSerials = Array.isArray(raw.serial_nos)
+        ? raw.serial_nos.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean)
+        : [];
+
+      if (explicitSerials.length > 0) {
+        if (explicitSerials.length !== qty) {
+          throw new HttpError(
+            400,
+            `Line ${rowNo}: Selected ${explicitSerials.length} serial(s) does not match Qty (${qty})`
+          );
+        }
+        for (const sn of explicitSerials) {
+          const s = db.serials.find((x) => x.serial_no === sn);
+          if (!s) throw new HttpError(404, `Line ${rowNo}: Serial ${sn} not found`);
+          if (s.model_id !== model.id) {
+            throw new HttpError(400, `Line ${rowNo}: Serial ${sn} belongs to a different model`);
+          }
+          if (s.status !== 'active') {
+            throw new HttpError(409, `Line ${rowNo}: Serial ${sn} is ${s.status}, cannot dispatch`);
+          }
+          if (s.sales_invoice_id || s.dealer_id || claimedSerialIds.has(s.id)) {
+            throw new HttpError(409, `Line ${rowNo}: Serial ${sn} is already dispatched on an invoice`);
+          }
+          claimedSerialIds.add(s.id);
+          attachedSerials.push(s);
+          if (!batchId && s.batch_id) batchId = s.batch_id;
+        }
+      } else if (batchId) {
+        const batch = db.serialBatches.find((b) => b.id === batchId);
+        if (!batch) throw new HttpError(404, `Line ${rowNo}: Serial Batch not found`);
+        if (batch.model_id !== model.id) {
+          throw new HttpError(400, `Line ${rowNo}: Serial Batch ${batch.batch_no} is for a different model`);
+        }
+        const avail = db.serials
+          .filter(
+            (s) =>
+              s.batch_id === batch.id &&
+              s.status === 'active' &&
+              !s.sales_invoice_id &&
+              !s.dealer_id &&
+              !claimedSerialIds.has(s.id)
+          )
+          .sort((a, b) => a.id - b.id);
+        if (avail.length < qty) {
+          throw new HttpError(
+            409,
+            `Line ${rowNo}: Batch ${batch.batch_no} only has ${avail.length} unassigned active serial(s) available for Qty ${qty}`
+          );
+        }
+        for (const s of avail.slice(0, qty)) {
+          claimedSerialIds.add(s.id);
+          attachedSerials.push(s);
+        }
+      }
+    }
+
+    const taxable = round2(qty * rate);
+    const gstAmt = gstType === 'none' ? 0 : round2((taxable * gstPercent) / 100);
+    const lineTotal = round2(taxable + gstAmt);
+
+    prepared.push({
+      item_type: itemType,
+      product_id: raw.product_id ? Number(raw.product_id) : model?.product_id ?? null,
+      range_id: raw.range_id ? Number(raw.range_id) : model?.range_id ?? null,
+      model_id: model?.id ?? null,
+      part_id: part?.id ?? null,
+      qty,
+      rate: round2(rate),
+      gst_percent: round2(gstPercent),
+      taxable_amount: taxable,
+      gst_amount: gstAmt,
+      line_total: lineTotal,
+      batch_id: batchId,
+      attachedSerials,
+      credit_centre_stock:
+        buyerType === 'centre' && itemType === 'part' && raw.credit_centre_stock !== false,
+    });
+  }
+
+  const subtotal = round2(prepared.reduce((s, r) => s + r.taxable_amount, 0));
+  const gstTotal = round2(prepared.reduce((s, r) => s + r.gst_amount, 0));
+  const grandTotal = round2(subtotal + gstTotal);
+
+  const initPayAmt = params.initial_payment ? round2(Number(params.initial_payment.amount || 0)) : 0;
+  if (initPayAmt < 0 || initPayAmt > grandTotal + 0.01) {
+    throw new HttpError(400, 'Initial payment amount cannot exceed invoice Grand Total');
+  }
+
+  const invoiceNo = nextSalesInvoiceNo();
+  const invoice: SalesInvoice = {
+    id: nextId('sales_invoices'),
+    invoice_no: invoiceNo,
+    invoice_date: invoiceDate,
+    buyer_type: buyerType,
+    dealer_id: dealer?.id ?? null,
+    centre_id: centre?.id ?? null,
+    buyer_name: buyerName,
+    buyer_mobile:
+      (params.buyer_mobile ? String(params.buyer_mobile).trim() : '') ||
+      dealer?.mobile ||
+      centre?.mobile ||
+      null,
+    buyer_gstin: params.buyer_gstin ? String(params.buyer_gstin).trim().toUpperCase() : null,
+    buyer_address:
+      (params.buyer_address ? String(params.buyer_address).trim() : '') ||
+      dealer?.address ||
+      centre?.address ||
+      null,
+    gst_type: gstType,
+    subtotal,
+    gst_total: gstTotal,
+    grand_total: grandTotal,
+    paid_amount: initPayAmt,
+    payment_status:
+      initPayAmt <= 0 ? 'unpaid' : initPayAmt >= grandTotal - 0.01 ? 'paid' : 'partial',
+    notes: params.notes ? String(params.notes).trim() : null,
+    created_by: actorName,
+    created_at: nowIso(),
+  };
+  db.salesInvoices.push(invoice);
+
+  for (const line of prepared) {
+    if (line.item_type === 'part' && line.part_id) {
+      const wh = getWarehouseStock(line.part_id);
+      wh.good_qty -= line.qty;
+      if (line.credit_centre_stock && centre) {
+        const cs = getCentreStock(centre.id, line.part_id);
+        cs.good_qty += line.qty;
+        cs.good_received += line.qty;
+      }
+    } else if (line.item_type === 'finished_product' && line.model_id) {
+      const fs = getFinishedStock(line.model_id);
+      fs.sold_qty += line.qty;
+      fs.good_qty = Math.max(0, fs.good_qty - line.qty);
+      for (const s of line.attachedSerials) {
+        s.sales_invoice_id = invoice.id;
+        if (dealer) s.dealer_id = dealer.id;
+      }
+    }
+
+    db.salesItems.push({
+      id: nextId('sales_items'),
+      sales_id: invoice.id,
+      item_type: line.item_type,
+      product_id: line.product_id,
+      range_id: line.range_id,
+      model_id: line.model_id,
+      part_id: line.part_id,
+      qty: line.qty,
+      rate: line.rate,
+      gst_percent: line.gst_percent,
+      taxable_amount: line.taxable_amount,
+      gst_amount: line.gst_amount,
+      line_total: line.line_total,
+      batch_id: line.batch_id,
+      serial_nos: line.attachedSerials.map((s) => s.serial_no),
+      credit_centre_stock: line.credit_centre_stock,
+    });
+  }
+
+  if (initPayAmt > 0 && params.initial_payment) {
+    db.salesPayments.push({
+      id: nextId('sales_payments'),
+      sales_id: invoice.id,
+      amount: initPayAmt,
+      mode: String(params.initial_payment.mode || 'NEFT').trim() || 'NEFT',
+      reference_id: params.initial_payment.reference_id
+        ? String(params.initial_payment.reference_id).trim()
+        : null,
+      paid_at: cleanDateStr(params.initial_payment.paid_at) || invoiceDate,
+      note: params.initial_payment.note ? String(params.initial_payment.note).trim() : null,
+      recorded_by: actorName,
+      created_at: nowIso(),
+    });
+  }
+
+  logActivity(
+    actorName,
+    actorRole,
+    `Created Sales Invoice ${invoice.invoice_no} for ${buyerName} (${buyerType}, Rs.${grandTotal})`,
+    'sales_invoice',
+    invoice.id
+  );
+
+  return enrichSalesInvoice(invoice);
+}
+
+export function recordSalesPayment(
+  salesId: number,
+  params: {
+    amount: number;
+    mode?: string;
+    reference_id?: string | null;
+    paid_at?: string | null;
+    note?: string | null;
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+) {
+  const invoice = db.salesInvoices.find((s) => s.id === Number(salesId));
+  if (!invoice) throw new HttpError(404, 'Sales invoice not found');
+  const amount = round2(Number(params.amount || 0));
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new HttpError(400, 'Payment amount must be greater than zero');
+  }
+  const balance = round2(invoice.grand_total - invoice.paid_amount);
+  if (amount > balance + 0.01) {
+    throw new HttpError(400, `Payment Rs.${amount} exceeds remaining balance Rs.${balance}`);
+  }
+  const payment: SalesPayment = {
+    id: nextId('sales_payments'),
+    sales_id: invoice.id,
+    amount,
+    mode: String(params.mode || 'NEFT').trim() || 'NEFT',
+    reference_id: params.reference_id ? String(params.reference_id).trim() : null,
+    paid_at: cleanDateStr(params.paid_at) || todayIso(),
+    note: params.note ? String(params.note).trim() : null,
+    recorded_by: actorName,
+    created_at: nowIso(),
+  };
+  db.salesPayments.push(payment);
+  invoice.paid_amount = Math.min(invoice.grand_total, round2(invoice.paid_amount + amount));
+  invoice.payment_status = invoice.paid_amount >= invoice.grand_total - 0.01 ? 'paid' : 'partial';
+
+  logActivity(
+    actorName,
+    actorRole,
+    `Recorded Rs.${amount} receipt on Invoice ${invoice.invoice_no} (${payment.mode})`,
+    'sales_invoice',
+    invoice.id
+  );
+  return enrichSalesInvoice(invoice);
+}
+
+export function getPurchaseSalesSummary() {
+  const purchaseTotal = round2(db.purchaseInvoices.reduce((s, p) => s + p.grand_total, 0));
+  const purchasePaid = round2(db.purchaseInvoices.reduce((s, p) => s + p.paid_amount, 0));
+  const purchaseDue = Math.max(0, round2(purchaseTotal - purchasePaid));
+
+  const salesTotal = round2(db.salesInvoices.reduce((s, si) => s + si.grand_total, 0));
+  const salesCollected = round2(db.salesInvoices.reduce((s, si) => s + si.paid_amount, 0));
+  const salesDue = Math.max(0, round2(salesTotal - salesCollected));
+
+  const dealerDispatchedUnits = db.salesItems
+    .filter((it) => it.item_type === 'finished_product')
+    .reduce((s, it) => s + it.qty, 0);
+
+  return {
+    vendors_count: db.vendors.filter((v) => v.active).length,
+    purchase_bills_count: db.purchaseInvoices.length,
+    purchase_total: purchaseTotal,
+    purchase_paid: purchasePaid,
+    purchase_due: purchaseDue,
+    sales_invoices_count: db.salesInvoices.length,
+    sales_total: salesTotal,
+    sales_collected: salesCollected,
+    sales_due: salesDue,
+    dealer_dispatched_units: dealerDispatchedUnits,
+    finished_goods_on_hand: db.finishedStock.reduce((s, f) => s + f.good_qty, 0),
+  };
+}
+
+function cleanDateStr(raw: unknown): string | null {
+  if (!raw) return null;
+  const s = String(raw).trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+}
+
 
 
 

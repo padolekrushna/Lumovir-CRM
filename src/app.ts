@@ -16,6 +16,7 @@ import {
   technicianRouter,
 } from './routes/centreTechStockPayReportRoutes.js';
 import { ownerRouter } from './routes/ownerRoutes.js';
+import { purchaseSalesRouter } from './routes/purchaseSalesRoutes.js';
 import { careRouter, publicRouter } from './routes/publicAndPortalRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -79,6 +80,7 @@ export function createApp() {
   app.use('/api/v1/stock', stockRouter);
   app.use('/api/v1/payments', paymentsRouter);
   app.use('/api/v1/reports', reportsRouter);
+  app.use('/api/v1', purchaseSalesRouter);
   app.use('/api/v1', ownerRouter);
 
   const uploadDir = getUploadDir();

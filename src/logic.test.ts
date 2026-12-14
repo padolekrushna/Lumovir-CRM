@@ -47,10 +47,10 @@ test('warrantyExpiry calculates Ceiling Fan (24m), Mixer (60m motor / 24m electr
   assert.equal(addMonthsIso('2024-01-31', 1), '2024-02-29');
 });
 
-test('SLA hours and payout rates follow local vs outside/far policy', () => {
-  assert.equal(slaHoursForBand('local'), 72);
-  assert.equal(slaHoursForBand('outside'), 96);
-  assert.equal(slaHoursForBand('far'), 96);
+test('SLA hours and payout rates follow local (48h / Rs.180) vs outside/far (72h / Rs.300) policy', () => {
+  assert.equal(slaHoursForBand('local'), 48);
+  assert.equal(slaHoursForBand('outside'), 72);
+  assert.equal(slaHoursForBand('far'), 72);
   assert.equal(rateForBand('local'), 180);
   assert.equal(rateForBand('outside'), 300);
   assert.equal(rateForBand('far'), 300);
@@ -487,6 +487,142 @@ test('7-month warranty registration window & Owner toggle + serial/check verific
     const chkOpen = await fetch(`${baseUrl}/api/v1/public/serial/check?serial=LUM-PR-BCF-261116-0002`);
     const openData = (await chkOpen.json()) as any;
     assert.ok(openData.open_complaint?.complaint_no);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+});
+
+test('LUM/CRM complaint ID format, date range filters, SLA/fee band endpoint, PIN validation, and serial batch listing', async () => {
+  seedDemoData();
+  const app = createApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    // 1. Register new complaint -> generates LUM/CRM/<PRODUCT_CODE>/<YYYYMMDD>-<SEQ> and 48h local SLA
+    const bcfModel = db.models.find((m) => m.code === 'BCF')!;
+    const isoSerialNo = 'LUM-PR-BCF-261125-0901';
+    db.serials.push({
+      id: 9998,
+      serial_no: isoSerialNo,
+      model_id: bcfModel.id,
+      series: 'PR',
+      batch_id: null,
+      mfg_date: new Date(Date.now() - 10 * 86400 * 1000).toISOString().slice(0, 10),
+      status: 'active',
+      cancel_reason: null,
+      created_at: new Date().toISOString(),
+    });
+    const recentDate = new Date(Date.now() - 5 * 86400 * 1000).toISOString().slice(0, 10);
+    const created = registerComplaint({
+      serial_no: isoSerialNo,
+      mobile: '9822007788',
+      customer_name: 'Neha Deshpande',
+      dealer_name: 'Ahilyanagar Traders',
+      dealer_location: 'Ahilyanagar',
+      purchase_date: recentDate,
+      pin_code: '414001',
+      problem_text: 'Noise from motor housing',
+    });
+    assert.match(created.complaint_no, /^LUM\/CRM\/CF\/\d{8}-\d{4,}$/);
+    assert.equal(created.sla_hours, 48);
+
+    // 2. Public PIN lookup returns found: true + country: India for valid PIN, and found: false for unknown PIN
+    const pinValid = await fetch(`${baseUrl}/api/v1/public/pincode/414001`);
+    assert.equal(pinValid.status, 200);
+    const pvData = (await pinValid.json()) as any;
+    assert.equal(pvData.found, true);
+    assert.equal(pvData.country, 'India');
+    assert.ok(pvData.city);
+    assert.ok(pvData.taluka);
+    assert.ok(pvData.district);
+    assert.ok(pvData.state);
+
+    const pinInvalid = await fetch(`${baseUrl}/api/v1/public/pincode/999999`);
+    assert.equal(pinInvalid.status, 200);
+    const piData = (await pinInvalid.json()) as any;
+    assert.equal(piData.found, false);
+
+    // 3. Login as Owner & Centre Manager
+    const ownLogin = await fetch(`${baseUrl}/api/v1/auth/staff/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expected_role: 'owner',
+        identifier: 'LUM-OWN-001',
+        password: 'Owner@Lumovir2026',
+      }),
+    });
+    assert.equal(ownLogin.status, 200);
+    const { access_token: ownerToken } = (await ownLogin.json()) as any;
+    const ownerHeaders = { Authorization: `Bearer ${ownerToken}`, 'Content-Type': 'application/json' };
+
+    const scLogin = await fetch(`${baseUrl}/api/v1/auth/staff/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expected_role: 'centre_admin',
+        identifier: 'LUM-SC-001',
+        password: 'AhilyaSC@2026',
+      }),
+    });
+    assert.equal(scLogin.status, 200);
+    const { access_token: scToken } = (await scLogin.json()) as any;
+
+    // 4. Date range filters on Owner & Centre complaints endpoints
+    const createdDay = created.created_at.slice(0, 10);
+    const ownDateRes = await fetch(
+      `${baseUrl}/api/v1/complaints?date_from=${createdDay}&date_to=${createdDay}&search=${encodeURIComponent(created.complaint_no)}`,
+      { headers: ownerHeaders }
+    );
+    assert.equal(ownDateRes.status, 200);
+    const ownDateData = (await ownDateRes.json()) as any;
+    assert.ok(ownDateData.items.some((x: any) => x.id === created.id));
+
+    const emptyDateRes = await fetch(
+      `${baseUrl}/api/v1/complaints?date_from=2020-01-01&date_to=2020-01-31`,
+      { headers: ownerHeaders }
+    );
+    assert.equal(emptyDateRes.status, 200);
+    const emptyDateData = (await emptyDateRes.json()) as any;
+    assert.equal(emptyDateData.items.length, 0);
+
+    const scDateRes = await fetch(
+      `${baseUrl}/api/v1/centre/complaints?date_from=${createdDay}&date_to=${createdDay}`,
+      { headers: { Authorization: `Bearer ${scToken}` } }
+    );
+    assert.equal(scDateRes.status, 200);
+    const scDateData = (await scDateRes.json()) as any;
+    assert.ok(scDateData.items.some((x: any) => x.id === created.id));
+
+    // 5. Owner updates SLA & Fee Band on complaint
+    const badSlaRes = await fetch(`${baseUrl}/api/v1/complaints/${created.id}/sla`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ distance_band: 'invalid_band' }),
+    });
+    assert.equal(badSlaRes.status, 400);
+
+    const updSlaRes = await fetch(`${baseUrl}/api/v1/complaints/${created.id}/sla`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({ distance_band: 'outside' }),
+    });
+    assert.equal(updSlaRes.status, 200);
+    const updSlaData = (await updSlaRes.json()) as any;
+    assert.equal(updSlaData.distance_band, 'outside');
+    assert.equal(updSlaData.sla_hours, 72);
+    assert.equal(updSlaData.fee_amount, 300);
+
+    // 6. Serial batches endpoint exposes product_id, product_code, and serial_range
+    const batchesRes = await fetch(`${baseUrl}/api/v1/serials/batches`, { headers: ownerHeaders });
+    assert.equal(batchesRes.status, 200);
+    const batchesData = (await batchesRes.json()) as any;
+    assert.ok(Array.isArray(batchesData.items) && batchesData.items.length > 0);
+    assert.ok(batchesData.items[0].product_id);
+    assert.ok(batchesData.items[0].product_code);
+    assert.ok(batchesData.items[0].serial_range);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }

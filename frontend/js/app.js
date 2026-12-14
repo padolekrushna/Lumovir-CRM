@@ -19,6 +19,7 @@
     stockTab: 'centre',
     userTab: 'staff',
     inv: { productId: null, rangeId: null, modelId: null },
+    invTab: 'catalog',
     centreDetailId: null
   };
 
@@ -137,15 +138,21 @@
           var parsed = parseIndiaPostClient(pin, poList);
           if (parsed) {
             g = Object.assign({}, g || { pin_code: pin }, {
+              found: true,
               city: (g && g.city) || parsed.city,
               taluka: (g && g.taluka) || parsed.taluka,
               taluka_options: (g && g.taluka_options && g.taluka_options.length) ? g.taluka_options : parsed.taluka_options,
               district: (g && g.district) || parsed.district,
-              state: (g && g.state) || parsed.state
+              state: (g && g.state) || parsed.state,
+              country: 'India'
             });
           }
         }
       } catch (e2) {}
+    }
+    if (g) {
+      g.country = g.country || 'India';
+      g.found = Boolean(g.found || g.city || g.taluka || g.district || g.mapped);
     }
     return g;
   }
@@ -160,23 +167,42 @@
     }
   }
 
+  function formatPinGeoSummary(g) {
+    return [
+      g.city ? 'City: ' + g.city : '',
+      g.taluka ? 'Taluka: ' + g.taluka : '',
+      g.district ? 'District: ' + g.district : '',
+      g.state ? 'State: ' + g.state : '',
+      'Country: ' + (g.country || 'India')
+    ].filter(Boolean).join(' · ');
+  }
+
   function bindPinAutofill(pinInput, map, noteEl) {
     if (!pinInput) return;
     var timer = null;
     async function resolvePin(pin) {
-      if (!/^\d{6}$/.test(pin)) {
+      if (!pin) {
         if (noteEl) noteEl.textContent = '';
+        return;
+      }
+      if (!/^\d{6}$/.test(pin)) {
+        if (noteEl) noteEl.innerHTML = '<span style="color:#B45309">Enter a valid 6-digit Indian PIN code to verify City, Taluka, District, State &amp; Country.</span>';
         return;
       }
       try {
         var g = await fetchPinGeoResilient(pin);
-        if (!g) return;
+        if (!g || !g.found) {
+          if (noteEl) noteEl.innerHTML = '<span style="color:#B91C1C;font-weight:600">Warning: PIN ' + esc(pin) + ' was not found in the Indian postal directory. Please double-check before saving.</span>';
+          return;
+        }
         if (g.city && map.city) { map.city.value = g.city; clearInputInvalid(map.city); }
         if (g.taluka && map.taluka) { map.taluka.value = g.taluka; clearInputInvalid(map.taluka); }
         if (g.district && map.district) { map.district.value = g.district; clearInputInvalid(map.district); }
         if (g.state && map.state) { map.state.value = g.state; clearInputInvalid(map.state); }
+        if (g.country && map.country) { map.country.value = g.country; clearInputInvalid(map.country); }
         if (noteEl) {
-          noteEl.innerHTML = 'PIN <b>' + esc(pin) + '</b>: ' + esc([g.city, g.taluka ? 'Taluka ' + g.taluka : '', g.district, g.state].filter(Boolean).join(', '));
+          noteEl.innerHTML = '<span style="color:#0F172A">PIN <b>' + esc(pin) + '</b> &rarr; ' + esc(formatPinGeoSummary(g)) +
+            (g.mapped && g.centre_name ? ' · Mapped Centre: <b>' + esc(g.centre_name) + '</b>' : '') + '</span>';
         }
       } catch (e) {}
     }
@@ -193,6 +219,47 @@
       clearTimeout(timer);
       resolvePin(this.value.trim());
     });
+  }
+
+  function bindMultiPinPreview(pinInput, previewEl) {
+    if (!pinInput || !previewEl) return;
+    var timer = null;
+    async function resolveAll() {
+      var raw = pinInput.value.trim();
+      if (!raw) { previewEl.innerHTML = ''; return; }
+      var tokens = raw.split(/[\s,;]+/).filter(Boolean);
+      if (!tokens.length) { previewEl.innerHTML = ''; return; }
+      var validPins = [];
+      var invalidTokens = [];
+      tokens.forEach(function (t) {
+        if (/^\d{6}$/.test(t)) {
+          if (validPins.indexOf(t) === -1) validPins.push(t);
+        } else {
+          invalidTokens.push(t);
+        }
+      });
+      var lines = invalidTokens.map(function (t) {
+        return '<div class="small" style="color:#B91C1C;font-weight:600">Invalid PIN format: <code>' + esc(t) + '</code> (must be 6 digits)</div>';
+      });
+      if (validPins.length) {
+        previewEl.innerHTML = lines.join('') + '<div class="small muted">Checking PIN location(s)…</div>';
+        var results = await Promise.all(validPins.slice(0, 10).map(function (p) {
+          return fetchPinGeoResilient(p).then(function (g) { return { pin: p, geo: g }; }).catch(function () { return { pin: p, geo: null }; });
+        }));
+        lines = lines.concat(results.map(function (item) {
+          var g = item.geo;
+          if (!g || !g.found) {
+            return '<div class="small" style="color:#B91C1C;font-weight:600">Warning: PIN <b>' + esc(item.pin) + '</b> not found in India Post directory — verify before saving</div>';
+          }
+          return '<div class="small" style="color:#0F172A"><b>' + esc(item.pin) + '</b>: ' + esc(formatPinGeoSummary(g)) +
+            (g.mapped && g.centre_name ? ' <span class="muted">(Currently: ' + esc(g.centre_name) + ')</span>' : '') + '</div>';
+        }));
+      }
+      previewEl.innerHTML = lines.join('');
+    }
+    pinInput.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(resolveAll, 240); });
+    pinInput.addEventListener('change', function () { clearTimeout(timer); resolveAll(); });
+    pinInput.addEventListener('blur', function () { clearTimeout(timer); resolveAll(); });
   }
 
   function toast(msg, type) {
@@ -424,6 +491,8 @@
       links.push({ sec: 'Inventory & Serials' });
       links.push({ h: '#/app/inventory', t: 'Inventory & Serials' });
       links.push({ sec: 'Network & Billing' });
+      links.push({ h: '#/app/purchases', t: 'Purchase & Vendors' });
+      links.push({ h: '#/app/sales', t: 'Sales & Invoices' });
       links.push({ h: '#/app/centres', t: 'Centres, PINs & Dealers' });
       links.push({ h: '#/app/users', t: 'Staff & Technicians' });
       links.push({ h: '#/app/payments', t: 'Centre Payments' });
@@ -440,6 +509,7 @@
       links.push({ h: '#/app/stock', t: 'Centre Stock & Returns' });
       links.push({ h: '#/app/replacements', t: 'Replacement Requests' });
       links.push({ h: '#/app/payments', t: 'Payouts & Statements' });
+      links.push({ h: '#/app/centre-invoices', t: 'Owner Invoices' });
     }
 
     var currentSec = 'Workspace';
@@ -495,7 +565,7 @@
       '<div class="hero-meta-line">' +
       '<span><strong>8</strong> Appliance Categories</span>' +
       '<span aria-hidden="true">·</span>' +
-      '<span><strong>72h / 96h</strong> PIN-Routed SLAs</span>' +
+      '<span><strong>48h / 72h</strong> PIN-Routed SLAs</span>' +
       '<span aria-hidden="true">·</span>' +
       '<span><strong>2</strong> Operational Portals</span>' +
       '<span aria-hidden="true">·</span>' +
@@ -506,7 +576,7 @@
       '<div class="preview-head"><strong>Service Operations Architecture</strong><span>Synchronized Across Roles</span></div>' +
       '<div class="preview-rows">' +
       '<div class="preview-row"><div><div class="pr-title">Product &amp; Serial Batch Registry</div><div class="pr-sub">Product &rsaquo; Range &rsaquo; Model drill-down &amp; atomic OEM batches</div></div><div class="pr-val">6-digit seq</div></div>' +
-      '<div class="preview-row"><div><div class="pr-title">PIN-Based Auto-Assignment</div><div class="pr-sub">Complaints route directly to the mapped Service Centre by PIN</div></div><div class="pr-val">72h / 96h</div></div>' +
+      '<div class="preview-row"><div><div class="pr-title">PIN-Based Auto-Assignment</div><div class="pr-sub">Complaints route directly to the mapped Service Centre by PIN</div></div><div class="pr-val">48h / 72h</div></div>' +
       '<div class="preview-row"><div><div class="pr-title">Closed-Loop Spare Ledger</div><div class="pr-sub">Warehouse &rarr; Centre &rarr; Tech Site Repair &rarr; Defective Return</div></div><div class="pr-val">Good / Def</div></div>' +
       '<div class="preview-row"><div><div class="pr-title">Happy Code &amp; Payout Settlement</div><div class="pr-sub">SMS/WhatsApp 6-digit closure triggers branch &amp; technician split</div></div><div class="pr-val">Rs.180 / 300</div></div>' +
       '</div>' +
@@ -747,7 +817,10 @@
       if (!/^\d{6}$/.test(pin)) { if (noteEl) noteEl.innerHTML = ''; return; }
       try {
         var g = await fetchPinGeoResilient(pin);
-        if (!g) return;
+        if (!g || !g.found) {
+          if (noteEl) noteEl.innerHTML = '<span style="color:#B91C1C;font-weight:600">Warning: PIN ' + esc(pin) + ' was not found in the Indian postal directory. Please verify your PIN code.</span>';
+          return;
+        }
         var wCity = document.getElementById('w-city');
         var wTaluka = document.getElementById('w-taluka');
         var wDist = document.getElementById('w-dist');
@@ -761,7 +834,7 @@
         if (g.district && wDist) { wDist.value = g.district; clearInputInvalid(wDist); }
         if (g.state && wState) { wState.value = g.state; clearInputInvalid(wState); }
         if (noteEl) {
-          noteEl.innerHTML = 'PIN <b>' + esc(pin) + '</b> resolved: ' + esc([g.city, g.taluka ? 'Taluka ' + g.taluka : '', g.district, g.state].filter(Boolean).join(', ')) +
+          noteEl.innerHTML = 'PIN <b>' + esc(pin) + '</b> &rarr; ' + esc(formatPinGeoSummary(g)) +
             (g.mapped && g.centre_name ? ' · Covered by <b>' + esc(g.centre_name) + '</b>' : '');
         }
       } catch (e) {}
@@ -879,7 +952,10 @@
       if (!/^\d{6}$/.test(pin)) { if (preview) preview.innerHTML = ''; return; }
       try {
         var g = await fetchPinGeoResilient(pin);
-        if (!g) return;
+        if (!g || !g.found) {
+          if (preview) preview.innerHTML = '<div class="alert-box error" style="margin-bottom:0">Warning: PIN <b>' + esc(pin) + '</b> was not found in the Indian postal directory. Please verify the 6-digit PIN.</div>';
+          return;
+        }
         var cCity = document.getElementById('c-city');
         var cTaluka = document.getElementById('c-taluka');
         var cDist = document.getElementById('c-dist');
@@ -893,7 +969,7 @@
         if (g.district && cDist) { cDist.value = g.district; clearInputInvalid(cDist); }
         if (g.state && cState) { cState.value = g.state; clearInputInvalid(cState); }
         if (preview) {
-          var placeLabel = [g.city, g.taluka ? 'Taluka ' + g.taluka : '', g.district, g.state].filter(Boolean).join(', ');
+          var placeLabel = formatPinGeoSummary(g);
           preview.innerHTML = g.mapped && g.centre_name
             ? '<div class="alert-box info" style="margin-bottom:0">PIN <b>' + esc(pin) + '</b> (' + esc(placeLabel) + ') auto-routes to <b>' + esc(g.centre_name) + '</b> (' + esc(g.distance_band) + ' · ' + g.sla_hours + 'h SLA).</div>'
             : '<div class="alert-box info" style="margin-bottom:0">PIN <b>' + esc(pin) + '</b> (' + esc(placeLabel) + ') will enter the Owner assignment queue for centre mapping.</div>';
@@ -1110,7 +1186,7 @@
       '<button type="button" class="' + (activeTab === 'warranty' ? 'active' : '') + '" data-tk-tab="warranty" role="tab" aria-selected="' + (activeTab === 'warranty' ? 'true' : 'false') + '">Warranty Status</button>' +
       '</div></div>' +
       '<div id="tk-comp-pane" style="' + (activeTab === 'complaint' ? '' : 'display:none') + '">' +
-      '<div class="form-row"><div class="field"><label for="t-no">Complaint Number *</label><input id="t-no" type="text" value="' + esc(params.no || 'LUM-CMP-2027-00148') + '" placeholder="LUM-CMP-2027-00148"></div>' +
+      '<div class="form-row"><div class="field"><label for="t-no">Complaint Number *</label><input id="t-no" type="text" value="' + esc(params.no || 'LUM-CMP-2027-00148') + '" placeholder="LUM/CRM/CF/20261214-0001"></div>' +
       '<div class="field"><label for="t-mob">Mobile (optional verification)</label><input id="t-mob" type="tel" value="' + esc(params.mobile || '') + '" placeholder="9876500013"></div></div>' +
       '<button type="button" class="btn" id="t-btn">Check Complaint Status</button>' +
       '<div id="t-out" class="mt"></div>' +
@@ -1243,6 +1319,7 @@
               '<text x="' + (x + 20) + '" y="146" text-anchor="middle" font-size="10.5" font-weight="600" fill="#475569">' + esc(stLabels[k] || k) + '</text>';
           }).join('') + '</svg>';
 
+      var psSum = dash.purchase_sales || {};
       var cards = [
         { lbl: 'Warranty Registrations', val: dash.todays_warranty_registrations + ' / ' + dash.total_warranties, hint: 'Period / Total filtered', h: '#/app/warranties' },
         { lbl: 'New Complaints', val: dash.new_complaints, hint: 'Auto-routed by PIN to Centres', h: '#/app/complaints' },
@@ -1251,7 +1328,9 @@
         { lbl: 'Resolved by Centres', val: dash.closed_complaints, hint: 'Happy Code verified closures', h: '#/app/complaints?status=closed' },
         { lbl: 'Replacement Requests', val: dash.replacement_requests, hint: 'Awaiting Owner decision', h: '#/app/replacements' },
         { lbl: 'Centre Payouts', val: 'Rs. ' + (dash.centre_payments.total_amount != null ? dash.centre_payments.total_amount : (dash.centre_payments.gross_total || 0)), hint: 'Paid Rs.' + (dash.centre_payments.paid_amount || 0) + ' · Due Rs.' + ((dash.centre_payments.pending_amount || 0) + (dash.centre_payments.approved_amount || 0)), h: '#/app/payments' },
-        { lbl: 'Warehouse / Centre Good', val: dash.warehouse_stock.good + ' / ' + dash.centre_stock.good, hint: 'Pending Def -> Owner: ' + (dash.total_defective_pending_owner != null ? dash.total_defective_pending_owner : dash.centre_stock.defective) + ' · Returned: ' + (dash.total_defective_returned_owner != null ? dash.total_defective_returned_owner : (dash.centre_stock.defective_returned_owner || 0)) + ' · WH Def: ' + dash.warehouse_stock.defective, h: '#/app/inventory' }
+        { lbl: 'Warehouse / Centre Good', val: dash.warehouse_stock.good + ' / ' + dash.centre_stock.good, hint: 'Pending Def -> Owner: ' + (dash.total_defective_pending_owner != null ? dash.total_defective_pending_owner : dash.centre_stock.defective) + ' · Returned: ' + (dash.total_defective_returned_owner != null ? dash.total_defective_returned_owner : (dash.centre_stock.defective_returned_owner || 0)) + ' · WH Def: ' + dash.warehouse_stock.defective, h: '#/app/inventory' },
+        { lbl: 'Purchases & Payables', val: 'Rs. ' + Math.round(Number(psSum.purchase_total || 0)).toLocaleString('en-IN'), hint: 'Bills: ' + (psSum.purchase_bills_count || 0) + ' · Paid Rs.' + Math.round(Number(psSum.purchase_paid || 0)).toLocaleString('en-IN') + ' · Due Rs.' + Math.round(Number(psSum.purchase_due || 0)).toLocaleString('en-IN'), h: '#/app/purchases' },
+        { lbl: 'Sales & Receivables', val: 'Rs. ' + Math.round(Number(psSum.sales_total || 0)).toLocaleString('en-IN'), hint: 'Invoices: ' + (psSum.sales_invoices_count || 0) + ' · Recd Rs.' + Math.round(Number(psSum.sales_collected || 0)).toLocaleString('en-IN') + ' · Due Rs.' + Math.round(Number(psSum.sales_due || 0)).toLocaleString('en-IN'), h: '#/app/sales' }
       ];
 
       var perfRows = (dash.centre_performance || []).map(function (p) {
@@ -1393,14 +1472,18 @@
     var curCentre = params.centre_id || '';
     var curProd = '';
     var curSearch = '';
+    var curDateFrom = '';
+    var curDateTo = '';
 
     async function loadList() {
       var endpoint = ws.role === 'centre_admin' ? '/api/v1/centre/complaints' : '/api/v1/complaints';
-      var q = { page_size: 60 };
+      var q = { page_size: 100 };
       if (curStatus) q.status = curStatus;
       if (curCentre && isOwner) q.centre_id = curCentre;
       if (curProd) q.product_id = curProd;
       if (curSearch) q.search = curSearch;
+      if (curDateFrom) q.date_from = curDateFrom;
+      if (curDateTo) q.date_to = curDateTo;
 
       var [data, latestCentresRes] = await Promise.all([
         Api.get(endpoint, q),
@@ -1408,6 +1491,7 @@
       ]);
       if (isOwner && latestCentresRes) centres = Api.itemsOf(latestCentresRes).items;
       var rows = Api.itemsOf(data).items;
+      var totalMatched = data && data.total != null ? data.total : rows.length;
 
       var ownerHeader = '';
       if (isOwner) {
@@ -1415,7 +1499,7 @@
         var totalOpen = centres.reduce(function (s, ce) { return s + (ce.open_complaints_count || 0); }, 0);
         ownerHeader =
           '<div class="callout" style="margin-top:0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">' +
-          '<div><b>PIN Auto-Routing Oversight (Read-Only):</b> Complaints route automatically by customer PIN to the assigned Service Centre Manager. Owner monitors arrived, in-repair, and resolved counts per centre (<b class="tnum">' + totalResolved + ' resolved</b> · <b class="tnum">' + totalOpen + ' open</b>); only Service Centres dispatch technicians and close repairs.</div>' +
+          '<div><b>PIN Auto-Routing Oversight (Read-Only):</b> Complaints route automatically by customer PIN to the assigned Service Centre Manager (Local Rs.180 = <b>48h SLA</b> · Outside/Far Rs.300 = <b>72h SLA</b>). Owner monitors arrived, in-repair, and resolved counts per centre (<b class="tnum">' + totalResolved + ' resolved</b> · <b class="tnum">' + totalOpen + ' open</b>).</div>' +
           '<a href="#/app/centres" class="btn small secondary">Manage Centre PINs</a></div>' +
           '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">' +
           '<h3 style="margin:0">Centre-wise Complaint Arrival &amp; Resolution Summary</h3>' +
@@ -1446,19 +1530,25 @@
         }).join('') + '</div>' : '';
 
       var toolbar = '<div class="card">' + centreTabs + '<div class="toolbar">' +
-        '<div class="field"><label for="cs-q">Search</label><input id="cs-q" type="text" value="' + esc(curSearch) + '" placeholder="Complaint, Serial, Mobile, Name"></div>' +
-        '<div class="field"><label for="cs-st">Status</label><select id="cs-st"><option value="">All Statuses</option>' +
+        '<div class="field" style="min-width:170px;flex:1.2"><label for="cs-q">Search</label><input id="cs-q" type="text" value="' + esc(curSearch) + '" placeholder="Complaint ID, Serial, Mobile, PIN"></div>' +
+        '<div class="field" style="min-width:130px"><label for="cs-st">Status</label><select id="cs-st"><option value="">All Statuses</option>' +
         ['pending', 'unassigned', 'registered', 'centre_assigned', 'technician_assigned', 'in_progress', 'service_completed', 'closed', 'reopened', 'cancelled'].map(function (s) {
           return '<option value="' + s + '"' + (curStatus === s ? ' selected' : '') + '>' + s.replace(/_/g, ' ') + '</option>';
         }).join('') + '</select></div>' +
-        (isOwner ? '<div class="field"><label for="cs-c">Centre</label><select id="cs-c"><option value="">All Centres</option>' +
+        (isOwner ? '<div class="field" style="min-width:150px"><label for="cs-c">Centre</label><select id="cs-c"><option value="">All Centres</option>' +
           centres.map(function (c) { return '<option value="' + c.id + '"' + (String(curCentre) === String(c.id) ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') +
-          '</select></div><div class="field"><label for="cs-p">Product</label><select id="cs-p"><option value="">All Products</option>' +
+          '</select></div><div class="field" style="min-width:135px"><label for="cs-p">Product</label><select id="cs-p"><option value="">All Products</option>' +
           products.map(function (p) { return '<option value="' + p.id + '"' + (String(curProd) === String(p.id) ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
           '</select></div>' : '') +
+        '<div class="field" style="min-width:135px"><label for="cs-df">From Date</label><input id="cs-df" type="date" value="' + esc(curDateFrom) + '"></div>' +
+        '<div class="field" style="min-width:135px"><label for="cs-dt">To Date</label><input id="cs-dt" type="date" value="' + esc(curDateTo) + '"></div>' +
         '<button type="button" class="btn small" id="cs-go">Filter</button>' +
+        '<button type="button" class="btn ghost small" id="cs-reset">Reset</button>' +
         (isOwner ? '<button type="button" class="btn secondary small" id="cs-sync-pin">Sync Unassigned by PIN</button>' : '') +
-        '</div></div>';
+        '</div>' +
+        '<div class="small muted" style="margin-top:8px">Showing <b class="tnum">' + rows.length + '</b>' + (totalMatched > rows.length ? ' of <b class="tnum">' + totalMatched + '</b>' : '') + ' complaint(s)' +
+        ((curDateFrom || curDateTo) ? ' between <b>' + esc(curDateFrom || 'start') + '</b> and <b>' + esc(curDateTo || 'today') + '</b>' : '') + '.</div>' +
+        '</div>';
 
       var unassignedRows = rows.filter(function (c) {
         return !c.centre_id && c.status !== 'closed' && c.status !== 'cancelled';
@@ -1471,17 +1561,21 @@
           '<a href="#/app/centres" class="btn small secondary">Open Centres &amp; PINs</a></div>'
         : '';
 
-      var tbl = rows.length ? '<div class="table-wrap"><table><thead><tr><th>Complaint</th><th>Customer, Address &amp; PIN</th><th>Product / Serial</th><th>Centre &amp; Technician</th><th>SLA</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+      var tbl = rows.length ? '<div class="table-wrap"><table><thead><tr><th>Date</th><th>Complaint</th><th>Customer, Address &amp; PIN</th><th>Product / Serial</th><th>Centre &amp; Technician</th><th>SLA</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
         rows.map(function (c) {
           var btnLbl = isOwner
             ? (c.centre_id ? 'Inspect' : 'Assign Centre')
             : (c.status === 'centre_assigned' ? 'Assign Tech' : c.status === 'service_completed' ? 'Verify Happy Code' : c.status === 'closed' ? 'View' : 'Update Repair');
           var addrLine = c.service_address || [c.house, c.area, c.city].filter(Boolean).join(', ');
-          return '<tr><td><b class="mono">' + esc(c.complaint_no) + '</b><div class="sub">Via ' + esc(c.created_via) + ' · ' + fmtDate(c.created_at) + '</div></td>' +
+          var feeAmt = c.fee_amount || ((c.distance_band === 'outside' || c.distance_band === 'far') ? 300 : 180);
+          var slaHrs = c.sla_hours || (feeAmt >= 300 ? 72 : 48);
+          return '<tr>' +
+            '<td><b>' + fmtDate(c.created_at) + '</b><div class="sub">Via ' + esc(c.created_via) + (c.closed_at ? ' · Closed ' + fmtDate(c.closed_at) : '') + '</div></td>' +
+            '<td><b class="mono">' + esc(c.complaint_no) + '</b></td>' +
             '<td><b>' + esc(c.customer_name) + '</b> · ' + esc(c.customer_mobile) + '<div class="sub">' + esc(addrLine ? addrLine + ' · ' : '') + 'PIN ' + esc(c.pin_code || '—') + '</div></td>' +
             '<td>' + esc(c.product_name || '—') + '<div class="sub mono">' + esc(c.serial_no) + '</div></td>' +
             '<td>' + esc(c.centre_name || 'Unassigned') + '<div class="sub">' + esc(c.technician_name || 'Pending branch dispatch') + '</div></td>' +
-            '<td>' + (c.sla_overdue ? badge('Overdue', 'red') : badge((c.sla_remaining_hours != null ? c.sla_remaining_hours + 'h left' : c.sla_hours + 'h'), 'grey')) + '</td>' +
+            '<td>' + (c.sla_overdue ? badge('Overdue', 'red') : badge((c.sla_remaining_hours != null ? c.sla_remaining_hours + 'h left' : slaHrs + 'h'), 'grey')) + '<div class="sub tnum">' + slaHrs + 'h · Rs.' + feeAmt + '</div></td>' +
             '<td>' + statusBadge(c.status) + '</td>' +
             '<td><button type="button" class="btn small ' + (c.status === 'service_completed' && !isOwner ? 'amber' : 'secondary') + '" data-open-cid="' + c.id + '">' + btnLbl + '</button></td></tr>';
         }).join('') + '</tbody></table></div>' : '<div class="card"><div class="empty">No complaints match your filters.</div></div>';
@@ -1490,10 +1584,18 @@
       body.querySelectorAll('[data-cs-tab]').forEach(function (b) {
         b.onclick = function () { curStatus = b.dataset.csTab; loadList(); };
       });
-      body.querySelector('#cs-go').onclick = function () {
+      function applyComplaintsFilter() {
         curSearch = body.querySelector('#cs-q').value.trim();
         curStatus = body.querySelector('#cs-st').value;
+        curDateFrom = body.querySelector('#cs-df').value;
+        curDateTo = body.querySelector('#cs-dt').value;
         if (isOwner) { curCentre = body.querySelector('#cs-c').value; curProd = body.querySelector('#cs-p').value; }
+        loadList();
+      }
+      body.querySelector('#cs-go').onclick = applyComplaintsFilter;
+      body.querySelector('#cs-q').addEventListener('keydown', function (ev) { if (ev.key === 'Enter') applyComplaintsFilter(); });
+      body.querySelector('#cs-reset').onclick = function () {
+        curSearch = ''; curStatus = ''; curCentre = ''; curProd = ''; curDateFrom = ''; curDateTo = '';
         loadList();
       };
       var clearC = body.querySelector('#cs-clear-c');
@@ -1612,6 +1714,8 @@
           '<div class="grid cols-2 mb">' +
           '<div><dl class="kv">' +
           '<dt>Complaint No</dt><dd><b class="mono">' + esc(c.complaint_no) + '</b> ' + statusBadge(c.status) + '</dd>' +
+          '<dt>Registered On</dt><dd><b>' + fmtDT(c.created_at) + '</b> · Via ' + esc(c.created_via) + (c.closed_at ? ' · Closed ' + fmtDT(c.closed_at) : '') + '</dd>' +
+          '<dt>SLA &amp; Fee Policy</dt><dd class="tnum"><b>' + esc(c.sla_hours || ((c.distance_band === 'outside' || c.distance_band === 'far') ? 72 : 48)) + 'h</b> (' + esc(c.distance_band || 'local') + ' · Rs.' + esc(c.fee_amount || ((c.distance_band === 'outside' || c.distance_band === 'far') ? 300 : 180)) + ') · Due ' + fmtDT(c.sla_deadline) + (c.sla_overdue ? ' ' + badge('Overdue', 'red') : '') + '</dd>' +
           '<dt>Product / Serial</dt><dd>' + esc(c.product_name + ' — ' + c.model_name) + ' (<span class="mono">' + esc(c.serial_no) + '</span>)</dd>' +
           '<dt>Customer</dt><dd>' + esc(c.customer_name) + ' · ' + esc(c.customer_mobile) + (c.alternate_mobile ? ' (Alt: <b>' + esc(c.alternate_mobile) + '</b>)' : '') + '</dd>' +
           '<dt>Service Address</dt><dd>' + esc(visitAddr) + (c.taluka && visitAddr.toLowerCase().indexOf(String(c.taluka).toLowerCase()) === -1 ? ' · Taluka ' + esc(c.taluka) : '') + (c.pin_code && visitAddr.indexOf(c.pin_code) === -1 ? ' · PIN ' + esc(c.pin_code) : '') + '</dd>' +
@@ -1662,9 +1766,12 @@
               '</div><div id="cd-subpanel" class="mt"></div></div>';
           }
         } else {
-          html += '<div class="card" style="background:#F8FAFC;margin-bottom:0"><h4>Complaint Arrival &amp; Resolution Oversight (Read-Only)</h4>' +
-            '<div class="small muted" style="margin-bottom:6px">Technician dispatch, repair updates, spare usage, service reports, and Happy Code closure are managed exclusively by the assigned Service Centre Manager.</div>' +
+          html += '<div class="card" style="background:#F8FAFC;margin-bottom:0"><h4>Complaint Arrival &amp; Resolution Oversight</h4>' +
+            '<div class="small muted" style="margin-bottom:6px">Technician dispatch, repair updates, spare usage, and Happy Code closure are managed by the assigned Service Centre Manager. Owner can update SLA &amp; fee band (48h/Rs.180 or 72h/Rs.300) or manage exceptions below.</div>' +
             '<div class="modal-actions" style="justify-content:flex-start;margin-top:8px">';
+          if (!isClosedOrCancelled) {
+            html += '<button type="button" class="btn small secondary" id="cd-sla">Update SLA &amp; Fee Band</button>';
+          }
           if (!c.centre_id && !isClosedOrCancelled) {
             html += '<button type="button" class="btn small secondary" id="cd-reassign">Assign Unmapped Centre</button>';
           }
@@ -1891,6 +1998,38 @@
             };
           };
         } else {
+          var bSla = modalBodyStart.querySelector('#cd-sla');
+          if (bSla) bSla.onclick = function () {
+            var curBand = c.distance_band || 'local';
+            var curHours = c.sla_hours || (curBand === 'local' ? 48 : 72);
+            sub.innerHTML =
+              '<div class="form-row cols-3">' +
+              '<div class="field"><label for="sla-band">Fee &amp; Distance Band *</label><select id="sla-band">' +
+              '<option value="local"' + (curBand === 'local' ? ' selected' : '') + '>Local — Rs.180 (48h SLA)</option>' +
+              '<option value="outside"' + (curBand === 'outside' ? ' selected' : '') + '>Outside — Rs.300 (72h SLA)</option>' +
+              '<option value="far"' + (curBand === 'far' ? ' selected' : '') + '>Far — Rs.300 (72h SLA)</option>' +
+              '</select></div>' +
+              '<div class="field"><label for="sla-hrs">Resolution Period (Hours) *</label><input id="sla-hrs" type="number" min="1" value="' + esc(curHours) + '"></div>' +
+              '<div class="field"><label for="sla-note">Update Note</label><input id="sla-note" type="text" placeholder="e.g. Verified distance band / SLA adjustment"></div>' +
+              '</div>' +
+              '<button type="button" class="btn small" id="sla-go">Save SLA &amp; Fee Policy</button>';
+            var bandSel = sub.querySelector('#sla-band');
+            var hrsInp = sub.querySelector('#sla-hrs');
+            bandSel.onchange = function () {
+              hrsInp.value = bandSel.value === 'local' ? '48' : '72';
+            };
+            sub.querySelector('#sla-go').onclick = async function () {
+              try {
+                await Api.post('/api/v1/complaints/' + cid + '/sla', {
+                  distance_band: bandSel.value,
+                  sla_hours: Number(hrsInp.value),
+                  note: sub.querySelector('#sla-note').value.trim()
+                });
+                await afterStepSuccess('SLA & complaint fee policy updated');
+              } catch (e) { showAlert(msg, e.message, 'error'); }
+            };
+          };
+
           var bReassign = modalBodyStart.querySelector('#cd-reassign');
           if (bReassign) bReassign.onclick = function () {
             sub.innerHTML = '<div class="form-row"><div class="field"><label>Target Service Centre *</label><select id="ra-cid">' +
@@ -1975,8 +2114,15 @@
         var selModel = (selProd && selRange && STATE.inv.modelId) ? models.find(function (m) { return m.id === STATE.inv.modelId && m.range_id === selRange.id; }) : null;
         if (!selModel) { STATE.inv.modelId = null; }
 
+        var invTab = STATE.invTab || 'catalog';
+        var tabBarHtml =
+          '<div class="tabs">' +
+          '<button type="button" class="' + (invTab === 'catalog' ? 'active' : '') + '" data-inv-tab="catalog">Catalog &amp; Warehouse (' + products.length + ' Products)</button>' +
+          '<button type="button" class="' + (invTab === 'batches' ? 'active' : '') + '" data-inv-tab="batches">All Serial Batches &amp; Serials (' + batches.length + ' Batches)</button>' +
+          '</div>';
+
         // Always-visible Top Breadcrumb
-        var crumbHtml = '<div class="crumb-bar" id="inv-breadcrumb">' +
+        var crumbHtml = tabBarHtml + '<div class="crumb-bar" id="inv-breadcrumb">' +
           '<button type="button" class="crumb-btn' + (!selProd ? ' current' : '') + '" id="bc-root">Products</button>';
         if (selProd) {
           crumbHtml += '<span class="crumb-sep">&rsaquo;</span>' +
@@ -2005,10 +2151,76 @@
           '<button type="button" class="btn small amber" id="inv-add-batch">+ Batch</button>' +
           '</div></div>';
 
+        function renderAllBatchesTable(list) {
+          if (!list.length) {
+            return '<div class="empty small">No serial batches created yet. Click <b>+ Batch</b> above to generate your first batch.</div>';
+          }
+          return '<div class="table-wrap"><table><thead><tr><th>Batch No</th><th>Product &rsaquo; Model</th><th>Mfg Date</th><th>Serial Range</th><th>Qty</th><th>Active / Reg / Cancel</th><th>Created</th><th>Actions</th></tr></thead><tbody>' +
+            list.map(function (b) {
+              return '<tr>' +
+                '<td class="mono strong">' + esc(b.batch_no) + '</td>' +
+                '<td><b>' + esc(b.product_name || '—') + '</b>' + (b.range_code ? ' · <span class="mono">' + esc(b.range_code) + '</span>' : '') + '<div class="sub">' + esc((b.model_code ? b.model_code + ' — ' : '') + (b.model_name || '—')) + '</div></td>' +
+                '<td>' + esc(b.mfg_date || '—') + '</td>' +
+                '<td class="mono small">' + esc(b.serial_range || '—') + '</td>' +
+                '<td class="tnum strong">' + (b.total != null ? b.total : b.quantity || 0) + '</td>' +
+                '<td class="tnum">' + (b.active || 0) + ' / ' + (b.registered || 0) + ' / ' + (b.cancelled || 0) + '</td>' +
+                '<td>' + fmtDate(b.created_at) + (b.created_by ? '<div class="sub">' + esc(b.created_by) + '</div>' : '') + '</td>' +
+                '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
+                '<button type="button" class="btn small secondary" data-pick-batch-model="' + b.model_id + '">Open Model</button>' +
+                '<button type="button" class="btn ghost small" data-exp-batch="' + b.id + '">Export OEM XLSX</button>' +
+                '</td></tr>';
+            }).join('') +
+            '</tbody></table></div>';
+        }
+
         var viewHtml = '';
 
-        if (!selProd) {
-          // LEVEL 1: ALL PRODUCTS + CENTRE SYNC OVERVIEW + PENDING STOCK REQUESTS
+        if (invTab === 'batches') {
+          var batchSearch = STATE.invBatchSearch || '';
+          var batchProdId = STATE.invBatchProdId || '';
+          var filteredBatches = batches.filter(function (b) {
+            if (batchProdId && String(b.product_id || '') !== String(batchProdId)) return false;
+            if (batchSearch) {
+              var q = batchSearch.toLowerCase();
+              return (
+                (b.batch_no || '').toLowerCase().includes(q) ||
+                (b.product_name || '').toLowerCase().includes(q) ||
+                (b.model_name || '').toLowerCase().includes(q) ||
+                (b.model_code || '').toLowerCase().includes(q) ||
+                (b.serial_range || '').toLowerCase().includes(q)
+              );
+            }
+            return true;
+          });
+          viewHtml =
+            '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">' +
+            '<div><h3 style="margin:0">All Created Serial Batches (' + filteredBatches.length + ')</h3>' +
+            '<div class="sub">Complete register of all generated serial batches across every Product, Range, and Model.</div></div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+            '<button type="button" class="btn amber small" id="bt-add-batch">+ Generate Batch</button>' +
+            '<button type="button" class="btn secondary small" id="lvl-export-all">Export All OEM Excel</button>' +
+            '</div></div>' +
+            '<div class="toolbar mb">' +
+            '<div class="field" style="flex:1.4;min-width:190px"><label for="bt-q">Search Batch / Model</label><input id="bt-q" value="' + esc(batchSearch) + '" placeholder="Batch No, Model Name, Code, Serial Range"></div>' +
+            '<div class="field" style="min-width:160px"><label for="bt-p">Product</label><select id="bt-p"><option value="">All Products</option>' +
+            products.map(function (p) { return '<option value="' + p.id + '"' + (String(batchProdId) === String(p.id) ? ' selected' : '') + '>' + esc(p.name + ' (' + p.code + ')') + '</option>'; }).join('') +
+            '</select></div>' +
+            '<button type="button" class="btn small" id="bt-go">Filter</button>' +
+            '<button type="button" class="btn ghost small" id="bt-reset">Reset</button>' +
+            '</div>' +
+            renderAllBatchesTable(filteredBatches) +
+            '</div>' +
+            '<div class="card"><h3>Latest Generated Serial Numbers (' + serials.length + ')</h3>' +
+            (serials.length ? '<div class="table-wrap"><table><thead><tr><th>Serial No</th><th>Batch</th><th>Product / Model</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+              serials.slice(0, 30).map(function (s) {
+                return '<tr><td class="mono strong">' + esc(s.serial_no) + '</td><td class="mono">' + esc(s.batch_no) + '</td>' +
+                  '<td>' + esc((s.product_name || '—') + (s.model_name ? ' · ' + s.model_name : '')) + '</td>' +
+                  '<td>' + statusBadge(s.status) + '</td>' +
+                  '<td>' + (s.status === 'active' ? '<button type="button" class="btn danger small" data-cans="' + esc(s.serial_no) + '">Cancel</button>' : '—') + '</td></tr>';
+              }).join('') + '</tbody></table></div>' : '<div class="empty small">No serials generated yet.</div>') +
+            '</div>';
+        } else if (!selProd) {
+          // LEVEL 1: ALL PRODUCTS + ALREADY CREATED BATCHES + CENTRE SYNC OVERVIEW + PENDING STOCK REQUESTS
           var prodRows = products.map(function (p) {
             return '<tr>' +
               '<td><b class="mono">' + esc(p.code) + '</b></td>' +
@@ -2044,6 +2256,15 @@
             '<div class="card"><h3>Product Catalogue (' + products.length + ' Products)</h3>' +
             '<div class="table-wrap"><table><thead><tr><th>Code</th><th>Product Name</th><th>Ranges</th><th>Models</th><th>Warranty</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
             prodRows + '</tbody></table></div></div>' +
+            '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">' +
+            '<div><h3 style="margin:0">Already Created Serial Batches (' + batches.length + ')</h3>' +
+            '<div class="sub">Direct overview of generated serial batches — click Open Model to inspect serials or Export OEM XLSX.</div></div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+            '<button type="button" class="btn secondary small" id="inv-view-all-batches">View Full Batches &amp; Serials Tab</button>' +
+            '<button type="button" class="btn small amber" id="inv-quick-batch">+ New Batch</button>' +
+            '</div></div>' +
+            renderAllBatchesTable(batches) +
+            '</div>' +
             '<div class="card"><h3>Service Centre Spare-Part Sync (Good Given vs Defective Accountability)</h3>' +
             '<div class="table-wrap"><table><thead><tr><th>Service Centre</th><th>Good Given to Centre</th><th>Good On Hand at Centre</th><th>Issued to Techs</th><th>Pending Def w/ Tech</th><th>Pending Defective &rarr; Owner</th><th>Defective Received by Owner</th></tr></thead><tbody>' +
             syncRows + '</tbody></table></div></div>' +
@@ -2105,7 +2326,7 @@
             '<div><h3 style="margin:0">Models in ' + esc(selProd.name) + ' &rsaquo; ' + esc(selRange.name) + ' (<span class="mono">' + esc(selRange.code) + '</span>)</h3>' +
             '<div class="sub">Click any Model to manage its quantity-only Spare Parts and Serial Batches.</div></div>' +
             '<button type="button" class="btn small" id="lvl-add-model">+ Add Model in ' + esc(selRange.code) + '</button></div>' +
-            (rangeModels.length ? '<div class="table-wrap"><table><thead><tr><th>Model Code</th><th>Model Name</th><th>Size / Colour</th><th>Last Seq #</th><th>Spare Parts</th><th>Batches</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+            (rangeModels.length ? '<div class="table-wrap"><table><thead><tr><th>Model Code</th><th>Model Name</th><th>Size / Colour</th><th>Last Seq #</th><th>Spare Parts</th><th>Batches</th><th>Finished Stock</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
               rangeModels.map(function (m) {
                 return '<tr><td class="mono strong">' + esc(m.code) + '</td>' +
                   '<td><button type="button" class="btn ghost small" data-pick-model="' + m.id + '" style="font-weight:700;color:var(--navy)">' + esc(m.name) + ' &rsaquo;</button></td>' +
@@ -2113,6 +2334,7 @@
                   '<td class="mono tnum">' + String(m.last_seq || 0).padStart(6, '0') + '</td>' +
                   '<td class="tnum">' + (m.parts_count || 0) + '</td>' +
                   '<td class="tnum">' + (m.batches_count || 0) + '</td>' +
+                  '<td class="tnum"><span class="small">On Hand: <b>' + (m.finished_good_qty || 0) + '</b><div class="sub">Sold: ' + (m.finished_sold_qty || 0) + '</div></span></td>' +
                   '<td>' + statusBadge(m.active ? 'active' : 'inactive') + '</td>' +
                   '<td style="display:flex;gap:6px"><button type="button" class="btn small secondary" data-pick-model="' + m.id + '">Spare Parts &amp; Batches</button>' +
                   '<button type="button" class="btn ghost small" data-toggle-m="' + m.id + '" data-act="' + (m.active ? '0' : '1') + '">' + (m.active ? 'Disable' : 'Enable') + '</button></td></tr>';
@@ -2175,23 +2397,48 @@
 
         body.innerHTML = crumbHtml + actionBarHtml + viewHtml;
 
-        // Breadcrumb clicks
+        // Tab & Breadcrumb clicks
+        body.querySelectorAll('[data-inv-tab]').forEach(function (b) {
+          b.onclick = function () { STATE.invTab = b.dataset.invTab; load(); };
+        });
+        var viewBatchesBtn = body.querySelector('#inv-view-all-batches');
+        if (viewBatchesBtn) viewBatchesBtn.onclick = function () { STATE.invTab = 'batches'; load(); };
+        var btGo = body.querySelector('#bt-go');
+        if (btGo) btGo.onclick = function () {
+          STATE.invBatchSearch = (body.querySelector('#bt-q') || {}).value ? body.querySelector('#bt-q').value.trim() : '';
+          STATE.invBatchProdId = (body.querySelector('#bt-p') || {}).value || '';
+          load();
+        };
+        var btReset = body.querySelector('#bt-reset');
+        if (btReset) btReset.onclick = function () { STATE.invBatchSearch = ''; STATE.invBatchProdId = ''; load(); };
+
         var bcRoot = body.querySelector('#bc-root');
-        if (bcRoot) bcRoot.onclick = function () { STATE.inv = { productId: null, rangeId: null, modelId: null }; load(); };
+        if (bcRoot) bcRoot.onclick = function () { STATE.invTab = 'catalog'; STATE.inv = { productId: null, rangeId: null, modelId: null }; load(); };
         var bcProd = body.querySelector('#bc-prod');
-        if (bcProd) bcProd.onclick = function () { STATE.inv.rangeId = null; STATE.inv.modelId = null; load(); };
+        if (bcProd) bcProd.onclick = function () { STATE.invTab = 'catalog'; STATE.inv.rangeId = null; STATE.inv.modelId = null; load(); };
         var bcRange = body.querySelector('#bc-range');
-        if (bcRange) bcRange.onclick = function () { STATE.inv.modelId = null; load(); };
+        if (bcRange) bcRange.onclick = function () { STATE.invTab = 'catalog'; STATE.inv.modelId = null; load(); };
 
         // Drill-down clicks
         body.querySelectorAll('[data-pick-prod]').forEach(function (b) {
-          b.onclick = function () { STATE.inv = { productId: Number(b.dataset.pickProd), rangeId: null, modelId: null }; load(); };
+          b.onclick = function () { STATE.invTab = 'catalog'; STATE.inv = { productId: Number(b.dataset.pickProd), rangeId: null, modelId: null }; load(); };
         });
         body.querySelectorAll('[data-pick-range]').forEach(function (b) {
-          b.onclick = function () { STATE.inv.rangeId = Number(b.dataset.pickRange); STATE.inv.modelId = null; load(); };
+          b.onclick = function () { STATE.invTab = 'catalog'; STATE.inv.rangeId = Number(b.dataset.pickRange); STATE.inv.modelId = null; load(); };
         });
         body.querySelectorAll('[data-pick-model]').forEach(function (b) {
-          b.onclick = function () { STATE.inv.modelId = Number(b.dataset.pickModel); load(); };
+          b.onclick = function () { STATE.invTab = 'catalog'; STATE.inv.modelId = Number(b.dataset.pickModel); load(); };
+        });
+        body.querySelectorAll('[data-pick-batch-model]').forEach(function (b) {
+          b.onclick = function () {
+            var mid = Number(b.dataset.pickBatchModel);
+            var mod = models.find(function (x) { return x.id === mid; });
+            if (mod) {
+              STATE.invTab = 'catalog';
+              STATE.inv = { productId: mod.product_id, rangeId: mod.range_id || null, modelId: mod.id };
+              load();
+            }
+          };
         });
 
         // Toggles
@@ -2384,6 +2631,11 @@
         body.querySelector('#inv-add-part').onclick = openSparePartModal;
         body.querySelector('#inv-add-batch').onclick = openBatchModal;
 
+        var quickBatchBtn = body.querySelector('#inv-quick-batch');
+        if (quickBatchBtn) quickBatchBtn.onclick = openBatchModal;
+        var btAddBatchBtn = body.querySelector('#bt-add-batch');
+        if (btAddBatchBtn) btAddBatchBtn.onclick = openBatchModal;
+
         var lvlRangeBtn = body.querySelector('#lvl-add-range');
         if (lvlRangeBtn) lvlRangeBtn.onclick = openRangeModal;
         var lvlModelBtn = body.querySelector('#lvl-add-model');
@@ -2571,7 +2823,8 @@
               '<dt>Serial No</dt><dd><b class="mono">' + esc(w.serial_no) + '</b> ' + statusBadge(w.status) + '</dd>' +
               '<dt>Product / Model</dt><dd>' + esc((w.product_name || '—') + ' — ' + (w.model_name || '—')) + '</dd>' +
               '<dt>Customer</dt><dd>' + esc(w.customer_name || '—') + ' · ' + esc(w.customer_mobile || '—') + '</dd>' +
-              '<dt>Dealer &amp; Invoice</dt><dd>' + esc((w.dealer_name || '—') + (w.dealer_city ? ' (' + w.dealer_city + ')' : '')) + ' · Invoice ' + esc(w.invoice_no || '—') + '</dd>' +
+              '<dt>Dealer &amp; Invoice</dt><dd>' + esc((w.dealer_name || '—') + (w.dealer_city ? ' (' + w.dealer_city + ')' : '')) + ' · Customer Inv ' + esc(w.invoice_no || '—') + '</dd>' +
+              (w.sales_invoice_no ? '<dt>Factory Dispatch</dt><dd>Dispatched to <b>' + esc(w.dispatched_dealer_name || w.dealer_name || 'Dealer') + '</b> · Sales Inv <b class="mono">' + esc(w.sales_invoice_no) + '</b></dd>' : '') +
               '<dt>Warranty Dates</dt><dd>Purchased ' + esc(w.purchase_date || '—') + ' · Expires <b>' + esc(w.expiry_date || '—') + '</b>' +
               (w.motor_expiry_date ? ' (Motor: ' + esc(w.motor_expiry_date) + ')' : '') + '</dd>' +
               '<dt>Verification</dt><dd>' + (w.manual_verified ? badge('Verified by ' + (w.manual_verified_by || 'Owner'), 'green') : badge('Pending Owner Review', 'amber')) + '</dd>' +
@@ -2951,14 +3204,16 @@
     function openAddPinModal(centre, centres, onDone) {
       var m = openModal('Add Serviceable PIN(s) — ' + centre.name,
         '<div class="field"><label for="cp-pins">PIN Code(s) * (6-digit, comma or space separated)</label><input id="cp-pins" type="text" placeholder="e.g. 413001, 413002"></div>' +
+        '<div class="mb" id="cp-pins-note"></div>' +
         '<div class="field"><label for="cp-band">Distance Band &amp; SLA / Payout *</label><select id="cp-band">' +
-        '<option value="local">Local (72h SLA · Rs.180 payout)</option>' +
-        '<option value="outside">Outside (96h SLA · Rs.300 payout)</option>' +
-        '<option value="far">Far (96h SLA · Rs.300 payout)</option>' +
+        '<option value="local">Local (48h SLA · Rs.180 payout)</option>' +
+        '<option value="outside">Outside (72h SLA · Rs.300 payout)</option>' +
+        '<option value="far">Far (72h SLA · Rs.300 payout)</option>' +
         '</select></div>' +
         '<label class="checkbox-row field"><input id="cp-move" type="checkbox"> <span>Move PIN(s) to <b>' + esc(centre.name) + '</b> if already assigned to another centre (syncs open complaints automatically)</span></label>' +
         '<div class="modal-actions"><button type="button" class="btn" id="cp-go">Save PIN(s) &amp; Sync Queue</button></div>'
       );
+      bindMultiPinPreview(m.querySelector('#cp-pins'), m.querySelector('#cp-pins-note'));
       m.querySelector('#cp-go').onclick = async function () {
         try {
           var res = await Api.post('/api/v1/centres/' + centre.id + '/pins', {
@@ -3046,13 +3301,15 @@
           '<h3 style="margin:0">Serviceable PIN Codes (' + cePins.length + ')</h3>' +
           '<button type="button" class="btn small" id="ce-add-pin-2">+ Add PIN(s) to Centre</button></div>' +
           (cePins.length
-            ? '<div class="table-wrap"><table><thead><tr><th>PIN Code</th><th>Distance Band</th><th>Open Complaints</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+            ? '<div class="table-wrap"><table><thead><tr><th>PIN Code</th><th>Location (City / Taluka / District / State)</th><th>Distance Band</th><th>Open Complaints</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
               cePins.map(function (p) {
+                var pinLoc = [p.city, p.taluka ? 'Taluka ' + p.taluka : '', p.district, p.state, 'India'].filter(Boolean).join(', ');
                 return '<tr><td class="mono strong">' + esc(p.pin_code) + '</td>' +
+                  '<td class="small">' + esc(pinLoc || '—') + '</td>' +
                   '<td><select aria-label="Distance band for PIN ' + esc(p.pin_code) + '" data-pin-band="' + p.id + '" style="width:auto;padding:5px 8px;font-size:12.5px">' +
-                  '<option value="local"' + (p.distance_band === 'local' ? ' selected' : '') + '>Local (72h / Rs.180)</option>' +
-                  '<option value="outside"' + (p.distance_band === 'outside' ? ' selected' : '') + '>Outside (96h / Rs.300)</option>' +
-                  '<option value="far"' + (p.distance_band === 'far' ? ' selected' : '') + '>Far (96h / Rs.300)</option>' +
+                  '<option value="local"' + (p.distance_band === 'local' ? ' selected' : '') + '>Local (48h / Rs.180)</option>' +
+                  '<option value="outside"' + (p.distance_band === 'outside' ? ' selected' : '') + '>Outside (72h / Rs.300)</option>' +
+                  '<option value="far"' + (p.distance_band === 'far' ? ' selected' : '') + '>Far (72h / Rs.300)</option>' +
                   '</select></td>' +
                   '<td class="tnum">' + (p.open_complaints_count || 0) + '</td>' +
                   '<td>' + statusBadge(p.active ? 'active' : 'inactive') + '</td>' +
@@ -3110,9 +3367,9 @@
               otherCentres.map(function (oc) { return '<option value="' + oc.id + '">' + esc(oc.name + ' (' + (oc.city || '') + ')') + '</option>'; }).join('') +
               '</select></div>' +
               '<div class="field"><label for="mp-band">Distance Band *</label><select id="mp-band">' +
-              '<option value="local"' + (btn.dataset.pinBandVal === 'local' ? ' selected' : '') + '>Local (72h / Rs.180)</option>' +
-              '<option value="outside"' + (btn.dataset.pinBandVal === 'outside' ? ' selected' : '') + '>Outside (96h / Rs.300)</option>' +
-              '<option value="far"' + (btn.dataset.pinBandVal === 'far' ? ' selected' : '') + '>Far (96h / Rs.300)</option>' +
+              '<option value="local"' + (btn.dataset.pinBandVal === 'local' ? ' selected' : '') + '>Local (48h / Rs.180)</option>' +
+              '<option value="outside"' + (btn.dataset.pinBandVal === 'outside' ? ' selected' : '') + '>Outside (72h / Rs.300)</option>' +
+              '<option value="far"' + (btn.dataset.pinBandVal === 'far' ? ' selected' : '') + '>Far (72h / Rs.300)</option>' +
               '</select></div>' +
               '<div class="modal-actions"><button type="button" class="btn" id="mp-go">Move PIN &amp; Sync Complaints</button></div>'
             );
@@ -3182,22 +3439,31 @@
       body.querySelector('#c-add').onclick = function () {
         var m = openModal('Add Service Centre, PINs & Login Credentials',
           '<div class="form-row"><div class="field"><label>Centre Name *</label><input id="nc-n" placeholder="e.g. Nagpur Service Centre"></div><div class="field"><label>Centre PIN Code</label><input id="nc-p" maxlength="6" placeholder="440001"></div></div>' +
-          '<div class="form-row cols-3"><div class="field"><label>City *</label><input id="nc-c"></div><div class="field"><label>District</label><input id="nc-d"></div><div class="field"><label>Centre Mobile</label><input id="nc-m"></div></div>' +
+          '<div class="form-row cols-4" style="grid-template-columns:repeat(4,1fr)"><div class="field"><label>City *</label><input id="nc-c"></div><div class="field"><label>Taluka</label><input id="nc-tal" placeholder="Auto-filled"></div><div class="field"><label>District</label><input id="nc-d"></div><div class="field"><label>State</label><input id="nc-st" value="Maharashtra"></div></div>' +
           '<div class="small muted mb" id="nc-pin-note"></div>' +
-          '<div class="form-row"><div class="field"><label>Initial Serviceable PIN(s) (Optional)</label><input id="nc-pins" placeholder="e.g. 440001, 440002"></div><div class="field"><label>PIN Distance Band</label><select id="nc-band"><option value="local">Local (72h / Rs.180)</option><option value="outside">Outside (96h / Rs.300)</option><option value="far">Far (96h / Rs.300)</option></select></div></div>' +
+          '<div class="form-row"><div class="field"><label>Centre Mobile</label><input id="nc-m"></div><div class="field"><label>PIN Distance Band</label><select id="nc-band"><option value="local">Local (48h / Rs.180)</option><option value="outside">Outside (72h / Rs.300)</option><option value="far">Far (72h / Rs.300)</option></select></div></div>' +
+          '<div class="field"><label>Initial Serviceable PIN(s) (Optional)</label><input id="nc-pins" placeholder="e.g. 440001, 440002"></div>' +
+          '<div class="mb" id="nc-pins-note"></div>' +
           '<fieldset><legend>Centre Manager Login Credentials</legend>' +
           '<div class="form-row"><div class="field"><label>Admin Name</label><input id="nc-an" placeholder="e.g. Nagpur Centre Admin"></div><div class="field"><label>User ID (Optional)</label><input id="nc-auc" placeholder="Auto e.g. LUM-SC-003"></div></div>' +
           '<div class="form-row"><div class="field"><label>Login Email ID *</label><input id="nc-ae" type="email" placeholder="centre.nagpur@lumovir.com"></div><div class="field"><label>Set Password (min 6 chars) *</label><input id="nc-apw" type="password" placeholder="Assign login password"></div></div>' +
           '</fieldset>' +
           '<div class="modal-actions"><button type="button" class="btn" id="nc-go">Create Centre, PINs &amp; Credentials</button></div>'
         );
-        bindPinAutofill(m.querySelector('#nc-p'), { city: m.querySelector('#nc-c'), district: m.querySelector('#nc-d') }, m.querySelector('#nc-pin-note'));
+        bindPinAutofill(m.querySelector('#nc-p'), {
+          city: m.querySelector('#nc-c'),
+          taluka: m.querySelector('#nc-tal'),
+          district: m.querySelector('#nc-d'),
+          state: m.querySelector('#nc-st')
+        }, m.querySelector('#nc-pin-note'));
+        bindMultiPinPreview(m.querySelector('#nc-pins'), m.querySelector('#nc-pins-note'));
         m.querySelector('#nc-go').onclick = async function () {
           try {
             var created = await Api.post('/api/v1/centres', {
               name: m.querySelector('#nc-n').value,
               city: m.querySelector('#nc-c').value,
               district: m.querySelector('#nc-d').value,
+              state: m.querySelector('#nc-st').value.trim() || 'Maharashtra',
               pin_code: m.querySelector('#nc-p').value,
               pin_codes: m.querySelector('#nc-pins').value.trim(),
               distance_band: m.querySelector('#nc-band').value,
@@ -3227,13 +3493,18 @@
 
       body.querySelector('#dl-add').onclick = function () {
         var m = openModal('Add Dealer',
-          '<div class="form-row"><div class="field"><label>Dealer Name *</label><input id="nd-n"></div><div class="field"><label>PIN Code</label><input id="nd-p" maxlength="6" placeholder="Auto-fills City & District"></div></div>' +
-          '<div class="form-row cols-3"><div class="field"><label>City *</label><input id="nd-c"></div><div class="field"><label>District</label><input id="nd-d"></div><div class="field"><label>State</label><input id="nd-st"></div></div>' +
+          '<div class="form-row"><div class="field"><label>Dealer Name *</label><input id="nd-n"></div><div class="field"><label>PIN Code</label><input id="nd-p" maxlength="6" placeholder="Auto-fills City, Taluka, District & State"></div></div>' +
+          '<div class="form-row cols-4" style="grid-template-columns:repeat(4,1fr)"><div class="field"><label>City *</label><input id="nd-c"></div><div class="field"><label>Taluka</label><input id="nd-tal" placeholder="Auto-filled"></div><div class="field"><label>District</label><input id="nd-d"></div><div class="field"><label>State</label><input id="nd-st"></div></div>' +
           '<div class="small muted mb" id="nd-pin-note"></div>' +
           '<div class="form-row"><div class="field"><label>Mobile</label><input id="nd-m"></div><div class="field"><label>Shop Name</label><input id="nd-sh"></div></div>' +
           '<div class="modal-actions"><button type="button" class="btn" id="nd-go">Save Dealer</button></div>'
         );
-        bindPinAutofill(m.querySelector('#nd-p'), { city: m.querySelector('#nd-c'), district: m.querySelector('#nd-d'), state: m.querySelector('#nd-st') }, m.querySelector('#nd-pin-note'));
+        bindPinAutofill(m.querySelector('#nd-p'), {
+          city: m.querySelector('#nd-c'),
+          taluka: m.querySelector('#nd-tal'),
+          district: m.querySelector('#nd-d'),
+          state: m.querySelector('#nd-st')
+        }, m.querySelector('#nd-pin-note'));
         m.querySelector('#nd-go').onclick = async function () {
           try {
             await Api.post('/api/v1/dealers', {
@@ -3840,8 +4111,8 @@
       '<button type="button" class="btn small" id="s-save">Save Settings</button></div>' +
       '<div class="card" style="margin-bottom:0"><h3>Operational SLA, Payout &amp; Auth Policy</h3>' +
       '<dl class="kv mt">' +
-      '<dt>Local PIN SLA &amp; Payout</dt><dd class="tnum"><b>72h</b> SLA · <b>Rs. 180</b> branch settlement</dd>' +
-      '<dt>Outside / Far PIN</dt><dd class="tnum"><b>96h</b> SLA · <b>Rs. 300</b> branch settlement</dd>' +
+      '<dt>Local PIN SLA &amp; Payout</dt><dd class="tnum"><b>48h</b> SLA · <b>Rs. 180</b> branch settlement</dd>' +
+      '<dt>Outside / Far PIN</dt><dd class="tnum"><b>72h</b> SLA · <b>Rs. 300</b> branch settlement</dd>' +
       '<dt>Happy Code Lock</dt><dd class="tnum"><b>3 attempts</b> max · 30 min lockout &amp; Owner alert</dd>' +
       '<dt>Staff Authentication</dt><dd>Role + User ID/Email + Bcrypt Password (<a href="#/app/users">Manage Staff</a>)</dd>' +
       '<dt>Centre Rating Weights</dt><dd class="tnum">Feedback 40% · SLA 25% · Backlog 20% · Defective Return 15%</dd>' +
@@ -3914,16 +4185,18 @@
         '</tbody></table></div></div>' +
         '<div class="card" style="margin-bottom:0"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:10px"><h3 style="margin:0">Branch Serviceable PINs (' + centrePins.length + ')</h3>' +
         '<button type="button" class="btn small" id="cm-add-pin">+ Add PIN(s)</button></div>' +
-        '<div class="table-wrap"><table><thead><tr><th>PIN Code</th><th>Distance Band</th><th>Open Jobs</th><th>Action</th></tr></thead><tbody>' +
+        '<div class="table-wrap"><table><thead><tr><th>PIN Code</th><th>Location (City / Taluka / State)</th><th>Distance Band</th><th>Open Jobs</th><th>Action</th></tr></thead><tbody>' +
         (centrePins.length ? centrePins.map(function (p) {
+          var pinLoc = [p.city, p.taluka ? 'Taluka ' + p.taluka : '', p.district, p.state, 'India'].filter(Boolean).join(', ');
           return '<tr><td class="mono strong">' + esc(p.pin_code) + '</td>' +
+            '<td class="small">' + esc(pinLoc || '—') + '</td>' +
             '<td><select aria-label="Distance band for PIN ' + esc(p.pin_code) + '" data-cmpin-band="' + p.id + '" style="width:auto;padding:4px 7px;font-size:12px">' +
-            '<option value="local"' + (p.distance_band === 'local' ? ' selected' : '') + '>Local (Rs.180)</option>' +
-            '<option value="outside"' + (p.distance_band === 'outside' ? ' selected' : '') + '>Outside (Rs.300)</option>' +
-            '<option value="far"' + (p.distance_band === 'far' ? ' selected' : '') + '>Far (Rs.300)</option></select></td>' +
+            '<option value="local"' + (p.distance_band === 'local' ? ' selected' : '') + '>Local (48h / Rs.180)</option>' +
+            '<option value="outside"' + (p.distance_band === 'outside' ? ' selected' : '') + '>Outside (72h / Rs.300)</option>' +
+            '<option value="far"' + (p.distance_band === 'far' ? ' selected' : '') + '>Far (72h / Rs.300)</option></select></td>' +
             '<td class="tnum">' + (p.open_complaints_count || 0) + '</td>' +
             '<td><button type="button" class="btn danger small" data-cmpin-del="' + p.id + '" data-cmpin-code="' + esc(p.pin_code) + '">Delete</button></td></tr>';
-        }).join('') : '<tr><td colspan="4"><div class="empty small">No PINs mapped to this branch yet.</div></td></tr>') +
+        }).join('') : '<tr><td colspan="5"><div class="empty small">No PINs mapped to this branch yet.</div></td></tr>') +
         '</tbody></table></div></div></div>' +
         '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:10px"><h3 style="margin:0">Branch Stock &amp; Requests</h3>' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn small" id="cm-req-stock">+ Request Good</button><button type="button" class="btn small secondary" id="cm-issue-tech">Issue to Tech</button><button type="button" class="btn small amber" id="cm-ret-owner">Return Defective</button></div></div>' +
@@ -3976,9 +4249,11 @@
       if (cmAddPinBtn) cmAddPinBtn.onclick = function () {
         var m = openModal('Add Branch PIN Code(s)',
           '<div class="field"><label for="cmp-pins">6-Digit PIN Code(s) *</label><input id="cmp-pins" placeholder="e.g. 411005, 411006"></div>' +
-          '<div class="field"><label for="cmp-band">Distance Band *</label><select id="cmp-band"><option value="local">Local (72h / Rs.180)</option><option value="outside">Outside (96h / Rs.300)</option><option value="far">Far (96h / Rs.300)</option></select></div>' +
+          '<div class="mb" id="cmp-pins-note"></div>' +
+          '<div class="field"><label for="cmp-band">Distance Band *</label><select id="cmp-band"><option value="local">Local (48h / Rs.180)</option><option value="outside">Outside (72h / Rs.300)</option><option value="far">Far (72h / Rs.300)</option></select></div>' +
           '<div class="modal-actions"><button type="button" class="btn" id="cmp-go">Save Branch PIN(s)</button></div>'
         );
+        bindMultiPinPreview(m.querySelector('#cmp-pins'), m.querySelector('#cmp-pins-note'));
         m.querySelector('#cmp-go').onclick = async function () {
           try {
             var res = await Api.post('/api/v1/centre/pins', {
@@ -4235,6 +4510,1179 @@
     load();
   }
 
+  // ---------- 18. PURCHASE & VENDORS + SALES & INVOICES + CENTRE OWNER INVOICES ----------
+  function fmtRs(n) {
+    return 'Rs. ' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  function payBadge(st) {
+    if (st === 'paid') return badge('Paid', 'green');
+    if (st === 'partial') return badge('Partial', 'amber');
+    return badge('Unpaid', 'red');
+  }
+  function gstBreakdownText(row) {
+    if (!row || row.gst_type === 'none' || !row.gst_total) return 'No GST';
+    if (row.gst_type === 'igst') return 'IGST ' + fmtRs(row.igst_amount);
+    return 'CGST ' + fmtRs(row.cgst_amount) + ' + SGST ' + fmtRs(row.sgst_amount);
+  }
+  function renderAttachmentBox(url, title) {
+    var s = String(url || '').trim();
+    if (!s) return '<span class="muted">No bill attachment uploaded</span>';
+    if (/^data:application\/pdf/i.test(s) || /\.pdf(\?|$)/i.test(s)) {
+      return '<a class="btn secondary small" href="' + esc(mediaSrc(s)) + '" download="' + esc((title || 'bill') + '.pdf') + '">Download Uploaded PDF</a>';
+    }
+    return renderMediaPreview(s, title || 'Supplier Bill');
+  }
+
+  function openVendorModal(existing, onSaved) {
+    var isEdit = Boolean(existing && existing.id);
+    var v = existing || {};
+    var m = openModal(isEdit ? ('Edit Vendor — ' + v.name) : 'Add New Vendor / Supplier',
+      '<div class="form-row">' +
+      '<div class="field"><label for="vn-nm">Vendor / Company Name *</label><input id="vn-nm" value="' + esc(v.name || '') + '" placeholder="e.g. Apex Copper Windings Pvt Ltd"></div>' +
+      '<div class="field"><label for="vn-gst">GSTIN</label><input id="vn-gst" maxlength="15" value="' + esc(v.gstin || '') + '" placeholder="27AABCA1234D1Z5" style="text-transform:uppercase"></div>' +
+      '</div>' +
+      '<div class="form-row cols-3">' +
+      '<div class="field"><label for="vn-cp">Contact Person</label><input id="vn-cp" value="' + esc(v.contact_person || '') + '" placeholder="Full Name"></div>' +
+      '<div class="field"><label for="vn-mb">Mobile</label><input id="vn-mb" type="tel" value="' + esc(v.mobile || '') + '" placeholder="98XXXXXXXX"></div>' +
+      '<div class="field"><label for="vn-em">Email</label><input id="vn-em" type="email" value="' + esc(v.email || '') + '" placeholder="billing@vendor.com"></div>' +
+      '</div>' +
+      '<div class="form-row cols-3">' +
+      '<div class="field"><label for="vn-pin">6-Digit PIN Code</label><input id="vn-pin" maxlength="6" value="' + esc(v.pin_code || '') + '" placeholder="411026"></div>' +
+      '<div class="field"><label for="vn-ct">City / Town</label><input id="vn-ct" value="' + esc(v.city || '') + '" placeholder="Auto-filled by PIN"></div>' +
+      '<div class="field"><label for="vn-tal">Taluka / Tehsil</label><input id="vn-tal" value="' + esc(v.taluka || '') + '" placeholder="Auto-filled by PIN"></div>' +
+      '</div>' +
+      '<div class="form-row">' +
+      '<div class="field"><label for="vn-dist">District</label><input id="vn-dist" value="' + esc(v.district || '') + '" placeholder="Auto-filled by PIN"></div>' +
+      '<div class="field"><label for="vn-st">State</label><input id="vn-st" value="' + esc(v.state || 'Maharashtra') + '"></div>' +
+      '</div>' +
+      '<div class="field"><label for="vn-addr">Address</label><input id="vn-addr" value="' + esc(v.address || '') + '" placeholder="Industrial Estate / Plot / Street"></div>' +
+      '<div class="small muted mb" id="vn-pin-note"></div>' +
+      '<div class="modal-actions"><button type="button" class="btn" id="vn-go">' + (isEdit ? 'Save Changes' : 'Save Vendor') + '</button></div>',
+      true
+    );
+    bindPinAutofill(m.querySelector('#vn-pin'), {
+      city: m.querySelector('#vn-ct'),
+      taluka: m.querySelector('#vn-tal'),
+      district: m.querySelector('#vn-dist'),
+      state: m.querySelector('#vn-st')
+    }, m.querySelector('#vn-pin-note'));
+
+    m.querySelector('#vn-go').onclick = async function () {
+      var payload = {
+        name: m.querySelector('#vn-nm').value.trim(),
+        gstin: m.querySelector('#vn-gst').value.trim().toUpperCase() || null,
+        contact_person: m.querySelector('#vn-cp').value.trim() || null,
+        mobile: m.querySelector('#vn-mb').value.trim() || null,
+        email: m.querySelector('#vn-em').value.trim() || null,
+        pin_code: m.querySelector('#vn-pin').value.trim() || null,
+        city: m.querySelector('#vn-ct').value.trim() || null,
+        taluka: m.querySelector('#vn-tal').value.trim() || null,
+        district: m.querySelector('#vn-dist').value.trim() || null,
+        state: m.querySelector('#vn-st').value.trim() || null,
+        address: m.querySelector('#vn-addr').value.trim() || null
+      };
+      if (!payload.name) { toast('Vendor name is required', 'error'); return; }
+      try {
+        var saved = isEdit
+          ? await Api.put('/api/v1/vendors/' + v.id, payload)
+          : await Api.post('/api/v1/vendors', payload);
+        toast(isEdit ? 'Vendor updated' : ('Vendor added: ' + saved.name), 'success');
+        closeModal();
+        if (onSaved) onSaved(saved);
+      } catch (e) { toast(e.message, 'error'); }
+    };
+  }
+
+  async function openPurchaseDetailModal(id, onUpdated) {
+    try {
+      var bill = await Api.get('/api/v1/purchases/' + id);
+      var itemRows = (bill.items || []).map(function (it, idx) {
+        var title = it.item_type === 'part'
+          ? (esc(it.part_name || 'Spare Part') + '<div class="sub">' + esc([it.product_name, it.range_name, it.model_name].filter(Boolean).join(' › ')) + '</div>')
+          : (esc(it.model_name || it.model_code || 'Finished Unit') + '<div class="sub">' + esc([it.product_name, it.range_name].filter(Boolean).join(' › ')) + (it.batch_no ? ' · ' + badge('Batch ' + it.batch_no, 'green') : '') + '</div>');
+        return '<tr><td class="tnum">' + (idx + 1) + '</td>' +
+          '<td>' + badge(it.item_type === 'part' ? 'Spare Part' : 'Finished Unit', it.item_type === 'part' ? 'grey' : 'navy') + '</td>' +
+          '<td>' + title + '</td>' +
+          '<td class="tnum">' + it.qty + '</td>' +
+          '<td class="tnum">' + fmtRs(it.rate) + '</td>' +
+          '<td class="tnum">' + it.gst_percent + '% (' + fmtRs(it.gst_amount) + ')</td>' +
+          '<td class="tnum strong">' + fmtRs(it.line_total) + '</td></tr>';
+      }).join('');
+
+      var payRows = (bill.payments || []).length ? '<div class="table-wrap mb"><table><thead><tr><th>Date</th><th>Mode</th><th>Ref / UTR</th><th>Recorded By</th><th>Amount</th></tr></thead><tbody>' +
+        bill.payments.map(function (p) {
+          return '<tr><td>' + esc(p.paid_at) + '</td><td>' + esc(p.mode) + '</td><td class="mono">' + esc(p.reference_id || '—') + '</td><td>' + esc(p.recorded_by || '—') + '</td><td class="tnum strong">' + fmtRs(p.amount) + '</td></tr>';
+        }).join('') + '</tbody></table></div>' : '<div class="small muted mb">No payments recorded yet on this purchase bill.</div>';
+
+      var payFormHtml = bill.balance_due > 0.01
+        ? '<div class="card" style="background:#F8FAFC;margin-bottom:0">' +
+          '<h4 style="margin-bottom:8px">Record Partial / Full Payment (Balance Due: ' + fmtRs(bill.balance_due) + ')</h4>' +
+          '<div class="form-row cols-3">' +
+          '<div class="field"><label for="pp-amt">Amount (Rs.) *</label><input id="pp-amt" type="number" step="0.01" min="0.01" max="' + bill.balance_due.toFixed(2) + '" value="' + bill.balance_due.toFixed(2) + '"></div>' +
+          '<div class="field"><label for="pp-mode">Mode *</label><select id="pp-mode"><option value="NEFT">NEFT</option><option value="UPI">UPI</option><option value="RTGS">RTGS</option><option value="Bank Transfer">Bank Transfer</option><option value="Cheque">Cheque</option><option value="Cash">Cash</option></select></div>' +
+          '<div class="field"><label for="pp-date">Payment Date</label><input id="pp-date" type="date" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
+          '</div><div class="form-row">' +
+          '<div class="field"><label for="pp-ref">UTR / Reference No</label><input id="pp-ref" placeholder="UTR / Cheque / Receipt No"></div>' +
+          '<div class="field"><label for="pp-note">Note (Optional)</label><input id="pp-note" placeholder="Advance / Final settlement"></div>' +
+          '</div><button type="button" class="btn small" id="pp-go">Record Vendor Payment</button></div>'
+        : '<div class="callout" style="margin-bottom:0"><b>Fully Paid:</b> Full amount of ' + fmtRs(bill.grand_total) + ' has been settled against this purchase bill.</div>';
+
+      var m = openModal('Purchase Bill — ' + bill.purchase_no,
+        '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">' +
+        '<div>' + payBadge(bill.payment_status) + ' <span class="small muted">Bill Date: ' + esc(bill.bill_date) + (bill.supplier_bill_no ? ' · Supplier Bill: <b class="mono">' + esc(bill.supplier_bill_no) + '</b>' : '') + '</span></div>' +
+        '<button type="button" class="btn secondary small" id="pb-pdf">Download Purchase Bill PDF</button>' +
+        '</div>' +
+        '<dl class="kv mb">' +
+        '<dt>Vendor</dt><dd><b>' + esc(bill.vendor_name) + '</b>' + (bill.vendor_gstin ? ' · GSTIN <span class="mono">' + esc(bill.vendor_gstin) + '</span>' : '') + '</dd>' +
+        '<dt>Contact &amp; Address</dt><dd>' + esc([bill.vendor_mobile, bill.vendor_city, bill.vendor_address].filter(Boolean).join(' · ') || '—') + '</dd>' +
+        '<dt>Bill Attachment</dt><dd>' + renderAttachmentBox(bill.attachment_url, bill.purchase_no) + '</dd>' +
+        (bill.notes ? '<dt>Notes</dt><dd>' + esc(bill.notes) + '</dd>' : '') +
+        '</dl>' +
+        '<div class="table-wrap mb"><table><thead><tr><th>#</th><th>Type</th><th>Item / Model</th><th>Qty</th><th>Rate</th><th>GST</th><th>Line Total</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>' +
+        '<div class="inv-totals-box">' +
+        '<div class="tot-item"><div class="tot-lbl">Taxable Subtotal</div><div class="tot-val">' + fmtRs(bill.subtotal) + '</div><div class="small muted">' + esc(gstBreakdownText(bill)) + '</div></div>' +
+        '<div class="tot-item"><div class="tot-lbl">Grand Total (Incl. GST)</div><div class="tot-val" style="color:var(--navy)">' + fmtRs(bill.grand_total) + '</div></div>' +
+        '<div class="tot-item"><div class="tot-lbl">Paid / Balance Payable</div><div class="tot-val" style="color:' + (bill.balance_due > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(bill.balance_due) + '</div><div class="small muted">Paid: ' + fmtRs(bill.paid_amount) + '</div></div>' +
+        '</div>' +
+        '<h4>Payment History</h4>' + payRows + payFormHtml,
+        true
+      );
+
+      m.querySelector('#pb-pdf').onclick = function () {
+        Api.download('/api/v1/purchases/' + bill.id + '/pdf', null, bill.purchase_no + '.pdf')
+          .then(function () { toast('Purchase Bill PDF downloaded', 'success'); })
+          .catch(function (e) { toast(e.message, 'error'); });
+      };
+      var payBtn = m.querySelector('#pp-go');
+      if (payBtn) {
+        payBtn.onclick = async function () {
+          try {
+            await Api.post('/api/v1/purchases/' + bill.id + '/payments', {
+              amount: Number(m.querySelector('#pp-amt').value),
+              mode: m.querySelector('#pp-mode').value,
+              paid_at: m.querySelector('#pp-date').value,
+              reference_id: m.querySelector('#pp-ref').value.trim() || null,
+              note: m.querySelector('#pp-note').value.trim() || null
+            });
+            toast('Vendor payment recorded', 'success');
+            if (onUpdated) onUpdated();
+            openPurchaseDetailModal(bill.id, onUpdated);
+          } catch (e) { toast(e.message, 'error'); }
+        };
+      }
+    } catch (e) { toast(e.message || 'Unable to load purchase bill', 'error'); }
+  }
+
+  async function openSalesDetailModal(id, options) {
+    var opts = options || {};
+    var readOnly = Boolean(opts.readOnly);
+    try {
+      var inv = await Api.get('/api/v1/sales/' + id);
+      var itemRows = (inv.items || []).map(function (it, idx) {
+        var serials = Array.isArray(it.serial_nos) ? it.serial_nos : [];
+        var serialLine = '';
+        if (it.batch_no || serials.length) {
+          var previewSerials = serials.length <= 5 ? serials.join(', ') : (serials.slice(0, 3).join(', ') + ' … ' + serials[serials.length - 1] + ' (' + serials.length + ' units)');
+          serialLine = '<div class="sub">' + (it.batch_no ? badge('Batch ' + it.batch_no, 'green') + ' ' : '') + (previewSerials ? '<span class="mono">' + esc(previewSerials) + '</span>' : '') + '</div>';
+        }
+        var title = it.item_type === 'part'
+          ? (esc(it.part_name || 'Spare Part') + '<div class="sub">' + esc([it.product_name, it.range_name, it.model_name].filter(Boolean).join(' › ')) + (it.credit_centre_stock ? ' · Credited to Centre Good Stock' : '') + '</div>')
+          : (esc(it.model_name || it.model_code || 'Finished Unit') + '<div class="sub">' + esc([it.product_name, it.range_name].filter(Boolean).join(' › ')) + '</div>' + serialLine);
+        return '<tr><td class="tnum">' + (idx + 1) + '</td>' +
+          '<td>' + badge(it.item_type === 'part' ? 'Spare Part' : 'Finished Unit', it.item_type === 'part' ? 'grey' : 'navy') + '</td>' +
+          '<td>' + title + '</td>' +
+          '<td class="tnum">' + it.qty + '</td>' +
+          '<td class="tnum">' + fmtRs(it.rate) + '</td>' +
+          '<td class="tnum">' + it.gst_percent + '% (' + fmtRs(it.gst_amount) + ')</td>' +
+          '<td class="tnum strong">' + fmtRs(it.line_total) + '</td></tr>';
+      }).join('');
+
+      var payRows = (inv.payments || []).length ? '<div class="table-wrap mb"><table><thead><tr><th>Date</th><th>Mode</th><th>Ref / UTR</th><th>Recorded By</th><th>Amount</th></tr></thead><tbody>' +
+        inv.payments.map(function (p) {
+          return '<tr><td>' + esc(p.paid_at) + '</td><td>' + esc(p.mode) + '</td><td class="mono">' + esc(p.reference_id || '—') + '</td><td>' + esc(p.recorded_by || '—') + '</td><td class="tnum strong">' + fmtRs(p.amount) + '</td></tr>';
+        }).join('') + '</tbody></table></div>' : '<div class="small muted mb">No payment receipts recorded yet on this invoice.</div>';
+
+      var payFormHtml = '';
+      if (!readOnly) {
+        payFormHtml = inv.balance_due > 0.01
+          ? '<div class="card" style="background:#F8FAFC;margin-bottom:0">' +
+            '<h4 style="margin-bottom:8px">Record Partial / Full Receipt (Balance Due: ' + fmtRs(inv.balance_due) + ')</h4>' +
+            '<div class="form-row cols-3">' +
+            '<div class="field"><label for="sp-amt">Amount Received (Rs.) *</label><input id="sp-amt" type="number" step="0.01" min="0.01" max="' + inv.balance_due.toFixed(2) + '" value="' + inv.balance_due.toFixed(2) + '"></div>' +
+            '<div class="field"><label for="sp-mode">Mode *</label><select id="sp-mode"><option value="NEFT">NEFT</option><option value="UPI">UPI</option><option value="RTGS">RTGS</option><option value="Bank Transfer">Bank Transfer</option><option value="Cheque">Cheque</option><option value="Cash">Cash</option></select></div>' +
+            '<div class="field"><label for="sp-date">Receipt Date</label><input id="sp-date" type="date" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
+            '</div><div class="form-row">' +
+            '<div class="field"><label for="sp-ref">UTR / Reference No</label><input id="sp-ref" placeholder="UTR / Cheque / Receipt No"></div>' +
+            '<div class="field"><label for="sp-note">Note (Optional)</label><input id="sp-note" placeholder="Installment / Final balance"></div>' +
+            '</div><button type="button" class="btn small" id="sp-go">Record Payment Receipt</button></div>'
+          : '<div class="callout" style="margin-bottom:0"><b>Fully Collected:</b> Full invoice amount of ' + fmtRs(inv.grand_total) + ' has been received.</div>';
+      }
+
+      var m = openModal('Tax Invoice — ' + inv.invoice_no,
+        '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">' +
+        '<div>' + payBadge(inv.payment_status) + ' ' + badge(inv.buyer_type === 'centre' ? 'Service Centre' : inv.buyer_type === 'dealer' ? 'Dealer' : 'Direct Buyer', 'grey') +
+        ' <span class="small muted">Date: ' + esc(inv.invoice_date) + '</span></div>' +
+        '<button type="button" class="btn secondary small" id="si-pdf">Download Tax Invoice PDF</button>' +
+        '</div>' +
+        '<dl class="kv mb">' +
+        '<dt>Billed To</dt><dd><b>' + esc(inv.buyer_name) + '</b>' + (inv.buyer_gstin ? ' · GSTIN <span class="mono">' + esc(inv.buyer_gstin) + '</span>' : '') + '</dd>' +
+        '<dt>Contact &amp; Address</dt><dd>' + esc([inv.buyer_mobile, inv.buyer_address].filter(Boolean).join(' · ') || '—') + '</dd>' +
+        (inv.notes ? '<dt>Notes</dt><dd>' + esc(inv.notes) + '</dd>' : '') +
+        '</dl>' +
+        '<div class="table-wrap mb"><table><thead><tr><th>#</th><th>Type</th><th>Item / Serials</th><th>Qty</th><th>Rate</th><th>GST</th><th>Line Total</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>' +
+        '<div class="inv-totals-box">' +
+        '<div class="tot-item"><div class="tot-lbl">Taxable Subtotal</div><div class="tot-val">' + fmtRs(inv.subtotal) + '</div><div class="small muted">' + esc(gstBreakdownText(inv)) + '</div></div>' +
+        '<div class="tot-item"><div class="tot-lbl">Grand Total (Incl. GST)</div><div class="tot-val" style="color:var(--navy)">' + fmtRs(inv.grand_total) + '</div></div>' +
+        '<div class="tot-item"><div class="tot-lbl">Collected / Balance Due</div><div class="tot-val" style="color:' + (inv.balance_due > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(inv.balance_due) + '</div><div class="small muted">Collected: ' + fmtRs(inv.paid_amount) + '</div></div>' +
+        '</div>' +
+        '<h4>Payment History</h4>' + payRows + payFormHtml,
+        true
+      );
+
+      m.querySelector('#si-pdf').onclick = function () {
+        Api.download('/api/v1/sales/' + inv.id + '/pdf', null, inv.invoice_no + '.pdf')
+          .then(function () { toast('Tax Invoice PDF downloaded', 'success'); })
+          .catch(function (e) { toast(e.message, 'error'); });
+      };
+      var payBtn = m.querySelector('#sp-go');
+      if (payBtn) {
+        payBtn.onclick = async function () {
+          try {
+            await Api.post('/api/v1/sales/' + inv.id + '/payments', {
+              amount: Number(m.querySelector('#sp-amt').value),
+              mode: m.querySelector('#sp-mode').value,
+              paid_at: m.querySelector('#sp-date').value,
+              reference_id: m.querySelector('#sp-ref').value.trim() || null,
+              note: m.querySelector('#sp-note').value.trim() || null
+            });
+            toast('Invoice receipt recorded', 'success');
+            if (opts.onUpdated) opts.onUpdated();
+            openSalesDetailModal(inv.id, opts);
+          } catch (e) { toast(e.message, 'error'); }
+        };
+      }
+    } catch (e) { toast(e.message || 'Unable to load sales invoice', 'error'); }
+  }
+
+  async function renderPurchases() {
+    renderStaffShell('#/app/purchases', 'Purchase & Vendors', '<div class="loading"><div class="spinner"></div>Loading purchases &amp; vendors…</div>',
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<button type="button" class="btn secondary small" id="pur-new-vendor">+ Add Vendor</button>' +
+      '<button type="button" class="btn small" id="pur-new-bill">+ New Purchase Bill</button>' +
+      '</div>'
+    );
+    var body = document.getElementById('main-body');
+    var curTab = 'bills';
+    var fSearch = '';
+    var fVendor = '';
+    var fStatus = '';
+    var fFrom = '';
+    var fTo = '';
+    var vSearch = '';
+
+    var ovCache = null;
+    async function ensureCatalog() {
+      if (!ovCache) ovCache = await Api.get('/api/v1/inventory/overview');
+      return ovCache;
+    }
+
+    function openNewPurchaseModal(vendors) {
+      ensureCatalog().then(function (ov) {
+        var products = ov.products || [];
+        var ranges = ov.ranges || [];
+        var models = ov.models || [];
+        var spareParts = ov.spare_parts || [];
+        var activeVendors = vendors.filter(function (v) { return v.active; });
+        var firstProd = products[0] || null;
+        var firstRange = firstProd ? ranges.find(function (r) { return r.product_id === firstProd.id; }) : null;
+        var firstModel = firstRange ? models.find(function (m) { return m.range_id === firstRange.id; }) : (models[0] || null);
+        var firstPart = firstModel ? spareParts.find(function (pt) { return pt.model_id === firstModel.id; }) : (spareParts[0] || null);
+
+        var lines = [{
+          item_type: firstPart ? 'part' : 'finished_product',
+          product_id: firstProd ? firstProd.id : null,
+          range_id: firstRange ? firstRange.id : null,
+          model_id: firstModel ? firstModel.id : null,
+          part_id: firstPart ? firstPart.id : null,
+          qty: 10,
+          rate: 250,
+          gst_percent: 18,
+          generate_serial_batch: false,
+          mfg_date: new Date().toISOString().slice(0, 10)
+        }];
+
+        var m = openModal('New Purchase Bill (Spare Parts & Finished Units)',
+          '<div class="form-row cols-3">' +
+          '<div class="field"><label for="npb-v">Vendor / Supplier *</label><select id="npb-v">' +
+          (activeVendors.length ? activeVendors.map(function (v) { return '<option value="' + v.id + '">' + esc(v.name + (v.city ? ' (' + v.city + ')' : '')) + '</option>'; }).join('') : '<option value="">No active vendor — add one first</option>') +
+          '</select></div>' +
+          '<div class="field"><label for="npb-sbn">Supplier Bill / Challan No</label><input id="npb-sbn" placeholder="e.g. ACW/26-27/114"></div>' +
+          '<div class="field"><label for="npb-date">Bill Date *</label><input id="npb-date" type="date" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
+          '</div>' +
+          '<div class="form-row cols-3">' +
+          '<div class="field"><label for="npb-gst">GST Treatment</label><select id="npb-gst"><option value="cgst_sgst">CGST + SGST (Intra-State)</option><option value="igst">IGST (Inter-State)</option><option value="none">No GST</option></select></div>' +
+          '<div class="field"><label for="npb-file">Bill Photo / PDF (Optional)</label><input id="npb-file" type="file" accept="image/*,.pdf"></div>' +
+          '<div class="field"><label for="npb-note">Notes</label><input id="npb-note" placeholder="Batch / inward remarks"></div>' +
+          '</div>' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">' +
+          '<h4 style="margin:0">Bill Line Items (Product &rsaquo; Range &rsaquo; Model &rsaquo; Spare Part)</h4>' +
+          '<button type="button" class="btn secondary small" id="npb-add-line">+ Add Line Item</button>' +
+          '</div>' +
+          '<div id="npb-lines"></div>' +
+          '<div class="inv-totals-box" id="npb-totals"></div>' +
+          '<div class="card" style="background:#F8FAFC;margin-bottom:0">' +
+          '<h4 style="margin-bottom:8px">Initial Payment to Vendor (Optional — Leave 0 for Unpaid)</h4>' +
+          '<div class="form-row cols-3">' +
+          '<div class="field"><label for="npb-pamt">Amount Paid Now (Rs.)</label><input id="npb-pamt" type="number" step="0.01" min="0" value="0"></div>' +
+          '<div class="field"><label for="npb-pmode">Mode</label><select id="npb-pmode"><option value="NEFT">NEFT</option><option value="UPI">UPI</option><option value="RTGS">RTGS</option><option value="Bank Transfer">Bank Transfer</option><option value="Cheque">Cheque</option><option value="Cash">Cash</option></select></div>' +
+          '<div class="field"><label for="npb-pref">UTR / Reference ID</label><input id="npb-pref" placeholder="Optional UTR"></div>' +
+          '</div></div>' +
+          '<div class="modal-actions">' +
+          '<button type="button" class="btn secondary" id="npb-cancel">Cancel</button>' +
+          '<button type="button" class="btn" id="npb-save">Save Purchase Bill &amp; Restock Warehouse</button>' +
+          '</div>',
+          true
+        );
+
+        var linesEl = m.querySelector('#npb-lines');
+        var totalsEl = m.querySelector('#npb-totals');
+
+        function refreshTotals() {
+          var gstType = m.querySelector('#npb-gst').value;
+          var sub = 0, gst = 0;
+          lines.forEach(function (ln) {
+            var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
+            var pct = gstType === 'none' ? 0 : Number(ln.gst_percent || 0);
+            var gAmt = Math.round(((tax * pct) / 100) * 100) / 100;
+            sub += tax;
+            gst += gAmt;
+          });
+          sub = Math.round(sub * 100) / 100;
+          gst = Math.round(gst * 100) / 100;
+          var grand = Math.round((sub + gst) * 100) / 100;
+          var gstSubLbl = gstType === 'cgst_sgst'
+            ? ('CGST ' + fmtRs(gst / 2) + ' + SGST ' + fmtRs(gst / 2))
+            : (gstType === 'igst' ? ('IGST ' + fmtRs(gst)) : 'No GST');
+          totalsEl.innerHTML =
+            '<div class="tot-item"><div class="tot-lbl">Taxable Subtotal</div><div class="tot-val">' + fmtRs(sub) + '</div></div>' +
+            '<div class="tot-item"><div class="tot-lbl">GST Total</div><div class="tot-val">' + fmtRs(gst) + '</div><div class="small muted">' + esc(gstSubLbl) + '</div></div>' +
+            '<div class="tot-item"><div class="tot-lbl">Grand Total</div><div class="tot-val" style="color:var(--navy)">' + fmtRs(grand) + '</div></div>';
+        }
+
+        function renderLines() {
+          var gstType = m.querySelector('#npb-gst').value;
+          linesEl.innerHTML = lines.map(function (ln, idx) {
+            var pRanges = ranges.filter(function (r) { return r.product_id === Number(ln.product_id); });
+            if (!pRanges.some(function (r) { return r.id === Number(ln.range_id); })) {
+              ln.range_id = pRanges[0] ? pRanges[0].id : null;
+            }
+            var rModels = models.filter(function (mod) { return mod.range_id === Number(ln.range_id); });
+            if (!rModels.some(function (mod) { return mod.id === Number(ln.model_id); })) {
+              ln.model_id = rModels[0] ? rModels[0].id : null;
+            }
+            var mParts = spareParts.filter(function (pt) { return pt.model_id === Number(ln.model_id); });
+            if (ln.item_type === 'part' && !mParts.some(function (pt) { return pt.id === Number(ln.part_id); })) {
+              ln.part_id = mParts[0] ? mParts[0].id : null;
+            }
+            var selModelObj = models.find(function (mod) { return mod.id === Number(ln.model_id); });
+            var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
+            var pct = gstType === 'none' ? 0 : Number(ln.gst_percent || 0);
+            var lineTot = Math.round((tax + (tax * pct) / 100) * 100) / 100;
+
+            return '<div class="inv-line-card" data-lidx="' + idx + '">' +
+              '<div class="inv-line-head">' +
+              '<b>Line #' + (idx + 1) + '</b>' +
+              '<div style="display:flex;align-items:center;gap:10px">' +
+              '<span class="small strong">Line Total: ' + fmtRs(lineTot) + '</span>' +
+              (lines.length > 1 ? '<button type="button" class="btn danger small" data-rm-line="' + idx + '">Remove</button>' : '') +
+              '</div></div>' +
+              '<div class="inv-line-grid">' +
+              '<div class="field"><label>Item Type</label><select data-lf="item_type" data-idx="' + idx + '">' +
+              '<option value="part"' + (ln.item_type === 'part' ? ' selected' : '') + '>Spare Part</option>' +
+              '<option value="finished_product"' + (ln.item_type === 'finished_product' ? ' selected' : '') + '>Finished Product</option>' +
+              '</select></div>' +
+              '<div class="field"><label>Product</label><select data-lf="product_id" data-idx="' + idx + '">' +
+              products.map(function (p) { return '<option value="' + p.id + '"' + (Number(ln.product_id) === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
+              '</select></div>' +
+              '<div class="field"><label>Range</label><select data-lf="range_id" data-idx="' + idx + '">' +
+              (pRanges.length ? pRanges.map(function (r) { return '<option value="' + r.id + '"' + (Number(ln.range_id) === r.id ? ' selected' : '') + '>' + esc(r.name + ' (' + r.code + ')') + '</option>'; }).join('') : '<option value="">No ranges</option>') +
+              '</select></div>' +
+              '<div class="field"><label>Model</label><select data-lf="model_id" data-idx="' + idx + '">' +
+              (rModels.length ? rModels.map(function (mod) { return '<option value="' + mod.id + '"' + (Number(ln.model_id) === mod.id ? ' selected' : '') + '>' + esc(mod.name + ' (' + mod.code + ')') + '</option>'; }).join('') : '<option value="">No models</option>') +
+              '</select></div>' +
+              (ln.item_type === 'part'
+                ? '<div class="field span-6"><label>Spare Part (Adds to Warehouse Good Stock)</label><select data-lf="part_id" data-idx="' + idx + '">' +
+                  (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + ' (WH Good: ' + pt.warehouse_good + ')') + '</option>'; }).join('') : '<option value="">No spare parts on this model</option>') +
+                  '</select></div>'
+                : '<div class="field span-6"><label>Finished Units (' + esc(selModelObj ? ('Current On Hand: ' + (selModelObj.finished_good_qty || 0)) : '') + ')</label>' +
+                  '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+                  '<label class="checkbox-row" style="font-size:12.5px"><input type="checkbox" data-lf="generate_serial_batch" data-idx="' + idx + '"' + (ln.generate_serial_batch ? ' checked' : '') + '> <span>Auto-Generate Serial Batch</span></label>' +
+                  (ln.generate_serial_batch ? '<input type="date" data-lf="mfg_date" data-idx="' + idx + '" value="' + esc(ln.mfg_date || new Date().toISOString().slice(0, 10)) + '" style="width:auto;padding:5px 8px">' : '') +
+                  '</div></div>') +
+              '<div class="field span-2"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
+              '<div class="field span-2"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
+              '<div class="field span-2"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + (gstType === 'none' ? 0 : ln.gst_percent) + '"' + (gstType === 'none' ? ' disabled' : '') + '></div>' +
+              '</div></div>';
+          }).join('');
+
+          linesEl.querySelectorAll('[data-rm-line]').forEach(function (b) {
+            b.onclick = function () { lines.splice(Number(b.dataset.rmLine), 1); renderLines(); refreshTotals(); };
+          });
+          linesEl.querySelectorAll('select[data-lf], input[type="checkbox"][data-lf], input[type="date"][data-lf]').forEach(function (el) {
+            el.onchange = function () {
+              var i = Number(el.dataset.idx), f = el.dataset.lf;
+              if (el.type === 'checkbox') lines[i][f] = el.checked;
+              else if (f === 'product_id' || f === 'range_id' || f === 'model_id' || f === 'part_id') lines[i][f] = el.value ? Number(el.value) : null;
+              else lines[i][f] = el.value;
+              renderLines();
+              refreshTotals();
+            };
+          });
+          linesEl.querySelectorAll('input[type="number"][data-lf]').forEach(function (el) {
+            el.oninput = function () {
+              var i = Number(el.dataset.idx), f = el.dataset.lf;
+              lines[i][f] = Number(el.value || 0);
+              var card = el.closest('.inv-line-card');
+              var gstTypeNow = m.querySelector('#npb-gst').value;
+              var taxNow = Math.round((Number(lines[i].qty || 0) * Number(lines[i].rate || 0)) * 100) / 100;
+              var pctNow = gstTypeNow === 'none' ? 0 : Number(lines[i].gst_percent || 0);
+              var totNow = Math.round((taxNow + (taxNow * pctNow) / 100) * 100) / 100;
+              var lbl = card ? card.querySelector('.inv-line-head .strong') : null;
+              if (lbl) lbl.textContent = 'Line Total: ' + fmtRs(totNow);
+              refreshTotals();
+            };
+          });
+        }
+
+        m.querySelector('#npb-gst').onchange = function () { renderLines(); refreshTotals(); };
+        m.querySelector('#npb-add-line').onclick = function () {
+          lines.push({
+            item_type: 'part',
+            product_id: firstProd ? firstProd.id : null,
+            range_id: firstRange ? firstRange.id : null,
+            model_id: firstModel ? firstModel.id : null,
+            part_id: firstPart ? firstPart.id : null,
+            qty: 1,
+            rate: 100,
+            gst_percent: 18,
+            generate_serial_batch: false,
+            mfg_date: new Date().toISOString().slice(0, 10)
+          });
+          renderLines();
+          refreshTotals();
+        };
+        m.querySelector('#npb-cancel').onclick = closeModal;
+
+        renderLines();
+        refreshTotals();
+
+        m.querySelector('#npb-save').onclick = async function () {
+          var vId = m.querySelector('#npb-v').value;
+          if (!vId) { toast('Add and select a Vendor first', 'error'); return; }
+          for (var k = 0; k < lines.length; k++) {
+            if (lines[k].item_type === 'part' && !lines[k].part_id) {
+              toast('Line ' + (k + 1) + ': Select a valid Spare Part', 'error');
+              return;
+            }
+            if (lines[k].item_type === 'finished_product' && !lines[k].model_id) {
+              toast('Line ' + (k + 1) + ': Select a valid Model', 'error');
+              return;
+            }
+          }
+          var pAmt = Number(m.querySelector('#npb-pamt').value || 0);
+          var payload = {
+            vendor_id: Number(vId),
+            supplier_bill_no: m.querySelector('#npb-sbn').value.trim() || null,
+            bill_date: m.querySelector('#npb-date').value,
+            gst_type: m.querySelector('#npb-gst').value,
+            notes: m.querySelector('#npb-note').value.trim() || null,
+            items: lines.map(function (ln) {
+              return {
+                item_type: ln.item_type,
+                product_id: ln.product_id,
+                range_id: ln.range_id,
+                model_id: ln.model_id,
+                part_id: ln.item_type === 'part' ? ln.part_id : null,
+                qty: Number(ln.qty),
+                rate: Number(ln.rate),
+                gst_percent: Number(ln.gst_percent),
+                generate_serial_batch: ln.item_type === 'finished_product' ? Boolean(ln.generate_serial_batch) : false,
+                mfg_date: ln.mfg_date
+              };
+            }),
+            initial_payment: pAmt > 0 ? {
+              amount: pAmt,
+              mode: m.querySelector('#npb-pmode').value,
+              reference_id: m.querySelector('#npb-pref').value.trim() || null,
+              paid_at: m.querySelector('#npb-date').value
+            } : null
+          };
+          var fileInput = m.querySelector('#npb-file');
+          try {
+            var res;
+            if (fileInput && fileInput.files && fileInput.files[0]) {
+              var fd = new FormData();
+              fd.append('payload', JSON.stringify(payload));
+              fd.append('attachment', fileInput.files[0]);
+              res = await Api.post('/api/v1/purchases', fd);
+            } else {
+              res = await Api.post('/api/v1/purchases', payload);
+            }
+            ovCache = null;
+            var batchInfo = (res.generated_batches && res.generated_batches.length)
+              ? (' · Batches: ' + res.generated_batches.map(function (b) { return b.batch_no; }).join(', '))
+              : '';
+            toast('Purchase Bill ' + res.purchase.purchase_no + ' saved & stocked' + batchInfo, 'success');
+            closeModal();
+            load();
+          } catch (e) { toast(e.message, 'error'); }
+        };
+      }).catch(function (e) { toast(e.message, 'error'); });
+    }
+
+    async function load() {
+      try {
+        var q = {};
+        if (fSearch) q.search = fSearch;
+        if (fVendor) q.vendor_id = fVendor;
+        if (fStatus) q.payment_status = fStatus;
+        if (fFrom) q.date_from = fFrom;
+        if (fTo) q.date_to = fTo;
+        var vq = vSearch ? { search: vSearch } : {};
+
+        var [purRes, venRes] = await Promise.all([
+          Api.get('/api/v1/purchases', q),
+          Api.get('/api/v1/vendors', vq)
+        ]);
+        var bills = Api.itemsOf(purRes).items;
+        var vendors = Api.itemsOf(venRes).items;
+        var sum = purRes.summary || {};
+
+        var topVendorsBtn = document.getElementById('pur-new-vendor');
+        if (topVendorsBtn) topVendorsBtn.onclick = function () { openVendorModal(null, function () { load(); }); };
+        var topBillBtn = document.getElementById('pur-new-bill');
+        if (topBillBtn) topBillBtn.onclick = function () { openNewPurchaseModal(vendors); };
+
+        var kpis = '<div class="stat-grid">' +
+          '<div class="stat"><div class="label">Purchase Bills</div><div class="value">' + (sum.filtered_count != null ? sum.filtered_count : bills.length) + '</div><div class="hint">' + (sum.vendors_count || 0) + ' active vendors</div></div>' +
+          '<div class="stat"><div class="label">Total Purchased</div><div class="value">' + fmtRs(sum.filtered_total || 0) + '</div><div class="hint">Incl. GST across shown bills</div></div>' +
+          '<div class="stat"><div class="label">Paid to Vendors</div><div class="value" style="color:var(--green)">' + fmtRs(sum.filtered_paid || 0) + '</div><div class="hint">Settled payments</div></div>' +
+          '<div class="stat"><div class="label">Balance Payable</div><div class="value" style="color:' + ((sum.filtered_due || 0) > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(sum.filtered_due || 0) + '</div><div class="hint">Open vendor dues</div></div>' +
+          '</div>';
+
+        var tabsHtml = '<div class="tabs">' +
+          '<button type="button" class="' + (curTab === 'bills' ? 'active' : '') + '" data-ptab="bills">Purchase Bills (' + bills.length + ')</button>' +
+          '<button type="button" class="' + (curTab === 'vendors' ? 'active' : '') + '" data-ptab="vendors">Vendors Directory (' + vendors.length + ')</button>' +
+          '</div>';
+
+        var contentHtml = '';
+        if (curTab === 'bills') {
+          contentHtml = '<div class="card"><div class="toolbar">' +
+            '<div class="field" style="flex:1.4"><label for="pb-q">Search</label><input id="pb-q" value="' + esc(fSearch) + '" placeholder="Purchase No, Vendor, Supplier Bill, Part/Model"></div>' +
+            '<div class="field"><label for="pb-v">Vendor</label><select id="pb-v"><option value="">All Vendors</option>' +
+            vendors.map(function (v) { return '<option value="' + v.id + '"' + (String(fVendor) === String(v.id) ? ' selected' : '') + '>' + esc(v.name) + '</option>'; }).join('') +
+            '</select></div>' +
+            '<div class="field"><label for="pb-st">Payment Status</label><select id="pb-st"><option value="">All</option>' +
+            '<option value="unpaid"' + (fStatus === 'unpaid' ? ' selected' : '') + '>Unpaid</option>' +
+            '<option value="partial"' + (fStatus === 'partial' ? ' selected' : '') + '>Partial</option>' +
+            '<option value="paid"' + (fStatus === 'paid' ? ' selected' : '') + '>Paid</option>' +
+            '</select></div>' +
+            '<div class="field"><label for="pb-df">From</label><input id="pb-df" type="date" value="' + esc(fFrom) + '"></div>' +
+            '<div class="field"><label for="pb-dt">To</label><input id="pb-dt" type="date" value="' + esc(fTo) + '"></div>' +
+            '<button type="button" class="btn small" id="pb-go">Filter</button>' +
+            '<button type="button" class="btn ghost small" id="pb-reset">Reset</button>' +
+            '</div>' +
+            (bills.length ? '<div class="table-wrap"><table><thead><tr><th>Purchase No</th><th>Vendor &amp; Supplier Bill</th><th>Items Summary</th><th>GST &amp; Grand Total</th><th>Paid / Payable</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+              bills.map(function (b) {
+                var itemSummary = (b.items || []).slice(0, 2).map(function (it) {
+                  return (it.part_name || it.model_name || it.model_code || 'Item') + ' × ' + it.qty + (it.batch_no ? ' [' + it.batch_no + ']' : '');
+                }).join(', ') + ((b.items || []).length > 2 ? (' +' + (b.items.length - 2) + ' more') : '');
+                return '<tr>' +
+                  '<td><b class="mono">' + esc(b.purchase_no) + '</b><div class="sub">' + esc(b.bill_date) + '</div></td>' +
+                  '<td><b>' + esc(b.vendor_name) + '</b><div class="sub">' + esc(b.supplier_bill_no ? ('Bill ' + b.supplier_bill_no) : (b.vendor_city || '—')) + '</div></td>' +
+                  '<td><div>' + esc(itemSummary || '—') + '</div><div class="sub">' + (b.total_qty || 0) + ' total units</div></td>' +
+                  '<td class="tnum"><b>' + fmtRs(b.grand_total) + '</b><div class="sub">' + esc(gstBreakdownText(b)) + '</div></td>' +
+                  '<td class="tnum"><div style="color:var(--green)">Paid: ' + fmtRs(b.paid_amount) + '</div><div class="sub">Due: <b>' + fmtRs(b.balance_due) + '</b></div></td>' +
+                  '<td>' + payBadge(b.payment_status) + '</td>' +
+                  '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
+                  '<button type="button" class="btn secondary small" data-pb-view="' + b.id + '">Inspect / Pay</button>' +
+                  '<button type="button" class="btn ghost small" data-pb-pdf="' + b.id + '" data-no="' + esc(b.purchase_no) + '">PDF</button>' +
+                  '</div></td></tr>';
+              }).join('') + '</tbody></table></div>' : '<div class="empty">No purchase bills match your filters. Click "+ New Purchase Bill" to record one.</div>') +
+            '</div>';
+        } else {
+          contentHtml = '<div class="card"><div class="toolbar">' +
+            '<div class="field" style="flex:1.5"><label for="vn-q">Search Vendors</label><input id="vn-q" value="' + esc(vSearch) + '" placeholder="Name, GSTIN, City, Taluka, PIN"></div>' +
+            '<button type="button" class="btn small" id="vn-go">Search</button>' +
+            '<button type="button" class="btn secondary small" id="vn-add-in">+ Add Vendor</button>' +
+            '</div>' +
+            (vendors.length ? '<div class="table-wrap"><table><thead><tr><th>Vendor Name</th><th>GSTIN</th><th>Contact &amp; Mobile</th><th>Location</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+              vendors.map(function (v) {
+                return '<tr><td><b>' + esc(v.name) + '</b><div class="sub">' + esc(v.address || '—') + '</div></td>' +
+                  '<td class="mono">' + esc(v.gstin || '—') + '</td>' +
+                  '<td>' + esc(v.contact_person || '—') + '<div class="sub">' + esc(v.mobile || '—') + '</div></td>' +
+                  '<td>' + esc([v.city, v.taluka ? 'Taluka ' + v.taluka : '', v.district].filter(Boolean).join(', ') || '—') + '<div class="sub">PIN ' + esc(v.pin_code || '—') + '</div></td>' +
+                  '<td>' + statusBadge(v.active ? 'active' : 'inactive') + '</td>' +
+                  '<td><div style="display:flex;gap:6px">' +
+                  '<button type="button" class="btn secondary small" data-v-edit="' + v.id + '">Edit</button>' +
+                  '<button type="button" class="btn ghost small" data-v-tog="' + v.id + '" data-act="' + (v.active ? '0' : '1') + '">' + (v.active ? 'Disable' : 'Enable') + '</button>' +
+                  '</div></td></tr>';
+              }).join('') + '</tbody></table></div>' : '<div class="empty">No vendors found.</div>') +
+            '</div>';
+        }
+
+        body.innerHTML = kpis + tabsHtml + contentHtml;
+        body.querySelectorAll('[data-ptab]').forEach(function (t) {
+          t.onclick = function () { curTab = t.dataset.ptab; load(); };
+        });
+
+        if (curTab === 'bills') {
+          var applyF = function () {
+            fSearch = body.querySelector('#pb-q').value.trim();
+            fVendor = body.querySelector('#pb-v').value;
+            fStatus = body.querySelector('#pb-st').value;
+            fFrom = body.querySelector('#pb-df').value;
+            fTo = body.querySelector('#pb-dt').value;
+            load();
+          };
+          body.querySelector('#pb-go').onclick = applyF;
+          body.querySelector('#pb-q').onkeydown = function (ev) { if (ev.key === 'Enter') applyF(); };
+          body.querySelector('#pb-reset').onclick = function () { fSearch = ''; fVendor = ''; fStatus = ''; fFrom = ''; fTo = ''; load(); };
+          body.querySelectorAll('[data-pb-view]').forEach(function (b) {
+            b.onclick = function () { openPurchaseDetailModal(Number(b.dataset.pbView), load); };
+          });
+          body.querySelectorAll('[data-pb-pdf]').forEach(function (b) {
+            b.onclick = function () {
+              Api.download('/api/v1/purchases/' + b.dataset.pbPdf + '/pdf', null, (b.dataset.no || 'purchase') + '.pdf')
+                .then(function () { toast('Purchase Bill PDF downloaded', 'success'); })
+                .catch(function (e) { toast(e.message, 'error'); });
+            };
+          });
+        } else {
+          body.querySelector('#vn-go').onclick = function () { vSearch = body.querySelector('#vn-q').value.trim(); load(); };
+          body.querySelector('#vn-add-in').onclick = function () { openVendorModal(null, function () { load(); }); };
+          body.querySelectorAll('[data-v-edit]').forEach(function (b) {
+            b.onclick = function () {
+              var v = vendors.find(function (x) { return String(x.id) === String(b.dataset.vEdit); });
+              if (v) openVendorModal(v, function () { load(); });
+            };
+          });
+          body.querySelectorAll('[data-v-tog]').forEach(function (b) {
+            b.onclick = async function () {
+              await Api.put('/api/v1/vendors/' + b.dataset.vTog, { active: b.dataset.act === '1' });
+              toast('Vendor status updated', 'success');
+              load();
+            };
+          });
+        }
+      } catch (e) {
+        showAlert(body, e.message || 'Unable to load purchases.', 'error');
+      }
+    }
+    load();
+  }
+
+  async function renderSales() {
+    renderStaffShell('#/app/sales', 'Sales & Tax Invoices', '<div class="loading"><div class="spinner"></div>Loading sales &amp; invoices…</div>',
+      '<button type="button" class="btn small" id="sal-new-btn">+ New Sales Invoice</button>'
+    );
+    var body = document.getElementById('main-body');
+    var fSearch = '';
+    var fBuyerType = '';
+    var fStatus = '';
+    var fFrom = '';
+    var fTo = '';
+
+    var refCache = null;
+    async function ensureSalesRefs() {
+      if (!refCache) {
+        var [ov, dRes, cRes] = await Promise.all([
+          Api.get('/api/v1/inventory/overview'),
+          Api.get('/api/v1/dealers'),
+          Api.get('/api/v1/centres')
+        ]);
+        refCache = {
+          ov: ov,
+          dealers: Api.itemsOf(dRes).items,
+          centres: Api.itemsOf(cRes).items
+        };
+      }
+      return refCache;
+    }
+
+    function openNewSalesModal() {
+      ensureSalesRefs().then(function (refs) {
+        var ov = refs.ov;
+        var dealers = refs.dealers.filter(function (d) { return d.active !== false; });
+        var centres = refs.centres.filter(function (c) { return c.active !== false; });
+        var products = ov.products || [];
+        var ranges = ov.ranges || [];
+        var models = ov.models || [];
+        var spareParts = ov.spare_parts || [];
+        var firstProd = products[0] || null;
+        var firstRange = firstProd ? ranges.find(function (r) { return r.product_id === firstProd.id; }) : null;
+        var firstModel = firstRange ? models.find(function (m) { return m.range_id === firstRange.id; }) : (models[0] || null);
+        var firstPart = firstModel ? spareParts.find(function (pt) { return pt.model_id === firstModel.id; }) : (spareParts[0] || null);
+
+        var batchCache = {};
+        var lines = [{
+          item_type: 'finished_product',
+          product_id: firstProd ? firstProd.id : null,
+          range_id: firstRange ? firstRange.id : null,
+          model_id: firstModel ? firstModel.id : null,
+          part_id: firstPart ? firstPart.id : null,
+          batch_id: null,
+          credit_centre_stock: true,
+          qty: 2,
+          rate: 2200,
+          gst_percent: 18
+        }];
+
+        var m = openModal('New Sales Invoice (Dealers / Service Centres / Direct Buyers)',
+          '<div class="form-row cols-3">' +
+          '<div class="field"><label for="nsi-bt">Buyer Type *</label><select id="nsi-bt">' +
+          '<option value="dealer">Dealer / Distributor</option>' +
+          '<option value="centre">Service Centre</option>' +
+          '<option value="direct">Direct Buyer / Walk-In</option>' +
+          '</select></div>' +
+          '<div class="field" id="nsi-party-wrap"></div>' +
+          '<div class="field"><label for="nsi-date">Invoice Date *</label><input id="nsi-date" type="date" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
+          '</div>' +
+          '<div class="form-row cols-3">' +
+          '<div class="field"><label for="nsi-gst">GST Treatment</label><select id="nsi-gst"><option value="cgst_sgst">CGST + SGST (Intra-State)</option><option value="igst">IGST (Inter-State)</option><option value="none">No GST</option></select></div>' +
+          '<div class="field"><label for="nsi-gstin">Buyer GSTIN (Optional)</label><input id="nsi-gstin" maxlength="15" placeholder="27AABCD1234E1Z2" style="text-transform:uppercase"></div>' +
+          '<div class="field"><label for="nsi-mob">Buyer Mobile (Optional)</label><input id="nsi-mob" type="tel" placeholder="Auto-filled for Dealer/Centre"></div>' +
+          '</div>' +
+          '<div class="form-row">' +
+          '<div class="field"><label for="nsi-addr">Billing / Dispatch Address</label><input id="nsi-addr" placeholder="Auto-filled for Dealer/Centre or enter manually"></div>' +
+          '<div class="field"><label for="nsi-note">Notes / Transport Ref</label><input id="nsi-note" placeholder="Dispatch / LR / Warranty batch remarks"></div>' +
+          '</div>' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">' +
+          '<h4 style="margin:0">Invoice Line Items &amp; Serial Batch Attachment</h4>' +
+          '<button type="button" class="btn secondary small" id="nsi-add-line">+ Add Line Item</button>' +
+          '</div>' +
+          '<div id="nsi-lines"></div>' +
+          '<div class="inv-totals-box" id="nsi-totals"></div>' +
+          '<div class="card" style="background:#F8FAFC;margin-bottom:0">' +
+          '<h4 style="margin-bottom:8px">Initial Receipt Collected Now (Optional — Leave 0 for Credit/Unpaid)</h4>' +
+          '<div class="form-row cols-3">' +
+          '<div class="field"><label for="nsi-pamt">Amount Received (Rs.)</label><input id="nsi-pamt" type="number" step="0.01" min="0" value="0"></div>' +
+          '<div class="field"><label for="nsi-pmode">Mode</label><select id="nsi-pmode"><option value="NEFT">NEFT</option><option value="UPI">UPI</option><option value="RTGS">RTGS</option><option value="Bank Transfer">Bank Transfer</option><option value="Cheque">Cheque</option><option value="Cash">Cash</option></select></div>' +
+          '<div class="field"><label for="nsi-pref">UTR / Reference ID</label><input id="nsi-pref" placeholder="Optional UTR"></div>' +
+          '</div></div>' +
+          '<div class="modal-actions">' +
+          '<button type="button" class="btn secondary" id="nsi-cancel">Cancel</button>' +
+          '<button type="button" class="btn" id="nsi-save">Create Sales Invoice</button>' +
+          '</div>',
+          true
+        );
+
+        var btEl = m.querySelector('#nsi-bt');
+        var partyWrap = m.querySelector('#nsi-party-wrap');
+        var linesEl = m.querySelector('#nsi-lines');
+        var totalsEl = m.querySelector('#nsi-totals');
+
+        function renderPartyField() {
+          var bt = btEl.value;
+          if (bt === 'dealer') {
+            partyWrap.innerHTML = '<label for="nsi-did">Select Dealer *</label><select id="nsi-did">' +
+              (dealers.length ? dealers.map(function (d) { return '<option value="' + d.id + '">' + esc(d.name + (d.city ? ' (' + d.city + ')' : '')) + '</option>'; }).join('') : '<option value="">No dealers found</option>') +
+              '</select>';
+          } else if (bt === 'centre') {
+            partyWrap.innerHTML = '<label for="nsi-cid">Select Service Centre *</label><select id="nsi-cid">' +
+              (centres.length ? centres.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name + (c.city ? ' (' + c.city + ')' : '')) + '</option>'; }).join('') : '<option value="">No centres found</option>') +
+              '</select>';
+          } else {
+            partyWrap.innerHTML = '<label for="nsi-bname">Direct Buyer Name *</label><input id="nsi-bname" placeholder="Customer / Retail Firm Name">';
+          }
+        }
+
+        async function loadBatchesForModel(modelId) {
+          if (!modelId) return [];
+          if (batchCache[modelId]) return batchCache[modelId];
+          try {
+            var res = await Api.get('/api/v1/sales/serial-batches/' + modelId);
+            batchCache[modelId] = res.batches || [];
+          } catch (e) { batchCache[modelId] = []; }
+          return batchCache[modelId];
+        }
+
+        function refreshTotals() {
+          var gstType = m.querySelector('#nsi-gst').value;
+          var sub = 0, gst = 0;
+          lines.forEach(function (ln) {
+            var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
+            var pct = gstType === 'none' ? 0 : Number(ln.gst_percent || 0);
+            var gAmt = Math.round(((tax * pct) / 100) * 100) / 100;
+            sub += tax;
+            gst += gAmt;
+          });
+          sub = Math.round(sub * 100) / 100;
+          gst = Math.round(gst * 100) / 100;
+          var grand = Math.round((sub + gst) * 100) / 100;
+          var gstSubLbl = gstType === 'cgst_sgst'
+            ? ('CGST ' + fmtRs(gst / 2) + ' + SGST ' + fmtRs(gst / 2))
+            : (gstType === 'igst' ? ('IGST ' + fmtRs(gst)) : 'No GST');
+          totalsEl.innerHTML =
+            '<div class="tot-item"><div class="tot-lbl">Taxable Subtotal</div><div class="tot-val">' + fmtRs(sub) + '</div></div>' +
+            '<div class="tot-item"><div class="tot-lbl">GST Total</div><div class="tot-val">' + fmtRs(gst) + '</div><div class="small muted">' + esc(gstSubLbl) + '</div></div>' +
+            '<div class="tot-item"><div class="tot-lbl">Invoice Grand Total</div><div class="tot-val" style="color:var(--navy)">' + fmtRs(grand) + '</div></div>';
+        }
+
+        async function renderLines() {
+          var gstType = m.querySelector('#nsi-gst').value;
+          var bt = btEl.value;
+          var neededModels = Array.from(new Set(lines.filter(function (ln) { return ln.item_type === 'finished_product' && ln.model_id; }).map(function (ln) { return ln.model_id; })));
+          await Promise.all(neededModels.map(loadBatchesForModel));
+
+          linesEl.innerHTML = lines.map(function (ln, idx) {
+            var pRanges = ranges.filter(function (r) { return r.product_id === Number(ln.product_id); });
+            if (!pRanges.some(function (r) { return r.id === Number(ln.range_id); })) {
+              ln.range_id = pRanges[0] ? pRanges[0].id : null;
+            }
+            var rModels = models.filter(function (mod) { return mod.range_id === Number(ln.range_id); });
+            if (!rModels.some(function (mod) { return mod.id === Number(ln.model_id); })) {
+              ln.model_id = rModels[0] ? rModels[0].id : null;
+            }
+            var mParts = spareParts.filter(function (pt) { return pt.model_id === Number(ln.model_id); });
+            if (ln.item_type === 'part' && !mParts.some(function (pt) { return pt.id === Number(ln.part_id); })) {
+              ln.part_id = mParts[0] ? mParts[0].id : null;
+            }
+            var selModelObj = models.find(function (mod) { return mod.id === Number(ln.model_id); });
+            var modelBatches = (ln.model_id && batchCache[ln.model_id]) ? batchCache[ln.model_id] : [];
+            var availBatches = modelBatches.filter(function (b) { return b.available_count > 0; });
+            var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
+            var pct = gstType === 'none' ? 0 : Number(ln.gst_percent || 0);
+            var lineTot = Math.round((tax + (tax * pct) / 100) * 100) / 100;
+
+            return '<div class="inv-line-card" data-lidx="' + idx + '">' +
+              '<div class="inv-line-head">' +
+              '<b>Line #' + (idx + 1) + '</b>' +
+              '<div style="display:flex;align-items:center;gap:10px">' +
+              '<span class="small strong">Line Total: ' + fmtRs(lineTot) + '</span>' +
+              (lines.length > 1 ? '<button type="button" class="btn danger small" data-rm-line="' + idx + '">Remove</button>' : '') +
+              '</div></div>' +
+              '<div class="inv-line-grid">' +
+              '<div class="field"><label>Item Type</label><select data-lf="item_type" data-idx="' + idx + '">' +
+              '<option value="finished_product"' + (ln.item_type === 'finished_product' ? ' selected' : '') + '>Finished Product</option>' +
+              '<option value="part"' + (ln.item_type === 'part' ? ' selected' : '') + '>Spare Part</option>' +
+              '</select></div>' +
+              '<div class="field"><label>Product</label><select data-lf="product_id" data-idx="' + idx + '">' +
+              products.map(function (p) { return '<option value="' + p.id + '"' + (Number(ln.product_id) === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
+              '</select></div>' +
+              '<div class="field"><label>Range</label><select data-lf="range_id" data-idx="' + idx + '">' +
+              (pRanges.length ? pRanges.map(function (r) { return '<option value="' + r.id + '"' + (Number(ln.range_id) === r.id ? ' selected' : '') + '>' + esc(r.name + ' (' + r.code + ')') + '</option>'; }).join('') : '<option value="">No ranges</option>') +
+              '</select></div>' +
+              '<div class="field"><label>Model' + (selModelObj && ln.item_type === 'finished_product' ? (' (On Hand: ' + (selModelObj.finished_good_qty || 0) + ')') : '') + '</label><select data-lf="model_id" data-idx="' + idx + '">' +
+              (rModels.length ? rModels.map(function (mod) { return '<option value="' + mod.id + '"' + (Number(ln.model_id) === mod.id ? ' selected' : '') + '>' + esc(mod.name + ' (' + mod.code + ')') + '</option>'; }).join('') : '<option value="">No models</option>') +
+              '</select></div>' +
+              (ln.item_type === 'part'
+                ? '<div class="field span-6"><label>Spare Part (Deducts Warehouse Good)</label><select data-lf="part_id" data-idx="' + idx + '">' +
+                  (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + ' (WH Good: ' + pt.warehouse_good + ')') + '</option>'; }).join('') : '<option value="">No spare parts on this model</option>') +
+                  '</select>' +
+                  (bt === 'centre' ? '<label class="checkbox-row" style="margin-top:6px;font-size:12.5px"><input type="checkbox" data-lf="credit_centre_stock" data-idx="' + idx + '"' + (ln.credit_centre_stock !== false ? ' checked' : '') + '> <span>Credit purchased parts to Service Centre Good Stock</span></label>' : '') +
+                  '</div>'
+                : '<div class="field span-6"><label>Attach Serial Batch (' + (bt === 'dealer' ? 'Dealer Dispatch Trace' : 'Optional') + ')</label><select data-lf="batch_id" data-idx="' + idx + '">' +
+                  '<option value="">No Batch Attached (Count Only)</option>' +
+                  availBatches.map(function (b) { return '<option value="' + b.id + '"' + (Number(ln.batch_id) === b.id ? ' selected' : '') + '>' + esc(b.batch_no + ' — ' + b.available_count + ' avail (' + b.available_range + ')') + '</option>'; }).join('') +
+                  '</select></div>') +
+              '<div class="field span-2"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
+              '<div class="field span-2"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
+              '<div class="field span-2"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + (gstType === 'none' ? 0 : ln.gst_percent) + '"' + (gstType === 'none' ? ' disabled' : '') + '></div>' +
+              '</div></div>';
+          }).join('');
+
+          linesEl.querySelectorAll('[data-rm-line]').forEach(function (b) {
+            b.onclick = function () { lines.splice(Number(b.dataset.rmLine), 1); renderLines(); refreshTotals(); };
+          });
+          linesEl.querySelectorAll('select[data-lf], input[type="checkbox"][data-lf]').forEach(function (el) {
+            el.onchange = function () {
+              var i = Number(el.dataset.idx), f = el.dataset.lf;
+              if (el.type === 'checkbox') lines[i][f] = el.checked;
+              else if (f === 'product_id' || f === 'range_id' || f === 'model_id' || f === 'part_id' || f === 'batch_id') {
+                lines[i][f] = el.value ? Number(el.value) : null;
+                if (f === 'product_id' || f === 'range_id' || f === 'model_id') lines[i].batch_id = null;
+              } else {
+                lines[i][f] = el.value;
+              }
+              renderLines();
+              refreshTotals();
+            };
+          });
+          linesEl.querySelectorAll('input[type="number"][data-lf]').forEach(function (el) {
+            el.oninput = function () {
+              var i = Number(el.dataset.idx), f = el.dataset.lf;
+              lines[i][f] = Number(el.value || 0);
+              var card = el.closest('.inv-line-card');
+              var gstTypeNow = m.querySelector('#nsi-gst').value;
+              var taxNow = Math.round((Number(lines[i].qty || 0) * Number(lines[i].rate || 0)) * 100) / 100;
+              var pctNow = gstTypeNow === 'none' ? 0 : Number(lines[i].gst_percent || 0);
+              var totNow = Math.round((taxNow + (taxNow * pctNow) / 100) * 100) / 100;
+              var lbl = card ? card.querySelector('.inv-line-head .strong') : null;
+              if (lbl) lbl.textContent = 'Line Total: ' + fmtRs(totNow);
+              refreshTotals();
+            };
+          });
+        }
+
+        btEl.onchange = function () {
+          renderPartyField();
+          if (btEl.value === 'centre' && lines.length === 1 && lines[0].item_type === 'finished_product' && firstPart) {
+            lines[0].item_type = 'part';
+            lines[0].rate = 450;
+          }
+          renderLines();
+          refreshTotals();
+        };
+        m.querySelector('#nsi-gst').onchange = function () { renderLines(); refreshTotals(); };
+        m.querySelector('#nsi-add-line').onclick = function () {
+          lines.push({
+            item_type: btEl.value === 'centre' ? 'part' : 'finished_product',
+            product_id: firstProd ? firstProd.id : null,
+            range_id: firstRange ? firstRange.id : null,
+            model_id: firstModel ? firstModel.id : null,
+            part_id: firstPart ? firstPart.id : null,
+            batch_id: null,
+            credit_centre_stock: true,
+            qty: 1,
+            rate: 500,
+            gst_percent: 18
+          });
+          renderLines();
+          refreshTotals();
+        };
+        m.querySelector('#nsi-cancel').onclick = closeModal;
+
+        renderPartyField();
+        renderLines();
+        refreshTotals();
+
+        m.querySelector('#nsi-save').onclick = async function () {
+          var bt = btEl.value;
+          var dealerId = bt === 'dealer' ? (m.querySelector('#nsi-did') && m.querySelector('#nsi-did').value) : null;
+          var centreId = bt === 'centre' ? (m.querySelector('#nsi-cid') && m.querySelector('#nsi-cid').value) : null;
+          var buyerName = bt === 'direct' ? (m.querySelector('#nsi-bname') && m.querySelector('#nsi-bname').value.trim()) : null;
+          if (bt === 'dealer' && !dealerId) { toast('Select a Dealer', 'error'); return; }
+          if (bt === 'centre' && !centreId) { toast('Select a Service Centre', 'error'); return; }
+          if (bt === 'direct' && !buyerName) { toast('Enter Direct Buyer Name', 'error'); return; }
+
+          for (var k = 0; k < lines.length; k++) {
+            if (lines[k].item_type === 'part' && !lines[k].part_id) {
+              toast('Line ' + (k + 1) + ': Select a valid Spare Part', 'error');
+              return;
+            }
+            if (lines[k].item_type === 'finished_product' && !lines[k].model_id) {
+              toast('Line ' + (k + 1) + ': Select a valid Model', 'error');
+              return;
+            }
+          }
+
+          var pAmt = Number(m.querySelector('#nsi-pamt').value || 0);
+          var payload = {
+            buyer_type: bt,
+            dealer_id: dealerId ? Number(dealerId) : null,
+            centre_id: centreId ? Number(centreId) : null,
+            buyer_name: buyerName || null,
+            buyer_mobile: m.querySelector('#nsi-mob').value.trim() || null,
+            buyer_gstin: m.querySelector('#nsi-gstin').value.trim().toUpperCase() || null,
+            buyer_address: m.querySelector('#nsi-addr').value.trim() || null,
+            invoice_date: m.querySelector('#nsi-date').value,
+            gst_type: m.querySelector('#nsi-gst').value,
+            notes: m.querySelector('#nsi-note').value.trim() || null,
+            items: lines.map(function (ln) {
+              return {
+                item_type: ln.item_type,
+                product_id: ln.product_id,
+                range_id: ln.range_id,
+                model_id: ln.model_id,
+                part_id: ln.item_type === 'part' ? ln.part_id : null,
+                batch_id: ln.item_type === 'finished_product' && ln.batch_id ? Number(ln.batch_id) : null,
+                credit_centre_stock: bt === 'centre' && ln.item_type === 'part' ? (ln.credit_centre_stock !== false) : false,
+                qty: Number(ln.qty),
+                rate: Number(ln.rate),
+                gst_percent: Number(ln.gst_percent)
+              };
+            }),
+            initial_payment: pAmt > 0 ? {
+              amount: pAmt,
+              mode: m.querySelector('#nsi-pmode').value,
+              reference_id: m.querySelector('#nsi-pref').value.trim() || null,
+              paid_at: m.querySelector('#nsi-date').value
+            } : null
+          };
+
+          try {
+            var created = await Api.post('/api/v1/sales', payload);
+            refCache = null;
+            toast('Sales Invoice ' + created.invoice_no + ' created', 'success');
+            closeModal();
+            load();
+          } catch (e) { toast(e.message, 'error'); }
+        };
+      }).catch(function (e) { toast(e.message, 'error'); });
+    }
+
+    async function load() {
+      try {
+        var q = {};
+        if (fSearch) q.search = fSearch;
+        if (fBuyerType) q.buyer_type = fBuyerType;
+        if (fStatus) q.payment_status = fStatus;
+        if (fFrom) q.date_from = fFrom;
+        if (fTo) q.date_to = fTo;
+
+        var res = await Api.get('/api/v1/sales', q);
+        var invoices = Api.itemsOf(res).items;
+        var sum = res.summary || {};
+
+        var topBtn = document.getElementById('sal-new-btn');
+        if (topBtn) topBtn.onclick = openNewSalesModal;
+
+        var kpis = '<div class="stat-grid">' +
+          '<div class="stat"><div class="label">Sales Invoices</div><div class="value">' + (sum.filtered_count != null ? sum.filtered_count : invoices.length) + '</div><div class="hint">' + (sum.dealer_dispatched_units || 0) + ' finished units billed</div></div>' +
+          '<div class="stat"><div class="label">Total Billed</div><div class="value">' + fmtRs(sum.filtered_total || 0) + '</div><div class="hint">Incl. GST across shown invoices</div></div>' +
+          '<div class="stat"><div class="label">Collected</div><div class="value" style="color:var(--green)">' + fmtRs(sum.filtered_collected || 0) + '</div><div class="hint">Payments received</div></div>' +
+          '<div class="stat"><div class="label">Balance Receivable</div><div class="value" style="color:' + ((sum.filtered_due || 0) > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(sum.filtered_due || 0) + '</div><div class="hint">Pending collections</div></div>' +
+          '</div>';
+
+        var toolbar = '<div class="card"><div class="toolbar">' +
+          '<div class="field" style="flex:1.4"><label for="si-q">Search</label><input id="si-q" value="' + esc(fSearch) + '" placeholder="Invoice No, Buyer, Serial, Batch, Model/Part"></div>' +
+          '<div class="field"><label for="si-bt">Buyer Type</label><select id="si-bt"><option value="">All Buyers</option>' +
+          '<option value="dealer"' + (fBuyerType === 'dealer' ? ' selected' : '') + '>Dealer</option>' +
+          '<option value="centre"' + (fBuyerType === 'centre' ? ' selected' : '') + '>Service Centre</option>' +
+          '<option value="direct"' + (fBuyerType === 'direct' ? ' selected' : '') + '>Direct Buyer</option>' +
+          '</select></div>' +
+          '<div class="field"><label for="si-st">Payment Status</label><select id="si-st"><option value="">All</option>' +
+          '<option value="unpaid"' + (fStatus === 'unpaid' ? ' selected' : '') + '>Unpaid</option>' +
+          '<option value="partial"' + (fStatus === 'partial' ? ' selected' : '') + '>Partial</option>' +
+          '<option value="paid"' + (fStatus === 'paid' ? ' selected' : '') + '>Paid</option>' +
+          '</select></div>' +
+          '<div class="field"><label for="si-df">From</label><input id="si-df" type="date" value="' + esc(fFrom) + '"></div>' +
+          '<div class="field"><label for="si-dt">To</label><input id="si-dt" type="date" value="' + esc(fTo) + '"></div>' +
+          '<button type="button" class="btn small" id="si-go">Filter</button>' +
+          '<button type="button" class="btn ghost small" id="si-reset">Reset</button>' +
+          '</div>' +
+          (invoices.length ? '<div class="table-wrap"><table><thead><tr><th>Invoice No &amp; Date</th><th>Buyer</th><th>Items &amp; Attached Batches</th><th>GST &amp; Grand Total</th><th>Collected / Due</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+            invoices.map(function (inv) {
+              var itemSummary = (inv.items || []).slice(0, 2).map(function (it) {
+                return (it.part_name || it.model_name || it.model_code || 'Item') + ' × ' + it.qty + (it.batch_no ? ' [' + it.batch_no + ']' : '');
+              }).join(', ') + ((inv.items || []).length > 2 ? (' +' + (inv.items.length - 2) + ' more') : '');
+              return '<tr>' +
+                '<td><b class="mono">' + esc(inv.invoice_no) + '</b><div class="sub">' + esc(inv.invoice_date) + '</div></td>' +
+                '<td><b>' + esc(inv.buyer_name) + '</b><div class="sub">' + badge(inv.buyer_type === 'centre' ? 'Service Centre' : inv.buyer_type === 'dealer' ? 'Dealer' : 'Direct', 'grey') + ' ' + esc(inv.buyer_mobile || '') + '</div></td>' +
+                '<td><div>' + esc(itemSummary || '—') + '</div><div class="sub">' + (inv.total_qty || 0) + ' qty' + (inv.attached_serials_count ? ' · ' + inv.attached_serials_count + ' serials attached' : '') + '</div></td>' +
+                '<td class="tnum"><b>' + fmtRs(inv.grand_total) + '</b><div class="sub">' + esc(gstBreakdownText(inv)) + '</div></td>' +
+                '<td class="tnum"><div style="color:var(--green)">Recd: ' + fmtRs(inv.paid_amount) + '</div><div class="sub">Due: <b>' + fmtRs(inv.balance_due) + '</b></div></td>' +
+                '<td>' + payBadge(inv.payment_status) + '</td>' +
+                '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
+                '<button type="button" class="btn secondary small" data-si-view="' + inv.id + '">Inspect / Collect</button>' +
+                '<button type="button" class="btn ghost small" data-si-pdf="' + inv.id + '" data-no="' + esc(inv.invoice_no) + '">PDF</button>' +
+                '</div></td></tr>';
+            }).join('') + '</tbody></table></div>' : '<div class="empty">No sales invoices match your filters. Click "+ New Sales Invoice" to raise one.</div>') +
+          '</div>';
+
+        body.innerHTML = kpis + toolbar;
+        var applyF = function () {
+          fSearch = body.querySelector('#si-q').value.trim();
+          fBuyerType = body.querySelector('#si-bt').value;
+          fStatus = body.querySelector('#si-st').value;
+          fFrom = body.querySelector('#si-df').value;
+          fTo = body.querySelector('#si-dt').value;
+          load();
+        };
+        body.querySelector('#si-go').onclick = applyF;
+        body.querySelector('#si-q').onkeydown = function (ev) { if (ev.key === 'Enter') applyF(); };
+        body.querySelector('#si-reset').onclick = function () { fSearch = ''; fBuyerType = ''; fStatus = ''; fFrom = ''; fTo = ''; load(); };
+        body.querySelectorAll('[data-si-view]').forEach(function (b) {
+          b.onclick = function () { openSalesDetailModal(Number(b.dataset.siView), { readOnly: false, onUpdated: load }); };
+        });
+        body.querySelectorAll('[data-si-pdf]').forEach(function (b) {
+          b.onclick = function () {
+            Api.download('/api/v1/sales/' + b.dataset.siPdf + '/pdf', null, (b.dataset.no || 'invoice') + '.pdf')
+              .then(function () { toast('Tax Invoice PDF downloaded', 'success'); })
+              .catch(function (e) { toast(e.message, 'error'); });
+          };
+        });
+      } catch (e) {
+        showAlert(body, e.message || 'Unable to load sales invoices.', 'error');
+      }
+    }
+    load();
+  }
+
+  async function renderCentreInvoices() {
+    renderStaffShell('#/app/centre-invoices', 'Owner Invoices (Parts & Purchases)', '<div class="loading"><div class="spinner"></div>Loading invoices from LUMOVIR HQ…</div>');
+    var body = document.getElementById('main-body');
+    var fSearch = '';
+    var fStatus = '';
+
+    async function load() {
+      try {
+        var q = {};
+        if (fSearch) q.search = fSearch;
+        if (fStatus) q.payment_status = fStatus;
+        var res = await Api.get('/api/v1/centre/invoices', q);
+        var invoices = Api.itemsOf(res).items;
+        var sum = res.summary || {};
+
+        var note = '<div class="callout" style="margin-top:0"><b>Paid Spare Part Invoices from LUMOVIR HQ:</b> These GST invoices cover spare parts purchased by your Service Centre (separate from free warranty challans and zero-deduction service payouts).</div>';
+        var kpis = '<div class="stat-grid">' +
+          '<div class="stat"><div class="label">Total Invoices</div><div class="value">' + (sum.total_invoices != null ? sum.total_invoices : invoices.length) + '</div><div class="hint">Billed by Owner HQ</div></div>' +
+          '<div class="stat"><div class="label">Total Billed</div><div class="value">' + fmtRs(sum.total_billed || 0) + '</div><div class="hint">Incl. GST</div></div>' +
+          '<div class="stat"><div class="label">Paid</div><div class="value" style="color:var(--green)">' + fmtRs(sum.total_paid || 0) + '</div><div class="hint">Settled with HQ</div></div>' +
+          '<div class="stat"><div class="label">Balance Due</div><div class="value" style="color:' + ((sum.balance_due || 0) > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(sum.balance_due || 0) + '</div><div class="hint">Remaining payable</div></div>' +
+          '</div>';
+
+        var toolbar = '<div class="card"><div class="toolbar">' +
+          '<div class="field" style="flex:1.5"><label for="ci-q">Search</label><input id="ci-q" value="' + esc(fSearch) + '" placeholder="Invoice No, Spare Part, Model"></div>' +
+          '<div class="field"><label for="ci-st">Status</label><select id="ci-st"><option value="">All</option>' +
+          '<option value="unpaid"' + (fStatus === 'unpaid' ? ' selected' : '') + '>Unpaid</option>' +
+          '<option value="partial"' + (fStatus === 'partial' ? ' selected' : '') + '>Partial</option>' +
+          '<option value="paid"' + (fStatus === 'paid' ? ' selected' : '') + '>Paid</option>' +
+          '</select></div>' +
+          '<button type="button" class="btn small" id="ci-go">Filter</button>' +
+          '</div>' +
+          (invoices.length ? '<div class="table-wrap"><table><thead><tr><th>Invoice No &amp; Date</th><th>Items Billed</th><th>GST &amp; Grand Total</th><th>Paid / Balance</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+            invoices.map(function (inv) {
+              var itemSummary = (inv.items || []).map(function (it) {
+                return (it.part_name || it.model_name || 'Item') + ' × ' + it.qty;
+              }).join(', ');
+              return '<tr>' +
+                '<td><b class="mono">' + esc(inv.invoice_no) + '</b><div class="sub">' + esc(inv.invoice_date) + '</div></td>' +
+                '<td>' + esc(itemSummary || '—') + '</td>' +
+                '<td class="tnum"><b>' + fmtRs(inv.grand_total) + '</b><div class="sub">' + esc(gstBreakdownText(inv)) + '</div></td>' +
+                '<td class="tnum"><div style="color:var(--green)">Paid: ' + fmtRs(inv.paid_amount) + '</div><div class="sub">Due: <b>' + fmtRs(inv.balance_due) + '</b></div></td>' +
+                '<td>' + payBadge(inv.payment_status) + '</td>' +
+                '<td><div style="display:flex;gap:6px">' +
+                '<button type="button" class="btn secondary small" data-ci-view="' + inv.id + '">Inspect</button>' +
+                '<button type="button" class="btn ghost small" data-ci-pdf="' + inv.id + '" data-no="' + esc(inv.invoice_no) + '">PDF</button>' +
+                '</div></td></tr>';
+            }).join('') + '</tbody></table></div>' : '<div class="empty">No purchase invoices billed to your Service Centre yet.</div>') +
+          '</div>';
+
+        body.innerHTML = note + kpis + toolbar;
+        body.querySelector('#ci-go').onclick = function () {
+          fSearch = body.querySelector('#ci-q').value.trim();
+          fStatus = body.querySelector('#ci-st').value;
+          load();
+        };
+        body.querySelectorAll('[data-ci-view]').forEach(function (b) {
+          b.onclick = function () { openSalesDetailModal(Number(b.dataset.ciView), { readOnly: true }); };
+        });
+        body.querySelectorAll('[data-ci-pdf]').forEach(function (b) {
+          b.onclick = function () {
+            Api.download('/api/v1/sales/' + b.dataset.ciPdf + '/pdf', null, (b.dataset.no || 'invoice') + '.pdf')
+              .then(function () { toast('Tax Invoice PDF downloaded', 'success'); })
+              .catch(function (e) { toast(e.message, 'error'); });
+          };
+        });
+      } catch (e) {
+        showAlert(body, e.message || 'Unable to load invoices.', 'error');
+      }
+    }
+    load();
+  }
+
   // ---------- Router (Owner & Service Centre Manager Portals Only) ----------
   async function route() {
     closeLightbox();
@@ -4281,12 +5729,12 @@
     }
 
     var r = u.role;
-    var ownerOnly = ['#/app/dashboard', '#/app/inventory', '#/app/products', '#/app/serials', '#/app/warranties', '#/app/centres', '#/app/users', '#/app/reports', '#/app/backups', '#/app/activity', '#/app/settings'];
+    var ownerOnly = ['#/app/dashboard', '#/app/inventory', '#/app/products', '#/app/serials', '#/app/warranties', '#/app/purchases', '#/app/sales', '#/app/centres', '#/app/users', '#/app/reports', '#/app/backups', '#/app/activity', '#/app/settings'];
     if (ownerOnly.indexOf(path) !== -1 && r !== 'owner') {
       location.hash = roleHome(r);
       return;
     }
-    if ((path === '#/app/centre-dashboard' || path === '#/app/centre-techs') && r !== 'centre_admin') {
+    if ((path === '#/app/centre-dashboard' || path === '#/app/centre-techs' || path === '#/app/centre-invoices') && r !== 'centre_admin') {
       location.hash = roleHome(r);
       return;
     }
@@ -4297,11 +5745,14 @@
       return renderInventoryUnified();
     }
     if (path === '#/app/warranties') return renderWarranties();
+    if (path === '#/app/purchases') return renderPurchases();
+    if (path === '#/app/sales') return renderSales();
     if (path === '#/app/replacements') return renderReplacements();
     if (path === '#/app/stock') return renderStock();
     if (path === '#/app/centres') return renderCentres();
     if (path === '#/app/users') return renderUsers();
     if (path === '#/app/payments') return renderPayments();
+    if (path === '#/app/centre-invoices') return renderCentreInvoices();
     if (path === '#/app/reports') return renderReports();
     if (path === '#/app/backups') return renderBackups();
     if (path === '#/app/activity') return renderActivity();

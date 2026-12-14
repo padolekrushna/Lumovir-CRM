@@ -212,20 +212,27 @@ publicRouter.get('/pincode/:pin', async (req, res) => {
     const ce = db.centres.find((c) => c.id === m.centre_id);
     return Boolean(ce && ce.active);
   });
-  const centre = mapping ? db.centres.find((c) => c.id === mapping.centre_id) || null : null;
+  const centre = mapping ? db.centres.find((c) => c.id === mapping.centre_id && c.active) || null : null;
+  const city = geo?.city || mapping?.city || centre?.city || '';
+  const taluka = geo?.taluka || mapping?.taluka || '';
+  const district = geo?.district || mapping?.district || centre?.district || '';
+  const state = geo?.state || mapping?.state || centre?.state || '';
+  const found = Boolean(city || taluka || district || (mapping && centre));
   res.json({
     pin_code: pin,
-    city: geo?.city || mapping?.city || centre?.city || '',
-    taluka: geo?.taluka || mapping?.taluka || '',
-    taluka_options: geo?.taluka_options || (geo?.taluka ? [geo.taluka] : []),
-    district: geo?.district || mapping?.district || centre?.district || '',
-    state: geo?.state || mapping?.state || centre?.state || '',
+    found,
+    city,
+    taluka,
+    taluka_options: geo?.taluka_options || (taluka ? [taluka] : []),
+    district,
+    state,
+    country: 'India',
     area: geo?.area || mapping?.area || '',
     mapped: Boolean(mapping && centre),
     centre_id: centre?.id || null,
     centre_name: centre?.name || null,
     distance_band: mapping?.distance_band || null,
-    sla_hours: mapping ? slaHoursForBand(mapping.distance_band) : 96,
+    sla_hours: mapping ? slaHoursForBand(mapping.distance_band) : 72,
   });
 });
 
@@ -253,6 +260,10 @@ publicRouter.get('/serial/check', (req, res) => {
   const warrantyVerified = Boolean(w && w.manual_verified);
   const warrantyExpired = Boolean(w && (w.status !== 'active' || w.expiry_date < todayIso()));
   const enrichedWarranty = w ? enrichWarranty(w) : null;
+  const dispatchedDealer = s.dealer_id ? db.dealers.find((d) => d.id === s.dealer_id) || null : null;
+  const salesInv = s.sales_invoice_id
+    ? db.salesInvoices.find((si) => si.id === s.sales_invoice_id) || null
+    : null;
   res.json({
     serial_no: s.serial_no,
     status: s.status,
@@ -266,6 +277,9 @@ publicRouter.get('/serial/check', (req, res) => {
     warranty_reg_deadline: regWindow.deadline,
     seven_month_expired: regWindow.expired,
     enforce_seven_month_warranty_limit: limitEnabled,
+    dispatched_dealer_id: dispatchedDealer?.id || null,
+    dispatched_dealer_name: dispatchedDealer?.name || null,
+    sales_invoice_no: salesInv?.invoice_no || null,
     range,
     model,
     product,

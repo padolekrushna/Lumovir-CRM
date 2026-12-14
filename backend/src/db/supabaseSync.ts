@@ -40,10 +40,18 @@ function maxIdOf(rows: Array<{ id: number }>): number {
   return max;
 }
 
+const missingTablesWarned = new Set<string>();
+let serialDispatchUnsupported = false;
+
+function isMissingRelationOrCacheErr(msg: string): boolean {
+  return /does not exist|schema cache|PGRST205|Could not find the table/i.test(msg || '');
+}
+
 async function fetchAllRows<T = Record<string, any>>(
   client: SupabaseClient,
   table: string,
-  orderBy?: string
+  orderBy?: string,
+  optional = false
 ): Promise<T[]> {
   const out: T[] = [];
   const pageSize = 1000;
@@ -55,6 +63,15 @@ async function fetchAllRows<T = Record<string, any>>(
     }
     const { data, error } = await query;
     if (error) {
+      if (optional && isMissingRelationOrCacheErr(error.message)) {
+        if (!missingTablesWarned.has(table)) {
+          missingTablesWarned.add(table);
+          console.warn(
+            `[SupabaseSync] Optional table '${table}' not found in Supabase yet; apply supabase/schema.sql Purchase & Sales SQL migration.`
+          );
+        }
+        return [];
+      }
       throw new Error(`Supabase fetch failed (${table}): ${error.message}`);
     }
     const rows = (data || []) as T[];
@@ -74,19 +91,56 @@ function stripTalukaField(rows: Array<Record<string, unknown>>): Array<Record<st
   });
 }
 
+function stripSerialDispatchFields(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const {
+      dealer_id: _d,
+      sales_invoice_id: _s,
+      purchase_invoice_id: _p,
+      ...rest
+    } = row;
+    return rest;
+  });
+}
+
 async function upsertChunks(
   client: SupabaseClient,
   table: string,
   rows: Array<Record<string, unknown>>,
-  onConflict = 'id'
+  onConflict = 'id',
+  optional = false
 ): Promise<void> {
   if (!rows.length) return;
-  const payload = talukaUnsupportedTables.has(table) ? stripTalukaField(rows) : rows;
+  let payload = talukaUnsupportedTables.has(table) ? stripTalukaField(rows) : rows;
+  if (table === 'serials' && serialDispatchUnsupported) {
+    payload = stripSerialDispatchFields(payload);
+  }
   const chunkSize = 500;
   for (let i = 0; i < payload.length; i += chunkSize) {
     const chunk = payload.slice(i, i + chunkSize);
     const { error } = await client.from(table).upsert(chunk, { onConflict });
     if (error) {
+      if (optional && isMissingRelationOrCacheErr(error.message)) {
+        if (!missingTablesWarned.has(table)) {
+          missingTablesWarned.add(table);
+          console.warn(
+            `[SupabaseSync] Optional table '${table}' not created in Supabase yet; skipping sync for '${table}'. Run supabase/schema.sql migration in Supabase SQL Editor.`
+          );
+        }
+        return;
+      }
+      if (
+        table === 'serials' &&
+        !serialDispatchUnsupported &&
+        /(dealer_id|sales_invoice_id|purchase_invoice_id)/i.test(error.message) &&
+        /column|schema cache/i.test(error.message)
+      ) {
+        serialDispatchUnsupported = true;
+        console.warn(
+          `[SupabaseSync] 'serials' invoice dispatch columns not present yet; retrying without them. Apply supabase/schema.sql migration.`
+        );
+        return upsertChunks(client, table, stripSerialDispatchFields(rows), onConflict, optional);
+      }
       if (
         !talukaUnsupportedTables.has(table) &&
         /taluka/i.test(error.message) &&
@@ -96,7 +150,7 @@ async function upsertChunks(
         console.warn(
           `[SupabaseSync] '${table}.taluka' column not present yet; retrying without taluka. Apply supabase/schema.sql migration to persist taluka column.`
         );
-        return upsertChunks(client, table, stripTalukaField(rows), onConflict);
+        return upsertChunks(client, table, stripTalukaField(rows), onConflict, optional);
       }
       throw new Error(`Supabase upsert failed (${table}): ${error.message}`);
     }
@@ -106,10 +160,12 @@ async function upsertChunks(
 async function reconcileDeletedIds(
   client: SupabaseClient,
   table: string,
-  keepIds: number[]
+  keepIds: number[],
+  optional = false
 ): Promise<void> {
   const { data, error } = await client.from(table).select('id');
   if (error) {
+    if (optional && isMissingRelationOrCacheErr(error.message)) return;
     throw new Error(`Supabase id check failed (${table}): ${error.message}`);
   }
   const keepSet = new Set(keepIds);
@@ -211,6 +267,9 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         mfg_date: cleanDate(s.mfg_date),
         status: s.status,
         cancel_reason: s.cancel_reason ?? null,
+        dealer_id: s.dealer_id ?? null,
+        sales_invoice_id: s.sales_invoice_id ?? null,
+        purchase_invoice_id: s.purchase_invoice_id ?? null,
         created_at: s.created_at,
       })),
     },
@@ -631,20 +690,175 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         snapshot_json: bk.snapshot_json || '',
         created_at: bk.created_at,
       })),
+    },
+    {
+      table: 'vendors',
+      rows: db.vendors.map((v) => ({
+        id: v.id,
+        name: v.name,
+        contact_person: v.contact_person ?? null,
+        gstin: v.gstin ?? null,
+        mobile: v.mobile ?? null,
+        email: v.email ?? null,
+        pin_code: v.pin_code ?? null,
+        city: v.city ?? null,
+        taluka: v.taluka ?? null,
+        district: v.district ?? null,
+        state: v.state ?? 'Maharashtra',
+        address: v.address ?? null,
+        active: Boolean(v.active),
+        created_at: v.created_at,
+      })),
+    },
+    {
+      table: 'finished_goods_stock',
+      onConflict: 'model_id',
+      rows: db.finishedStock.map((fs) => ({
+        model_id: fs.model_id,
+        good_qty: fs.good_qty,
+        sold_qty: fs.sold_qty,
+      })),
+    },
+    {
+      table: 'purchase_invoices',
+      rows: db.purchaseInvoices.map((pi) => ({
+        id: pi.id,
+        purchase_no: pi.purchase_no,
+        vendor_id: pi.vendor_id,
+        supplier_bill_no: pi.supplier_bill_no ?? null,
+        bill_date: cleanDate(pi.bill_date),
+        gst_type: pi.gst_type,
+        subtotal: pi.subtotal,
+        gst_total: pi.gst_total,
+        grand_total: pi.grand_total,
+        paid_amount: pi.paid_amount,
+        payment_status: pi.payment_status,
+        attachment_url: pi.attachment_url ?? null,
+        notes: pi.notes ?? null,
+        created_by: pi.created_by ?? null,
+        created_at: pi.created_at,
+      })),
+    },
+    {
+      table: 'purchase_items',
+      rows: db.purchaseItems.map((it) => ({
+        id: it.id,
+        purchase_id: it.purchase_id,
+        item_type: it.item_type,
+        product_id: it.product_id ?? null,
+        range_id: it.range_id ?? null,
+        model_id: it.model_id ?? null,
+        part_id: it.part_id ?? null,
+        qty: it.qty,
+        rate: it.rate,
+        gst_percent: it.gst_percent,
+        taxable_amount: it.taxable_amount,
+        gst_amount: it.gst_amount,
+        line_total: it.line_total,
+        batch_id: it.batch_id ?? null,
+      })),
+    },
+    {
+      table: 'purchase_payments',
+      rows: db.purchasePayments.map((pp) => ({
+        id: pp.id,
+        purchase_id: pp.purchase_id,
+        amount: pp.amount,
+        mode: pp.mode,
+        reference_id: pp.reference_id ?? null,
+        paid_at: cleanDate(pp.paid_at),
+        note: pp.note ?? null,
+        recorded_by: pp.recorded_by ?? null,
+        created_at: pp.created_at,
+      })),
+    },
+    {
+      table: 'sales_invoices',
+      rows: db.salesInvoices.map((si) => ({
+        id: si.id,
+        invoice_no: si.invoice_no,
+        invoice_date: cleanDate(si.invoice_date),
+        buyer_type: si.buyer_type,
+        dealer_id: si.dealer_id ?? null,
+        centre_id: si.centre_id ?? null,
+        buyer_name: si.buyer_name,
+        buyer_mobile: si.buyer_mobile ?? null,
+        buyer_gstin: si.buyer_gstin ?? null,
+        buyer_address: si.buyer_address ?? null,
+        gst_type: si.gst_type,
+        subtotal: si.subtotal,
+        gst_total: si.gst_total,
+        grand_total: si.grand_total,
+        paid_amount: si.paid_amount,
+        payment_status: si.payment_status,
+        notes: si.notes ?? null,
+        created_by: si.created_by ?? null,
+        created_at: si.created_at,
+      })),
+    },
+    {
+      table: 'sales_items',
+      rows: db.salesItems.map((it) => ({
+        id: it.id,
+        sales_id: it.sales_id,
+        item_type: it.item_type,
+        product_id: it.product_id ?? null,
+        range_id: it.range_id ?? null,
+        model_id: it.model_id ?? null,
+        part_id: it.part_id ?? null,
+        qty: it.qty,
+        rate: it.rate,
+        gst_percent: it.gst_percent,
+        taxable_amount: it.taxable_amount,
+        gst_amount: it.gst_amount,
+        line_total: it.line_total,
+        batch_id: it.batch_id ?? null,
+        serial_nos: it.serial_nos || [],
+        credit_centre_stock: Boolean(it.credit_centre_stock),
+      })),
+    },
+    {
+      table: 'sales_payments',
+      rows: db.salesPayments.map((sp) => ({
+        id: sp.id,
+        sales_id: sp.sales_id,
+        amount: sp.amount,
+        mode: sp.mode,
+        reference_id: sp.reference_id ?? null,
+        paid_at: cleanDate(sp.paid_at),
+        note: sp.note ?? null,
+        recorded_by: sp.recorded_by ?? null,
+        created_at: sp.created_at,
+      })),
     }
   );
 
   return tables;
 }
 
+const OPTIONAL_SYNC_TABLES = new Set([
+  'vendors',
+  'finished_goods_stock',
+  'purchase_invoices',
+  'purchase_items',
+  'purchase_payments',
+  'sales_invoices',
+  'sales_items',
+  'sales_payments',
+]);
+
 const SYNC_TIERS: string[][] = [
-  ['pin_directory', 'products', 'centres', 'dealers', 'customers', 'settings', 'backup_snapshots'],
+  ['pin_directory', 'products', 'centres', 'dealers', 'customers', 'vendors', 'settings', 'backup_snapshots'],
   ['product_ranges', 'staff_users', 'pin_mappings', 'problems'],
   ['product_models'],
-  ['serial_batches', 'parts'],
+  ['serial_batches', 'parts', 'finished_goods_stock', 'purchase_invoices', 'sales_invoices'],
   [
     'serials',
     'serial_sequences',
+    'purchase_items',
+    'purchase_payments',
+    'sales_items',
+    'sales_payments',
     'warehouse_stock',
     'warehouse_purchases',
     'centre_stock',
@@ -680,7 +894,15 @@ export async function syncDbToSupabase(includePinDirectory = false): Promise<voi
       .filter((item): item is NonNullable<typeof item> => Boolean(item && item.rows.length > 0));
     if (items.length > 0) {
       await Promise.all(
-        items.map((item) => upsertChunks(client, item.table, item.rows, item.onConflict || 'id'))
+        items.map((item) =>
+          upsertChunks(
+            client,
+            item.table,
+            item.rows,
+            item.onConflict || 'id',
+            OPTIONAL_SYNC_TABLES.has(item.table)
+          )
+        )
       );
     }
   }
@@ -709,12 +931,18 @@ export async function syncDbToSupabase(includePinDirectory = false): Promise<voi
       ],
       [
         { table: 'serials', ids: db.serials.map((x) => x.id) },
+        { table: 'purchase_items', ids: db.purchaseItems.map((x) => x.id) },
+        { table: 'purchase_payments', ids: db.purchasePayments.map((x) => x.id) },
+        { table: 'sales_items', ids: db.salesItems.map((x) => x.id) },
+        { table: 'sales_payments', ids: db.salesPayments.map((x) => x.id) },
         { table: 'warehouse_purchases', ids: db.warehousePurchases.map((x) => x.id) },
         { table: 'stock_requests', ids: db.stockRequests.map((x) => x.id) },
       ],
       [
         { table: 'serial_batches', ids: db.serialBatches.map((x) => x.id) },
         { table: 'parts', ids: db.parts.map((x) => x.id) },
+        { table: 'purchase_invoices', ids: db.purchaseInvoices.map((x) => x.id) },
+        { table: 'sales_invoices', ids: db.salesInvoices.map((x) => x.id) },
       ],
       [{ table: 'product_models', ids: db.models.map((x) => x.id) }],
       [
@@ -728,10 +956,13 @@ export async function syncDbToSupabase(includePinDirectory = false): Promise<voi
         { table: 'centres', ids: db.centres.map((x) => x.id) },
         { table: 'dealers', ids: db.dealers.map((x) => x.id) },
         { table: 'customers', ids: db.customers.map((x) => x.id) },
+        { table: 'vendors', ids: db.vendors.map((x) => x.id) },
       ],
     ];
     for (const grp of reverseGroups) {
-      await Promise.all(grp.map((g) => reconcileDeletedIds(client, g.table, g.ids)));
+      await Promise.all(
+        grp.map((g) => reconcileDeletedIds(client, g.table, g.ids, OPTIONAL_SYNC_TABLES.has(g.table)))
+      );
     }
   } else {
     await Promise.all([
@@ -785,6 +1016,14 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     activityLog,
     settings,
     backups,
+    vendors,
+    finishedGoodsStock,
+    purchaseInvoices,
+    purchaseItems,
+    purchasePayments,
+    salesInvoices,
+    salesItems,
+    salesPayments,
   ] = await Promise.all([
     fetchAllRows(client, 'pin_directory'),
     fetchAllRows(client, 'products', 'id'),
@@ -820,6 +1059,14 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     fetchAllRows(client, 'activity_log', 'id'),
     fetchAllRows(client, 'settings'),
     fetchAllRows(client, 'backup_snapshots', 'id'),
+    fetchAllRows(client, 'vendors', 'id', true),
+    fetchAllRows(client, 'finished_goods_stock', undefined, true),
+    fetchAllRows(client, 'purchase_invoices', 'id', true),
+    fetchAllRows(client, 'purchase_items', 'id', true),
+    fetchAllRows(client, 'purchase_payments', 'id', true),
+    fetchAllRows(client, 'sales_invoices', 'id', true),
+    fetchAllRows(client, 'sales_items', 'id', true),
+    fetchAllRows(client, 'sales_payments', 'id', true),
   ]);
 
   let upgradedPinDir = false;
@@ -917,6 +1164,9 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     mfg_date: cleanDate(r.mfg_date),
     status: r.status as 'active' | 'registered' | 'cancelled',
     cancel_reason: cleanStr(r.cancel_reason),
+    dealer_id: r.dealer_id != null ? Number(r.dealer_id) : null,
+    sales_invoice_id: r.sales_invoice_id != null ? Number(r.sales_invoice_id) : null,
+    purchase_invoice_id: r.purchase_invoice_id != null ? Number(r.purchase_invoice_id) : null,
     created_at: String(r.created_at),
   }));
 
@@ -1365,6 +1615,129 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     created_at: String(r.created_at),
   }));
 
+  db.vendors = vendors.map((r) => ({
+    id: Number(r.id),
+    name: String(r.name),
+    contact_person: cleanStr(r.contact_person),
+    gstin: cleanStr(r.gstin),
+    mobile: cleanStr(r.mobile),
+    email: cleanStr(r.email),
+    pin_code: cleanStr(r.pin_code),
+    city: cleanStr(r.city),
+    taluka: cleanStr(r.taluka),
+    district: cleanStr(r.district),
+    state: cleanStr(r.state),
+    address: cleanStr(r.address),
+    active: r.active !== false,
+    created_at: String(r.created_at),
+  }));
+
+  db.finishedStock = finishedGoodsStock.map((r) => ({
+    model_id: Number(r.model_id),
+    good_qty: cleanNum(r.good_qty, 0),
+    sold_qty: cleanNum(r.sold_qty, 0),
+  }));
+
+  db.purchaseInvoices = purchaseInvoices.map((r) => ({
+    id: Number(r.id),
+    purchase_no: String(r.purchase_no),
+    vendor_id: Number(r.vendor_id),
+    supplier_bill_no: cleanStr(r.supplier_bill_no),
+    bill_date: cleanDate(r.bill_date) || String(r.created_at || '').slice(0, 10),
+    gst_type: (r.gst_type || 'cgst_sgst') as 'cgst_sgst' | 'igst' | 'none',
+    subtotal: cleanNum(r.subtotal, 0),
+    gst_total: cleanNum(r.gst_total, 0),
+    grand_total: cleanNum(r.grand_total, 0),
+    paid_amount: cleanNum(r.paid_amount, 0),
+    payment_status: (r.payment_status || 'unpaid') as 'unpaid' | 'partial' | 'paid',
+    attachment_url: cleanStr(r.attachment_url),
+    notes: cleanStr(r.notes),
+    created_by: cleanStr(r.created_by),
+    created_at: String(r.created_at),
+  }));
+
+  db.purchaseItems = purchaseItems.map((r) => ({
+    id: Number(r.id),
+    purchase_id: Number(r.purchase_id),
+    item_type: (r.item_type || 'part') as 'part' | 'finished_product',
+    product_id: r.product_id != null ? Number(r.product_id) : null,
+    range_id: r.range_id != null ? Number(r.range_id) : null,
+    model_id: r.model_id != null ? Number(r.model_id) : null,
+    part_id: r.part_id != null ? Number(r.part_id) : null,
+    qty: cleanNum(r.qty, 1),
+    rate: cleanNum(r.rate, 0),
+    gst_percent: cleanNum(r.gst_percent, 0),
+    taxable_amount: cleanNum(r.taxable_amount, 0),
+    gst_amount: cleanNum(r.gst_amount, 0),
+    line_total: cleanNum(r.line_total, 0),
+    batch_id: r.batch_id != null ? Number(r.batch_id) : null,
+  }));
+
+  db.purchasePayments = purchasePayments.map((r) => ({
+    id: Number(r.id),
+    purchase_id: Number(r.purchase_id),
+    amount: cleanNum(r.amount, 0),
+    mode: String(r.mode || 'NEFT'),
+    reference_id: cleanStr(r.reference_id),
+    paid_at: cleanDate(r.paid_at) || String(r.created_at || '').slice(0, 10),
+    note: cleanStr(r.note),
+    recorded_by: cleanStr(r.recorded_by),
+    created_at: String(r.created_at),
+  }));
+
+  db.salesInvoices = salesInvoices.map((r) => ({
+    id: Number(r.id),
+    invoice_no: String(r.invoice_no),
+    invoice_date: cleanDate(r.invoice_date) || String(r.created_at || '').slice(0, 10),
+    buyer_type: (r.buyer_type || 'dealer') as 'dealer' | 'centre' | 'direct',
+    dealer_id: r.dealer_id != null ? Number(r.dealer_id) : null,
+    centre_id: r.centre_id != null ? Number(r.centre_id) : null,
+    buyer_name: String(r.buyer_name),
+    buyer_mobile: cleanStr(r.buyer_mobile),
+    buyer_gstin: cleanStr(r.buyer_gstin),
+    buyer_address: cleanStr(r.buyer_address),
+    gst_type: (r.gst_type || 'cgst_sgst') as 'cgst_sgst' | 'igst' | 'none',
+    subtotal: cleanNum(r.subtotal, 0),
+    gst_total: cleanNum(r.gst_total, 0),
+    grand_total: cleanNum(r.grand_total, 0),
+    paid_amount: cleanNum(r.paid_amount, 0),
+    payment_status: (r.payment_status || 'unpaid') as 'unpaid' | 'partial' | 'paid',
+    notes: cleanStr(r.notes),
+    created_by: cleanStr(r.created_by),
+    created_at: String(r.created_at),
+  }));
+
+  db.salesItems = salesItems.map((r) => ({
+    id: Number(r.id),
+    sales_id: Number(r.sales_id),
+    item_type: (r.item_type || 'part') as 'part' | 'finished_product',
+    product_id: r.product_id != null ? Number(r.product_id) : null,
+    range_id: r.range_id != null ? Number(r.range_id) : null,
+    model_id: r.model_id != null ? Number(r.model_id) : null,
+    part_id: r.part_id != null ? Number(r.part_id) : null,
+    qty: cleanNum(r.qty, 1),
+    rate: cleanNum(r.rate, 0),
+    gst_percent: cleanNum(r.gst_percent, 0),
+    taxable_amount: cleanNum(r.taxable_amount, 0),
+    gst_amount: cleanNum(r.gst_amount, 0),
+    line_total: cleanNum(r.line_total, 0),
+    batch_id: r.batch_id != null ? Number(r.batch_id) : null,
+    serial_nos: Array.isArray(r.serial_nos) ? r.serial_nos.map(String) : [],
+    credit_centre_stock: Boolean(r.credit_centre_stock),
+  }));
+
+  db.salesPayments = salesPayments.map((r) => ({
+    id: Number(r.id),
+    sales_id: Number(r.sales_id),
+    amount: cleanNum(r.amount, 0),
+    mode: String(r.mode || 'NEFT'),
+    reference_id: cleanStr(r.reference_id),
+    paid_at: cleanDate(r.paid_at) || String(r.created_at || '').slice(0, 10),
+    note: cleanStr(r.note),
+    recorded_by: cleanStr(r.recorded_by),
+    created_at: String(r.created_at),
+  }));
+
   // Restore ID counters cleanly matching store.ts key names
   setCounter('products', maxIdOf(db.products));
   setCounter('ranges', maxIdOf(db.ranges));
@@ -1394,6 +1767,13 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
   setCounter('alerts', maxIdOf(db.alerts));
   setCounter('activity_log', maxIdOf(db.activityLog));
   setCounter('backups', maxIdOf(db.backups));
+  setCounter('vendors', maxIdOf(db.vendors));
+  setCounter('purchase_invoices', maxIdOf(db.purchaseInvoices));
+  setCounter('purchase_items', maxIdOf(db.purchaseItems));
+  setCounter('purchase_payments', maxIdOf(db.purchasePayments));
+  setCounter('sales_invoices', maxIdOf(db.salesInvoices));
+  setCounter('sales_items', maxIdOf(db.salesItems));
+  setCounter('sales_payments', maxIdOf(db.salesPayments));
 
   // Restore sequential document numbers
   let maxCompSeq = 141;
@@ -1415,6 +1795,26 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     }
   }
   db.challanSeq = maxChallanSeq;
+
+  let maxPurchaseSeq = 0;
+  for (const pi of db.purchaseInvoices) {
+    const m = /-(\d+)$/.exec(pi.purchase_no || '');
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (!Number.isNaN(n)) maxPurchaseSeq = Math.max(maxPurchaseSeq, n);
+    }
+  }
+  db.purchaseSeq = maxPurchaseSeq;
+
+  let maxSalesSeq = 0;
+  for (const si of db.salesInvoices) {
+    const m = /-(\d+)$/.exec(si.invoice_no || '');
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (!Number.isNaN(n)) maxSalesSeq = Math.max(maxSalesSeq, n);
+    }
+  }
+  db.salesSeq = maxSalesSeq;
 
   // Restore active plain happy codes from notifications when matching hash
   db.plainHappyCodes.clear();

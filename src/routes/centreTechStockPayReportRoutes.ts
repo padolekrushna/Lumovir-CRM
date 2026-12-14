@@ -40,6 +40,7 @@ import {
   db,
   enrichComplaint,
   logActivity,
+  lookupPinGeo,
   nextChallanNo,
   nextId,
   nextStaffUserCode,
@@ -186,12 +187,19 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
 
   const centrePins = db.pinMappings
     .filter((m) => m.centre_id === cid)
-    .map((m) => ({
-      ...m,
-      open_complaints_count: openComps.filter(
-        (c) => String(c.pin_code || '').trim() === m.pin_code
-      ).length,
-    }));
+    .map((m) => {
+      const geo = lookupPinGeo(m.pin_code);
+      return {
+        ...m,
+        city: m.city || geo?.city || centre?.city || null,
+        taluka: m.taluka || geo?.taluka || null,
+        district: m.district || geo?.district || centre?.district || null,
+        state: m.state || geo?.state || centre?.state || 'Maharashtra',
+        open_complaints_count: openComps.filter(
+          (c) => String(c.pin_code || '').trim() === m.pin_code
+        ).length,
+      };
+    });
 
   const totalGoodReceived = sparePartsLedger.reduce((s, r) => s + r.good_received, 0);
   const totalGoodOnHand = sparePartsLedger.reduce((s, r) => s + r.good_qty, 0);
@@ -231,17 +239,25 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
 
 centreRouter.get('/pins', centreOnly, (req: AuthRequest, res) => {
   const cid = getCentreId(req)!;
+  const centre = db.centres.find((ce) => ce.id === cid) || null;
   const items = db.pinMappings
     .filter((m) => m.centre_id === cid)
-    .map((m) => ({
-      ...m,
-      open_complaints_count: db.complaints.filter(
-        (c) =>
-          c.centre_id === cid &&
-          String(c.pin_code || '').trim() === m.pin_code &&
-          OPEN_STATUSES.includes(c.status)
-      ).length,
-    }));
+    .map((m) => {
+      const geo = lookupPinGeo(m.pin_code);
+      return {
+        ...m,
+        city: m.city || geo?.city || centre?.city || null,
+        taluka: m.taluka || geo?.taluka || null,
+        district: m.district || geo?.district || centre?.district || null,
+        state: m.state || geo?.state || centre?.state || 'Maharashtra',
+        open_complaints_count: db.complaints.filter(
+          (c) =>
+            c.centre_id === cid &&
+            String(c.pin_code || '').trim() === m.pin_code &&
+            OPEN_STATUSES.includes(c.status)
+        ).length,
+      };
+    });
   res.json({ items });
 });
 
@@ -339,9 +355,31 @@ centreRouter.get('/complaints', centreOnly, (req: AuthRequest, res) => {
         c.complaint_no.toLowerCase().includes(q) ||
         (serial?.serial_no || '').toLowerCase().includes(q) ||
         (cust?.mobile || '').toLowerCase().includes(q) ||
-        (cust?.name || '').toLowerCase().includes(q)
+        (cust?.name || '').toLowerCase().includes(q) ||
+        (c.pin_code || '').toLowerCase().includes(q) ||
+        (c.taluka || '').toLowerCase().includes(q)
       );
     });
+  }
+  if (req.query.date_from) {
+    const rawFrom = String(req.query.date_from).trim();
+    const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom)
+      ? new Date(`${rawFrom}T00:00:00.000Z`)
+      : new Date(rawFrom);
+    if (!Number.isNaN(fromDate.getTime())) {
+      const fromIso = fromDate.toISOString();
+      rows = rows.filter((c) => c.created_at >= fromIso);
+    }
+  }
+  if (req.query.date_to) {
+    const rawTo = String(req.query.date_to).trim();
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTo)
+      ? new Date(`${rawTo}T23:59:59.999Z`)
+      : new Date(rawTo);
+    if (!Number.isNaN(toDate.getTime())) {
+      const toIso = toDate.toISOString();
+      rows = rows.filter((c) => c.created_at <= toIso);
+    }
   }
   rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
   res.json(
