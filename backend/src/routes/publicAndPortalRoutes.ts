@@ -2,7 +2,14 @@ import { Router } from 'express';
 import multer from 'multer';
 import { requireRole, type AuthRequest } from '../auth.js';
 import { certificatePdfBuffer, crmBlueprintPdfBuffer } from '../exports.js';
-import { doWarrantyRegister, registerComplaint, slaHoursForBand } from '../logic.js';
+import {
+  doWarrantyRegister,
+  isSevenMonthWarrantyLimitEnabled,
+  OPEN_STATUSES,
+  registerComplaint,
+  sevenMonthDeadlineForSerial,
+  slaHoursForBand,
+} from '../logic.js';
 import { isTestRuntime } from '../env.js';
 import { scheduleSupabaseSync } from '../db/supabaseSync.js';
 import { extractUploadedFiles, extractUploadedMediaList } from '../uploads.js';
@@ -239,6 +246,13 @@ publicRouter.get('/serial/check', (req, res) => {
   const w = db.warranties.find((x) => x.serial_id === s.id);
   const cust = w ? db.customers.find((c) => c.id === w.customer_id) : null;
   const custGeo = cust?.pin_code ? lookupPinGeo(cust.pin_code) : null;
+  const openComp =
+    db.complaints.find((c) => c.serial_id === s.id && OPEN_STATUSES.includes(c.status)) || null;
+  const limitEnabled = isSevenMonthWarrantyLimitEnabled();
+  const regWindow = sevenMonthDeadlineForSerial(s);
+  const warrantyVerified = Boolean(w && w.manual_verified);
+  const warrantyExpired = Boolean(w && (w.status !== 'active' || w.expiry_date < todayIso()));
+  const enrichedWarranty = w ? enrichWarranty(w) : null;
   res.json({
     serial_no: s.serial_no,
     status: s.status,
@@ -247,14 +261,28 @@ publicRouter.get('/serial/check', (req, res) => {
     range_name: range?.name || null,
     range_code: range?.code || s.series || null,
     model_name: model?.name || null,
+    warranty_months: model?.warranty_months || product?.default_warranty_months || 24,
+    serial_mfg_date: regWindow.genDate,
+    warranty_reg_deadline: regWindow.deadline,
+    seven_month_expired: regWindow.expired,
+    enforce_seven_month_warranty_limit: limitEnabled,
     range,
     model,
     product,
     registered: Boolean(w),
+    warranty_verified: warrantyVerified,
+    warranty_expired: warrantyExpired,
     warranty_status: w ? w.status : null,
-    warranty: w
+    open_complaint: openComp
+      ? { id: openComp.id, complaint_no: openComp.complaint_no, status: openComp.status }
+      : null,
+    warranty: enrichedWarranty
       ? {
-          ...enrichWarranty(w),
+          ...enrichedWarranty,
+          purchase_date: warrantyVerified ? enrichedWarranty.purchase_date : null,
+          expiry_date: warrantyVerified ? enrichedWarranty.expiry_date : null,
+          motor_expiry_date: warrantyVerified ? enrichedWarranty.motor_expiry_date : null,
+          electrical_expiry_date: warrantyVerified ? enrichedWarranty.electrical_expiry_date : null,
           house: cust?.house || null,
           area: cust?.area || null,
           city: cust?.city || null,

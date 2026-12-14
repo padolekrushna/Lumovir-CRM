@@ -1337,6 +1337,15 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     });
     upgradedContactSettings = true;
   }
+  if (!db.settings.has('enforce_seven_month_warranty_limit')) {
+    db.settings.set('enforce_seven_month_warranty_limit', {
+      key: 'enforce_seven_month_warranty_limit',
+      value: 'true',
+      updated_by: 'System',
+      updated_at: new Date().toISOString(),
+    });
+    upgradedContactSettings = true;
+  }
   if (upgradedContactSettings) {
     scheduleSupabaseSync();
   }

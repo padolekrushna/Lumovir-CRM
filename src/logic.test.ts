@@ -353,3 +353,142 @@ test('HTTP API: public contact settings, PIN taluka endpoint, and multipart comp
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }
 });
+
+test('7-month warranty registration window & Owner toggle + serial/check verification masking', async () => {
+  seedDemoData();
+  const app = createApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    // 1. Login as Owner
+    const loginRes = await fetch(`${baseUrl}/api/v1/auth/staff/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expected_role: 'owner',
+        identifier: 'owner@lumovir.demo',
+        password: 'Owner@Lumovir2026',
+      }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { access_token: ownerToken } = (await loginRes.json()) as any;
+    const ownerHeaders = { Authorization: `Bearer ${ownerToken}`, 'Content-Type': 'application/json' };
+
+    // 2. Check Owner Dashboard exposes enforce_seven_month_warranty_limit = true by default
+    const dashRes = await fetch(`${baseUrl}/api/v1/dashboard/owner`, { headers: ownerHeaders });
+    assert.equal(dashRes.status, 200);
+    const dash = (await dashRes.json()) as any;
+    assert.equal(dash.enforce_seven_month_warranty_limit, true);
+
+    // 3. Create an old serial (> 7 months ago)
+    const oldMfg = addMonthsIso(new Date().toISOString().slice(0, 10), -8);
+    const bcf = db.models.find((m) => m.code === 'BCF')!;
+    const oldSerialNo = 'LUM-PR-BCF-OLD-0099';
+    db.serials.push({
+      id: 9999,
+      serial_no: oldSerialNo,
+      model_id: bcf.id,
+      series: 'PR',
+      batch_id: null,
+      mfg_date: oldMfg,
+      status: 'active',
+      cancel_reason: null,
+      created_at: `${oldMfg}T00:00:00.000Z`,
+    });
+
+    // Serial check shows seven_month_expired = true while filter is active
+    const chkOld = await fetch(`${baseUrl}/api/v1/public/serial/check?serial=${encodeURIComponent(oldSerialNo)}`);
+    assert.equal(chkOld.status, 200);
+    const chkOldData = (await chkOld.json()) as any;
+    assert.equal(chkOldData.seven_month_expired, true);
+    assert.equal(chkOldData.enforce_seven_month_warranty_limit, true);
+
+    // Registration rejected when 7-month filter is active
+    assert.throws(
+      () =>
+        doWarrantyRegister(
+          {
+            serial_no: oldSerialNo,
+            purchase_date: new Date(Date.now() - 5 * 86400 * 1000).toISOString().slice(0, 10),
+            dealer_name: 'Old Stock Dealer',
+            dealer_location: 'Pune',
+            mobile: '9876543210',
+            customer_name: 'Vikram Old',
+            pin_code: '411002',
+            city: 'Pune',
+            taluka: 'Pune City',
+          },
+          {
+            photo_serial_url: 'data:image/png;base64,SEROLD',
+            photo_card_url: 'data:image/png;base64,CAROLD',
+          }
+        ),
+      /7-month registration deadline/
+    );
+
+    // 4. Owner disables 7-month warranty filter
+    const toggleOffRes = await fetch(`${baseUrl}/api/v1/settings`, {
+      method: 'PUT',
+      headers: ownerHeaders,
+      body: JSON.stringify({ enforce_seven_month_warranty_limit: 'false' }),
+    });
+    assert.equal(toggleOffRes.status, 200);
+    const toggleOffData = (await toggleOffRes.json()) as any;
+    assert.equal(toggleOffData.enforce_seven_month_warranty_limit, false);
+
+    // Now registration succeeds for the old serial
+    const { warranty: regOld } = doWarrantyRegister(
+      {
+        serial_no: oldSerialNo,
+        purchase_date: new Date(Date.now() - 5 * 86400 * 1000).toISOString().slice(0, 10),
+        dealer_name: 'Old Stock Dealer',
+        dealer_location: 'Pune',
+        mobile: '9876543210',
+        customer_name: 'Vikram Old',
+        pin_code: '411002',
+        city: 'Pune',
+        taluka: 'Pune City',
+      },
+      {
+        photo_serial_url: 'data:image/png;base64,SEROLD',
+        photo_card_url: 'data:image/png;base64,CAROLD',
+      }
+    );
+    assert.equal(regOld.manual_verified, false);
+
+    // 5. While unverified, /serial/check masks validity dates & returns saved photos
+    const chkUnverified = await fetch(`${baseUrl}/api/v1/public/serial/check?serial=${encodeURIComponent(oldSerialNo)}`);
+    assert.equal(chkUnverified.status, 200);
+    const unvData = (await chkUnverified.json()) as any;
+    assert.equal(unvData.registered, true);
+    assert.equal(unvData.warranty_verified, false);
+    assert.equal(unvData.warranty.purchase_date, null);
+    assert.equal(unvData.warranty.expiry_date, null);
+    assert.equal(unvData.warranty.photo_serial_url, 'data:image/png;base64,SEROLD');
+    assert.equal(unvData.warranty.photo_card_url, 'data:image/png;base64,CAROLD');
+
+    // 6. Owner manually verifies warranty -> /serial/check now exposes validity dates
+    const verRes = await fetch(`${baseUrl}/api/v1/warranties/${regOld.id}/verify`, {
+      method: 'POST',
+      headers: ownerHeaders,
+      body: JSON.stringify({}),
+    });
+    assert.equal(verRes.status, 200);
+
+    const chkVerified = await fetch(`${baseUrl}/api/v1/public/serial/check?serial=${encodeURIComponent(oldSerialNo)}`);
+    const verData = (await chkVerified.json()) as any;
+    assert.equal(verData.warranty_verified, true);
+    assert.ok(verData.warranty.purchase_date);
+    assert.ok(verData.warranty.expiry_date);
+
+    // 7. Seeded complaint serial returns open_complaint on /serial/check
+    const chkOpen = await fetch(`${baseUrl}/api/v1/public/serial/check?serial=LUM-PR-BCF-261116-0002`);
+    const openData = (await chkOpen.json()) as any;
+    assert.ok(openData.open_complaint?.complaint_no);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+});
+

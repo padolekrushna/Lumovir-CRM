@@ -1168,6 +1168,7 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     ['whatsapp_number', '+91 84211 57307'],
     ['email', 'contact@lumovir.com'],
     ['office_address', 'Viman Nagar, Pune, Maharashtra'],
+    ['enforce_seven_month_warranty_limit', 'true'],
   ]) {
     db.settings.set(key, { key, value, updated_by: 'Owner', updated_at: nowIso() });
   }

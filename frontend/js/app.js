@@ -4,6 +4,12 @@
   var Api = window.LumovirApi;
   var appEl = document.getElementById('app');
   var modalRoot = document.getElementById('modal-root');
+  var lightboxRoot = document.getElementById('lightbox-root');
+  if (!lightboxRoot) {
+    lightboxRoot = document.createElement('div');
+    lightboxRoot.id = 'lightbox-root';
+    document.body.appendChild(lightboxRoot);
+  }
   var toastWrap = document.getElementById('toast-wrap');
 
   var STATE = {
@@ -72,9 +78,9 @@
         '<video controls src="' + esc(src) + '" style="max-height:110px;max-width:190px;border-radius:6px;border:1px solid var(--line)"></video></div>';
     }
     var safeTitle = esc(label || 'Attachment');
-    return '<a href="' + esc(src) + '" target="_blank" rel="noopener" title="' + safeTitle + '" style="display:inline-flex;flex-direction:column;gap:3px;margin:4px 8px 4px 0;text-decoration:none;vertical-align:top">' +
+    return '<button type="button" class="media-thumb-btn" data-lightbox-src="' + esc(src) + '" data-lightbox-title="' + safeTitle + '" title="Click to inspect &amp; zoom ' + safeTitle + '">' +
       (label ? '<span class="small muted">' + esc(label) + '</span>' : '') +
-      '<img src="' + esc(src) + '" alt="' + safeTitle + '" style="max-height:84px;max-width:136px;object-fit:cover;border-radius:6px;border:1px solid var(--line);background:#F8FAFC"></a>';
+      '<img src="' + esc(src) + '" alt="' + safeTitle + '"></button>';
   }
   function parseIndiaPostClient(pin, poList) {
     if (!Array.isArray(poList) || !poList.length) return null;
@@ -199,6 +205,92 @@
     toastWrap.appendChild(d);
     setTimeout(function () { if (d.parentNode) d.remove(); }, 3000);
   }
+  function closeLightbox() {
+    if (lightboxRoot) lightboxRoot.innerHTML = '';
+  }
+  function openLightbox(src, title) {
+    if (!src || !lightboxRoot) return;
+    var zoom = 1;
+    var baseWidth = 0;
+    lightboxRoot.innerHTML =
+      '<div class="lightbox-backdrop" role="dialog" aria-modal="true" aria-label="Image Preview">' +
+      '<div class="lightbox-bar">' +
+      '<div class="lightbox-title">' + esc(title || 'Attachment Preview') + '</div>' +
+      '<div class="lightbox-controls">' +
+      '<button type="button" id="lb-out" title="Zoom Out">-</button>' +
+      '<button type="button" id="lb-reset" title="Reset Zoom"><span id="lb-zoom-val">100%</span></button>' +
+      '<button type="button" id="lb-in" title="Zoom In">+</button>' +
+      '<button type="button" id="lb-close" aria-label="Close image preview">Close</button>' +
+      '</div></div>' +
+      '<div class="lightbox-stage" id="lb-stage">' +
+      '<img id="lb-img" src="' + esc(src) + '" alt="' + esc(title || 'Preview') + '">' +
+      '</div></div>';
+
+    var img = document.getElementById('lb-img');
+    var stage = document.getElementById('lb-stage');
+    var zoomLbl = document.getElementById('lb-zoom-val');
+
+    function applyZoom(nextZoom) {
+      zoom = Math.max(0.5, Math.min(4, Math.round(nextZoom * 100) / 100));
+      if (zoomLbl) zoomLbl.textContent = Math.round(zoom * 100) + '%';
+      if (!img) return;
+      if (zoom === 1) {
+        img.style.width = '';
+        img.style.maxWidth = '92vw';
+        img.style.maxHeight = '82vh';
+        img.style.cursor = 'zoom-in';
+      } else {
+        if (!baseWidth) {
+          baseWidth = img.clientWidth || Math.min(window.innerWidth * 0.72, 640);
+        }
+        img.style.maxWidth = 'none';
+        img.style.maxHeight = 'none';
+        img.style.width = Math.round(baseWidth * zoom) + 'px';
+        img.style.cursor = zoom >= 2 ? 'zoom-out' : 'zoom-in';
+      }
+    }
+
+    if (img) {
+      img.onload = function () {
+        if (!baseWidth) baseWidth = img.clientWidth || Math.min(window.innerWidth * 0.72, 640);
+      };
+      img.onclick = function (ev) {
+        ev.stopPropagation();
+        applyZoom(zoom === 1 ? 2 : 1);
+      };
+    }
+    if (stage) {
+      stage.onclick = function (ev) {
+        if (ev.target === stage) closeLightbox();
+      };
+      stage.addEventListener('wheel', function (ev) {
+        ev.preventDefault();
+        applyZoom(zoom + (ev.deltaY < 0 ? 0.25 : -0.25));
+      }, { passive: false });
+    }
+    var btnOut = document.getElementById('lb-out');
+    var btnIn = document.getElementById('lb-in');
+    var btnReset = document.getElementById('lb-reset');
+    var btnClose = document.getElementById('lb-close');
+    if (btnOut) btnOut.onclick = function () { applyZoom(zoom - 0.25); };
+    if (btnIn) btnIn.onclick = function () { applyZoom(zoom + 0.25); };
+    if (btnReset) btnReset.onclick = function () { applyZoom(1); };
+    if (btnClose) btnClose.onclick = closeLightbox;
+  }
+
+  document.addEventListener('click', function (ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest('[data-lightbox-src]') : null;
+    if (!btn) return;
+    ev.preventDefault();
+    openLightbox(btn.getAttribute('data-lightbox-src'), btn.getAttribute('data-lightbox-title') || 'Attachment Preview');
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape') {
+      if (lightboxRoot && lightboxRoot.innerHTML) { closeLightbox(); return; }
+      if (modalRoot && modalRoot.innerHTML) closeModal();
+    }
+  });
+
   function closeModal() { modalRoot.innerHTML = ''; }
   function openModal(title, bodyHtml, wide) {
     modalRoot.innerHTML =
@@ -556,7 +648,8 @@
   }
 
   // ---------- 2. WARRANTY REGISTRATION ----------
-  async function renderWarrantyForm() {
+  async function renderWarrantyForm(params) {
+    params = params || {};
     renderPublicShell('#/warranty', 'Register Warranty',
       '<div class="container narrow" style="padding:0"><div class="card">' +
       '<h2>Product Warranty Registration</h2>' +
@@ -565,7 +658,7 @@
       '<form id="w-form" novalidate>' +
       '<fieldset><legend>1. Product Serial Check</legend>' +
       '<div class="form-row"><div class="field"><label for="w-serial">Serial Number *</label>' +
-      '<input id="w-serial" name="serial" type="text" required placeholder="LUM-PR-BCF-261116-0005"><div class="field-error"></div></div>' +
+      '<input id="w-serial" name="serial" type="text" required value="' + esc(params.serial || '') + '" placeholder="LUM-PR-BCF-261116-0005"><div class="field-error"></div></div>' +
       '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn secondary" id="w-check">Verify Serial</button></div></div>' +
       '<div id="w-serial-info"></div></fieldset>' +
       '<fieldset><legend>2. Purchase &amp; Dealer Details</legend>' +
@@ -602,24 +695,51 @@
     async function verifyWarrantySerial(silentEmpty) {
       var sn = document.getElementById('w-serial').value.trim();
       var info = document.getElementById('w-serial-info');
-      if (!sn) { if (!silentEmpty) showAlert(info, 'Please enter a serial number', 'error'); return; }
+      var submitBtn = document.getElementById('w-submit');
+      if (!sn) {
+        if (submitBtn) submitBtn.disabled = false;
+        if (!silentEmpty) showAlert(info, 'Please enter a serial number', 'error');
+        return;
+      }
       try {
         var r = await Api.get('/api/v1/public/serial/check', { serial: sn });
         var label = r.product_name + (r.range_name ? ' · ' + r.range_name : '') + ' (' + r.model_name + ')';
-        if (r.registered) showAlert(info, label + ' is already registered under warranty.', 'info');
-        else showAlert(info, 'Valid unregistered unit: ' + label + (r.warranty_months ? ' · ' + r.warranty_months + ' mo warranty' : '') + '. Ready for registration.', 'success');
-      } catch (e) { if (!silentEmpty) showAlert(info, e.message, 'error'); }
+        if (r.registered) {
+          showAlert(info, label + ' already has a registered warranty in our database. Duplicate warranty registration is not permitted.', 'error');
+          if (submitBtn) submitBtn.disabled = true;
+        } else if (r.enforce_seven_month_warranty_limit && r.seven_month_expired) {
+          showAlert(info, 'Warranty registration closed: ' + label + ' (serial generated on ' + r.serial_mfg_date + ') exceeded the 7-month registration deadline (' + r.warranty_reg_deadline + ').', 'error');
+          if (submitBtn) submitBtn.disabled = true;
+        } else {
+          if (submitBtn) submitBtn.disabled = false;
+          var winHint = r.enforce_seven_month_warranty_limit && r.warranty_reg_deadline
+            ? ' · Register within 7 months (by ' + r.warranty_reg_deadline + ')'
+            : '';
+          showAlert(info, 'Valid unregistered unit: ' + label + (r.warranty_months ? ' · ' + r.warranty_months + ' mo warranty' : '') + winHint + '. Ready for registration.', 'success');
+        }
+      } catch (e) {
+        if (submitBtn) submitBtn.disabled = true;
+        if (!silentEmpty) showAlert(info, e.message, 'error');
+      }
     }
 
     var wSerialTimer = null;
-    document.getElementById('w-serial').addEventListener('input', function () {
+    var wSerialEl = document.getElementById('w-serial');
+    wSerialEl.addEventListener('input', function () {
       clearTimeout(wSerialTimer);
+      var submitBtn = document.getElementById('w-submit');
+      if (submitBtn) submitBtn.disabled = false;
       var val = this.value.trim();
       if (val.length >= 15) {
         wSerialTimer = setTimeout(function () { verifyWarrantySerial(true); }, 350);
       }
     });
+    wSerialEl.addEventListener('change', function () {
+      clearTimeout(wSerialTimer);
+      if (this.value.trim()) verifyWarrantySerial(true);
+    });
     document.getElementById('w-check').onclick = function () { verifyWarrantySerial(false); };
+    if (params.serial) verifyWarrantySerial(true);
 
     var wPinTimer = null;
     async function lookupWarrantyPin(pin) {
@@ -659,6 +779,7 @@
     var form = document.getElementById('w-form');
     form.onsubmit = async function (ev) {
       ev.preventDefault();
+      if (form.dataset.submitted === '1') return;
       var msg = document.getElementById('w-msg');
       if (!validateForm(form)) { showAlert(msg, 'Please fill all required fields and attach compulsory proof photos.', 'error'); return; }
       var btn = document.getElementById('w-submit');
@@ -666,40 +787,67 @@
       try {
         var fd = new FormData(form);
         var res = await Api.post('/api/v1/public/warranty/register', fd);
+        form.dataset.submitted = '1';
+        form.remove();
         var certUrl = Api.base() + '/api/v1/public/warranty/certificate/' + encodeURIComponent(res.serial_no) + '.pdf';
-        msg.innerHTML = '<div class="alert-box success"><b>Warranty Registered!</b> Serial <code class="mono">' + esc(res.serial_no) + '</code> active until <b>' + esc(res.warranty.expiry_date) + '</b>.<div class="mt" style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn small" href="' + certUrl + '" target="_blank">Download Certificate PDF</a> <a class="btn small secondary" href="#/track?tab=warranty&serial=' + encodeURIComponent(res.serial_no) + '">Check Warranty Status</a></div></div>';
+        msg.innerHTML = '<div class="alert-box success">' +
+          '<b>Submitted — Warranty Registered!</b><br>' +
+          'Serial <code class="mono">' + esc(res.serial_no) + '</code> has been submitted for Owner verification (coverage active until <b>' + esc(res.warranty.expiry_date) + '</b>).' +
+          '<div class="mt" style="display:flex;gap:8px;flex-wrap:wrap">' +
+          '<a class="btn small" href="' + certUrl + '" target="_blank">Download Certificate PDF</a> ' +
+          '<a class="btn small secondary" href="#/track?tab=warranty&serial=' + encodeURIComponent(res.serial_no) + '">Check Warranty Status</a>' +
+          '</div></div>';
+        openModal('Warranty Submitted',
+          '<div class="alert-box success"><b>Your warranty registration has been submitted.</b> This form is now locked to prevent duplicate submissions.</div>' +
+          '<dl class="kv">' +
+          '<dt>Serial Number</dt><dd><b class="mono">' + esc(res.serial_no) + '</b></dd>' +
+          '<dt>Coverage Expiry</dt><dd><b>' + esc(res.warranty.expiry_date) + '</b></dd>' +
+          '<dt>Verification Status</dt><dd>' + badge('Pending Owner Verification', 'amber') + '</dd>' +
+          '</dl>' +
+          '<div class="modal-actions">' +
+          '<a class="btn small" href="' + certUrl + '" target="_blank">Download Certificate PDF</a>' +
+          '<a class="btn small secondary" href="#/track?tab=warranty&serial=' + encodeURIComponent(res.serial_no) + '">Check Status</a>' +
+          '<button type="button" class="btn ghost small" id="w-done-close">Done</button>' +
+          '</div>'
+        );
+        var doneBtn = document.getElementById('w-done-close');
+        if (doneBtn) doneBtn.onclick = closeModal;
         toast('Warranty registered successfully', 'success');
       } catch (e) {
         showAlert(msg, e.message, 'error');
-      } finally { btn.disabled = false; btn.textContent = 'Complete Warranty Registration'; }
+        btn.disabled = false;
+        btn.textContent = 'Complete Warranty Registration';
+      }
     };
   }
 
   // ---------- 3. COMPLAINT REGISTRATION (Public PIN-Routed Intake) ----------
-  async function renderComplaintForm() {
+  async function renderComplaintForm(params) {
+    params = params || {};
     renderPublicShell('#/complaint', 'Raise Complaint',
       '<div class="container narrow" style="padding:0"><div class="card">' +
       '<h2>Raise a Service Complaint</h2>' +
-      '<p class="small muted">Check your serial number first. Already registered warranties auto-fill customer details; unregistered valid serials can also file a complaint by supplying Dealer Name, Dealer Location, and Purchase Date.</p>' +
+      '<p class="small muted">Check your serial number first. Registered warranties reuse your saved proof photos automatically; unregistered valid serials can also file a complaint by supplying Dealer details and uploading proof photos.</p>' +
       '<div id="c-msg"></div>' +
       '<form id="c-form" novalidate>' +
       '<fieldset><legend>1. Verify Serial Number</legend>' +
-      '<div class="form-row"><div class="field"><label for="c-serial">Serial Number *</label><input id="c-serial" name="serial_no" type="text" required placeholder="LUM-PR-BCF-261116-0001"><div class="field-error"></div></div>' +
+      '<div class="form-row"><div class="field"><label for="c-serial">Serial Number *</label><input id="c-serial" name="serial_no" type="text" required value="' + esc(params.serial || '') + '" placeholder="LUM-PR-BCF-261116-0001"><div class="field-error"></div></div>' +
       '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn secondary" id="c-check">Check Serial</button></div></div>' +
       '<div id="c-serial-info"></div>' +
       '<div id="c-unreg-fields" style="display:none;margin-top:12px;padding:12px;background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px">' +
       '<b class="small" style="display:block;margin-bottom:8px;color:#92400E">Unregistered Valid Serial — Supply Purchase Details for Warranty Verification</b>' +
       '<div class="form-row cols-3">' +
-      '<div class="field"><label for="c-dname">Dealer Name *</label><input id="c-dname" name="dealer_name" type="text"></div>' +
-      '<div class="field"><label for="c-dloc">Dealer Location *</label><input id="c-dloc" name="dealer_location" type="text"></div>' +
-      '<div class="field"><label for="c-pdate">Purchase Date *</label><input id="c-pdate" name="purchase_date" type="date"></div>' +
+      '<div class="field"><label for="c-dname">Dealer Name *</label><input id="c-dname" name="dealer_name" type="text"><div class="field-error"></div></div>' +
+      '<div class="field"><label for="c-dloc">Dealer Location *</label><input id="c-dloc" name="dealer_location" type="text"><div class="field-error"></div></div>' +
+      '<div class="field"><label for="c-pdate">Purchase Date *</label><input id="c-pdate" name="purchase_date" type="date"><div class="field-error"></div></div>' +
       '</div></div></fieldset>' +
-      '<fieldset><legend>2. Fault Details &amp; Compulsory Proof Uploads</legend>' +
+      '<fieldset><legend id="c-proof-legend">2. Fault Details &amp; Compulsory Proof Uploads</legend>' +
       '<div class="form-row"><div class="field"><label for="c-prob">Select Problem</label><select id="c-prob" name="problem_id"><option value="">— Select reported problem —</option></select></div>' +
       '<div class="field"><label for="c-media">Fault Photo or Short Video (optional)</label><input id="c-media" name="media" type="file" accept="image/*,video/*" multiple></div></div>' +
-      '<div class="form-row cols-2">' +
-      '<div class="field file-box"><label for="c-photo-serial">Product Serial Number Photo *</label><input id="c-photo-serial" name="photo_serial" type="file" accept="image/*" required><div class="field-error" data-msg="Upload product serial number photo"></div></div>' +
-      '<div class="field file-box"><label for="c-photo-card">Warranty Photo / Invoice *</label><input id="c-photo-card" name="photo_card" type="file" accept="image/*" required><div class="field-error" data-msg="Upload warranty photo or invoice"></div></div>' +
+      '<div id="c-saved-photos" style="display:none;margin-bottom:12px;padding:12px;background:#F0FDF4;border:1px solid #BBF7D0;border-radius:8px"></div>' +
+      '<div class="form-row cols-2" id="c-upload-photos-row">' +
+      '<div class="field file-box" id="c-photo-serial-wrap"><label for="c-photo-serial">Product Serial Number Photo *</label><input id="c-photo-serial" name="photo_serial" type="file" accept="image/*" required><div class="field-error" data-msg="Upload product serial number photo"></div></div>' +
+      '<div class="field file-box" id="c-photo-card-wrap"><label for="c-photo-card">Warranty Photo / Invoice *</label><input id="c-photo-card" name="photo_card" type="file" accept="image/*" required><div class="field-error" data-msg="Upload warranty photo or invoice"></div></div>' +
       '</div>' +
       '<div class="field"><label for="c-ptext">Describe Fault *</label><textarea id="c-ptext" name="problem_text" rows="2" required placeholder="e.g. Fan humming loudly or not rotating"></textarea><div class="field-error"></div></div>' +
       '</fieldset>' +
@@ -768,17 +916,82 @@
     cPinEl.addEventListener('change', function () { clearTimeout(cPinTimer); lookupComplaintPin(this.value.trim()); });
     cPinEl.addEventListener('blur', function () { clearTimeout(cPinTimer); lookupComplaintPin(this.value.trim()); });
 
+    function setUnregisteredInputsRequired(isReq) {
+      ['c-dname', 'c-dloc', 'c-pdate'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (!el) return;
+        el.required = Boolean(isReq);
+        if (!isReq) clearInputInvalid(el);
+      });
+    }
+
+    function configureComplaintPhotoUploads(hasSerialPhoto, hasCardPhoto, w) {
+      var savedBox = document.getElementById('c-saved-photos');
+      var serialWrap = document.getElementById('c-photo-serial-wrap');
+      var cardWrap = document.getElementById('c-photo-card-wrap');
+      var serialInp = document.getElementById('c-photo-serial');
+      var cardInp = document.getElementById('c-photo-card');
+      var uploadRow = document.getElementById('c-upload-photos-row');
+      var legend = document.getElementById('c-proof-legend');
+
+      if (hasSerialPhoto || hasCardPhoto) {
+        savedBox.style.display = 'block';
+        savedBox.innerHTML =
+          '<b class="small" style="display:block;margin-bottom:6px;color:#166534">Saved Warranty Proof Photos Fetched Automatically (Click to Inspect / Zoom)</b>' +
+          (hasSerialPhoto ? renderMediaPreview(w.photo_serial_url, 'Serial Label (On File)') : '') +
+          (hasCardPhoto ? renderMediaPreview(w.photo_card_url, 'Warranty / Invoice (On File)') : '');
+      } else {
+        savedBox.style.display = 'none';
+        savedBox.innerHTML = '';
+      }
+
+      if (serialWrap && serialInp) {
+        serialWrap.style.display = hasSerialPhoto ? 'none' : '';
+        serialInp.required = !hasSerialPhoto;
+        if (hasSerialPhoto) { serialInp.value = ''; clearInputInvalid(serialInp); }
+      }
+      if (cardWrap && cardInp) {
+        cardWrap.style.display = hasCardPhoto ? 'none' : '';
+        cardInp.required = !hasCardPhoto;
+        if (hasCardPhoto) { cardInp.value = ''; clearInputInvalid(cardInp); }
+      }
+      if (uploadRow) {
+        uploadRow.style.display = (hasSerialPhoto && hasCardPhoto) ? 'none' : '';
+      }
+      if (legend) {
+        legend.textContent = (hasSerialPhoto && hasCardPhoto)
+          ? '2. Fault Details (Saved Warranty Proof Photos Attached)'
+          : '2. Fault Details & Compulsory Proof Uploads';
+      }
+    }
+
     async function checkComplaintSerial(silentEmpty) {
       var sn = document.getElementById('c-serial').value.trim();
       var info = document.getElementById('c-serial-info');
       var unregBox = document.getElementById('c-unreg-fields');
-      if (!sn) { if (!silentEmpty) showAlert(info, 'Enter serial number', 'error'); return; }
+      var submitBtn = document.getElementById('c-submit');
+      if (!sn) {
+        if (submitBtn) submitBtn.disabled = false;
+        if (!silentEmpty) showAlert(info, 'Enter serial number', 'error');
+        return;
+      }
       try {
         var r = await Api.get('/api/v1/public/serial/check', { serial: sn });
         if (r.product_id) loadProblems(r.product_id);
         var prodLabel = r.product_name + (r.range_name ? ' · ' + r.range_name : '') + ' (' + r.model_name + ')';
+
+        if (r.open_complaint) {
+          unregBox.style.display = 'none';
+          setUnregisteredInputsRequired(false);
+          configureComplaintPhotoUploads(false, false, null);
+          showAlert(info, 'An open complaint (' + r.open_complaint.complaint_no + ' · ' + r.open_complaint.status.replace(/_/g, ' ') + ') already exists for this serial. Duplicate complaint is not permitted.', 'error');
+          if (submitBtn) submitBtn.disabled = true;
+          return;
+        }
+
         if (r.registered && r.warranty) {
           unregBox.style.display = 'none';
+          setUnregisteredInputsRequired(false);
           document.getElementById('c-name').value = r.warranty.customer_name || '';
           document.getElementById('c-mob').value = r.warranty.customer_mobile || '';
           document.getElementById('c-pin').value = r.warranty.pin_code || '';
@@ -788,41 +1001,97 @@
           document.getElementById('c-state').value = r.warranty.state || '';
           document.getElementById('c-addr').value = r.warranty.house || '';
           if (r.warranty.pin_code) lookupComplaintPin(String(r.warranty.pin_code));
-          showAlert(info, prodLabel + ' — Warranty active until ' + r.warranty.expiry_date, 'success');
+
+          var hasSerialPhoto = Boolean(r.warranty.photo_serial_url && String(r.warranty.photo_serial_url).indexOf('demo/') !== 0);
+          var hasCardPhoto = Boolean(r.warranty.photo_card_url && String(r.warranty.photo_card_url).indexOf('demo/') !== 0);
+          configureComplaintPhotoUploads(hasSerialPhoto, hasCardPhoto, r.warranty);
+
+          if (r.warranty_expired) {
+            showAlert(info, prodLabel + ' — Warranty has expired. Complaints can only be raised within active warranty.', 'error');
+            if (submitBtn) submitBtn.disabled = true;
+          } else if (!r.warranty_verified) {
+            showAlert(info, prodLabel + ' — Warranty registered (Pending Owner Verification). Warranty period is hidden until verified by Owner.', 'info');
+            if (submitBtn) submitBtn.disabled = false;
+          } else {
+            var spanTxt = r.warranty.purchase_date && r.warranty.expiry_date
+              ? ('from ' + r.warranty.purchase_date + ' until ' + r.warranty.expiry_date)
+              : ('until ' + (r.warranty.expiry_date || '—'));
+            showAlert(info, prodLabel + ' — Verified Warranty active ' + spanTxt, 'success');
+            if (submitBtn) submitBtn.disabled = false;
+          }
         } else {
           unregBox.style.display = 'block';
-          showAlert(info, prodLabel + ' is valid but unregistered. Fill Dealer Name, Dealer Location & Purchase Date below to proceed.', 'info');
+          setUnregisteredInputsRequired(true);
+          configureComplaintPhotoUploads(false, false, null);
+          if (submitBtn) submitBtn.disabled = false;
+          info.innerHTML = '<div class="alert-box info"><b>' + esc(prodLabel) + '</b> does not have a registered warranty yet. You can <a href="#/warranty?serial=' + encodeURIComponent(r.serial_no) + '"><b>Register Warranty first</b></a>, or fill Dealer Name, Dealer Location &amp; Purchase Date below and upload Serial &amp; Warranty photos to verify and submit.</div>';
         }
-      } catch (e) { if (!silentEmpty) showAlert(info, e.message, 'error'); }
+      } catch (e) {
+        unregBox.style.display = 'none';
+        setUnregisteredInputsRequired(false);
+        configureComplaintPhotoUploads(false, false, null);
+        if (submitBtn) submitBtn.disabled = true;
+        if (!silentEmpty) showAlert(info, e.message, 'error');
+      }
     }
 
     var cSerialTimer = null;
-    document.getElementById('c-serial').addEventListener('input', function () {
+    var cSerialEl = document.getElementById('c-serial');
+    cSerialEl.addEventListener('input', function () {
       clearTimeout(cSerialTimer);
+      var submitBtn = document.getElementById('c-submit');
+      if (submitBtn) submitBtn.disabled = false;
       var val = this.value.trim();
       if (val.length >= 15) {
         cSerialTimer = setTimeout(function () { checkComplaintSerial(true); }, 350);
       }
     });
+    cSerialEl.addEventListener('change', function () {
+      clearTimeout(cSerialTimer);
+      if (this.value.trim()) checkComplaintSerial(true);
+    });
     document.getElementById('c-check').onclick = function () { checkComplaintSerial(false); };
+    if (params.serial) checkComplaintSerial(true);
 
     var form = document.getElementById('c-form');
     form.onsubmit = async function (ev) {
       ev.preventDefault();
+      if (form.dataset.submitted === '1') return;
       var msg = document.getElementById('c-msg');
-      if (!validateForm(form)) { showAlert(msg, 'Complete all required fields and upload the compulsory Product Serial & Warranty proof photos.', 'error'); return; }
+      if (!validateForm(form)) { showAlert(msg, 'Complete all required fields and attach any required proof photos.', 'error'); return; }
       var btn = document.getElementById('c-submit');
       btn.disabled = true; btn.textContent = 'Submitting…';
       try {
         var fd = new FormData(form);
         var res = await Api.post('/api/v1/public/complaint/register', fd);
-        msg.innerHTML = '<div class="alert-box success"><b>Complaint Registered: <span class="mono">' + esc(res.complaint_no) + '</span></b><br>' +
-          (res.centre_name ? 'Assigned automatically to <b>' + esc(res.centre_name) + '</b>.' : 'Placed in Owner assignment queue (PIN outside mapped list).') +
+        form.dataset.submitted = '1';
+        form.remove();
+        var assignTxt = res.centre_name
+          ? 'Assigned automatically to <b>' + esc(res.centre_name) + '</b>.'
+          : 'Placed in Owner assignment queue (PIN outside mapped list).';
+        msg.innerHTML = '<div class="alert-box success"><b>Submitted — Complaint ID: <span class="mono">' + esc(res.complaint_no) + '</span></b><br>' +
+          assignTxt +
           '<div class="mt" style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn small" href="#/track?no=' + encodeURIComponent(res.complaint_no) + '">Track Live Status</a></div></div>';
+        openModal('Complaint Submitted',
+          '<div class="alert-box success"><b>Your service complaint has been registered.</b> This form is now locked to prevent duplicate submissions.</div>' +
+          '<dl class="kv">' +
+          '<dt>Complaint ID</dt><dd><b class="mono" style="font-size:16px">' + esc(res.complaint_no) + '</b></dd>' +
+          '<dt>Assigned Centre</dt><dd>' + (res.centre_name ? '<b>' + esc(res.centre_name) + '</b>' : 'Pending Owner Assignment') + '</dd>' +
+          '<dt>Status</dt><dd>' + statusBadge(res.status || 'registered') + '</dd>' +
+          '</dl>' +
+          '<div class="modal-actions">' +
+          '<a class="btn small" href="#/track?no=' + encodeURIComponent(res.complaint_no) + '">Track Live Status</a>' +
+          '<button type="button" class="btn ghost small" id="c-done-close">Done</button>' +
+          '</div>'
+        );
+        var doneBtn = document.getElementById('c-done-close');
+        if (doneBtn) doneBtn.onclick = closeModal;
         toast('Complaint ' + res.complaint_no + ' registered', 'success');
       } catch (e) {
         showAlert(msg, e.message, 'error');
-      } finally { btn.disabled = false; btn.textContent = 'Submit Complaint'; }
+        btn.disabled = false;
+        btn.textContent = 'Submit Complaint';
+      }
     };
   }
 
@@ -926,7 +1195,7 @@
   // ---------- 7. OWNER DASHBOARD (Real Filters + Inline SVG Charts + 4-Pillar Ratings + Clickable Alerts) ----------
   async function renderOwnerDashboard() {
     renderStaffShell('#/app/dashboard', 'Owner Operations Dashboard', '<div class="loading"><div class="spinner"></div>Loading operations overview…</div>',
-      '<button type="button" class="btn secondary small" id="d-sla-btn">Run SLA Check</button>' +
+      '<button type="button" class="btn secondary small" id="d-sla-btn">Refresh</button>' +
       '<a href="#/app/complaints" class="btn small">Resolution Tracker</a>'
     );
     var body = document.getElementById('main-body');
@@ -1003,7 +1272,17 @@
           '<span class="btn ghost small">Open</span></div></div>';
       }).join('') : '<div class="empty small">No active system alerts.</div>';
 
+      var sevenMonthOn = dash.enforce_seven_month_warranty_limit !== false;
       body.innerHTML =
+        '<div class="policy-bar">' +
+        '<div><b>7-Month Warranty Registration Filter</b>' +
+        '<div class="small muted">' + (sevenMonthOn
+          ? 'Active — customers can register warranties only within 7 months of serial generation date.'
+          : 'Disabled — customers can register warranties for any valid serial regardless of generation age.') +
+        '</div></div>' +
+        '<button type="button" id="df-seven-month-btn" class="switch-pill ' + (sevenMonthOn ? 'on' : 'off') + '" data-enabled="' + (sevenMonthOn ? '1' : '0') + '">' +
+        (sevenMonthOn ? 'Active (7 Months) · Click to Disable' : 'Disabled (Open) · Click to Enable') +
+        '</button></div>' +
         '<div class="card"><div class="toolbar">' +
         '<div class="field"><label for="df-period">Period</label><select id="df-period">' +
         ['today', 'weekly', 'monthly', 'yearly'].map(function (p) { return '<option value="' + p + '"' + (f.period === p ? ' selected' : '') + '>' + p.charAt(0).toUpperCase() + p.slice(1) + '</option>'; }).join('') +
@@ -1032,6 +1311,21 @@
         '<div class="card"><h3>Operational Alerts (Click to Inspect)</h3>' + alHtml + '</div>' +
         '</div>';
 
+      var sevenBtn = body.querySelector('#df-seven-month-btn');
+      if (sevenBtn) {
+        sevenBtn.onclick = async function () {
+          var nextVal = sevenBtn.dataset.enabled !== '1';
+          sevenBtn.disabled = true;
+          try {
+            await Api.put('/api/v1/settings', { enforce_seven_month_warranty_limit: nextVal ? 'true' : 'false' });
+            toast('7-Month Warranty Filter ' + (nextVal ? 'Enabled' : 'Disabled'), 'success');
+            loadDash();
+          } catch (err) {
+            toast(err.message || 'Failed to update setting', 'error');
+            sevenBtn.disabled = false;
+          }
+        };
+      }
       body.querySelectorAll('[data-nav]').forEach(function (el) { el.onclick = function () { location.hash = el.dataset.nav; }; });
       body.querySelectorAll('[data-dash-cid]').forEach(function (el) {
         el.onclick = function () { location.hash = '#/app/complaints?centre_id=' + el.dataset.dashCid; };
@@ -1071,7 +1365,7 @@
     if (slaBtn) {
       slaBtn.onclick = async function () {
         var res = await Api.post('/api/v1/admin/sla-check');
-        toast('SLA check completed (' + res.overdue_alerts_created + ' new alerts)', 'success');
+        toast('Dashboard refreshed' + (res.overdue_alerts_created ? ' · ' + res.overdue_alerts_created + ' new SLA alert(s)' : ''), 'success');
         loadDash();
       };
     }
@@ -3943,6 +4237,7 @@
 
   // ---------- Router (Owner & Service Centre Manager Portals Only) ----------
   async function route() {
+    closeLightbox();
     closeModal();
     Api.get('/api/v1/public/settings/contact').then(function (c) {
       if (c) {

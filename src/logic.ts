@@ -125,6 +125,21 @@ function findOrCreateDealer(params: {
   return null;
 }
 
+export function isSevenMonthWarrantyLimitEnabled(): boolean {
+  const val = db.settings.get('enforce_seven_month_warranty_limit')?.value;
+  return val !== 'false' && val !== '0';
+}
+
+export function sevenMonthDeadlineForSerial(serial: Serial): {
+  genDate: string;
+  deadline: string;
+  expired: boolean;
+} {
+  const genDate = serial.mfg_date || (serial.created_at ? serial.created_at.slice(0, 10) : todayIso());
+  const deadline = addMonthsIso(genDate, 7);
+  return { genDate, deadline, expired: todayIso() > deadline };
+}
+
 export function doWarrantyRegister(
   data: Record<string, any>,
   files: Record<string, string> = {}
@@ -137,6 +152,16 @@ export function doWarrantyRegister(
   if (serial.status === 'cancelled') throw new HttpError(409, 'Serial is cancelled');
   if (db.warranties.some((w) => w.serial_id === serial.id)) {
     throw new HttpError(409, 'This serial is already registered (one active warranty per serial)');
+  }
+  if (isSevenMonthWarrantyLimitEnabled()) {
+    const { genDate, deadline, expired } = sevenMonthDeadlineForSerial(serial);
+    if (expired) {
+      throw new HttpError(
+        409,
+        `Warranty registration window closed: serial generated on ${genDate} exceeded the 7-month registration deadline (${deadline})`,
+        { code: 'WARRANTY_WINDOW_EXPIRED', gen_date: genDate, deadline }
+      );
+    }
   }
   const model = db.models.find((m) => m.id === serial.model_id);
   const product = model ? db.products.find((p) => p.id === model.product_id) : undefined;
@@ -450,12 +475,22 @@ export function registerComplaint(params: {
         .filter(Boolean)
         .join(', ') || null);
 
+  const effectiveSerialPhoto = params.photo_serial_url
+    ? String(params.photo_serial_url)
+    : warranty.photo_serial_url && !warranty.photo_serial_url.startsWith('demo/')
+      ? warranty.photo_serial_url
+      : null;
+  const effectiveCardPhoto = params.photo_card_url
+    ? String(params.photo_card_url)
+    : warranty.photo_card_url && !warranty.photo_card_url.startsWith('demo/')
+      ? warranty.photo_card_url
+      : null;
   const combinedMedia = Array.from(
     new Set(
       [
         ...(Array.isArray(params.media_urls) ? params.media_urls : []),
-        ...(params.photo_serial_url ? [String(params.photo_serial_url)] : []),
-        ...(params.photo_card_url ? [String(params.photo_card_url)] : []),
+        ...(effectiveSerialPhoto ? [effectiveSerialPhoto] : []),
+        ...(effectiveCardPhoto ? [effectiveCardPhoto] : []),
       ].filter(Boolean)
     )
   );

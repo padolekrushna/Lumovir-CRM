@@ -26,6 +26,7 @@ import {
   getCentreStock,
   getWarehouseStock,
   issueGoodToCentre,
+  isSevenMonthWarrantyLimitEnabled,
   movePinToCentre,
   normalizePinCode,
   OPEN_STATUSES,
@@ -38,6 +39,7 @@ import {
   verifyBackupSnapshot,
   verifyHappyCodeAndClose,
 } from '../logic.js';
+import { scheduleSupabaseSync } from '../db/supabaseSync.js';
 import { getEmailProviderStatus } from '../emailOtp.js';
 import {
   db,
@@ -218,6 +220,7 @@ ownerRouter.get('/dashboard/owner', ownerOnly, (req, res) => {
       (c) => c.centre_id === null && OPEN_STATUSES.includes(c.status)
     ).length,
     total_complaints: filtered.length,
+    enforce_seven_month_warranty_limit: isSevenMonthWarrantyLimitEnabled(),
   });
 });
 
@@ -1426,6 +1429,7 @@ ownerRouter.post('/warranties/:wid/verify', ownerOnly, (req: AuthRequest, res) =
     'warranty',
     w.id
   );
+  scheduleSupabaseSync();
   res.json(enrichWarranty(w));
 });
 
@@ -2166,7 +2170,21 @@ ownerRouter.put('/settings', ownerOnly, (req: AuthRequest, res) => {
       updated_at: nowIso(),
     });
   }
-  res.json({ ok: true });
+  if ('enforce_seven_month_warranty_limit' in body) {
+    const enabled = String(body.enforce_seven_month_warranty_limit) !== 'false';
+    logActivity(
+      req.user!.name,
+      req.user!.role,
+      `${enabled ? 'Enabled' : 'Disabled'} 7-month warranty registration window from serial generation date`,
+      'setting',
+      null
+    );
+  }
+  scheduleSupabaseSync();
+  res.json({
+    ok: true,
+    enforce_seven_month_warranty_limit: isSevenMonthWarrantyLimitEnabled(),
+  });
 });
 
 ownerRouter.get('/notifications', staffRole, (req, res) => {
