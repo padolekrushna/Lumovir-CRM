@@ -2,10 +2,13 @@ import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isTestRuntime } from '../env.js';
 import {
+  cachePinDirectoryEntry,
   consumeFullSupabaseReconcile,
   consumePinDirectoryDirty,
   db,
+  lookupPinGeo,
   markPinDirectoryDirty,
+  parseIndiaPostGeo,
   PIN_DIRECTORY,
   seedDemoData,
   setCounter,
@@ -820,27 +823,39 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
   ]);
 
   let upgradedPinDir = false;
+  let backfilledTaluka = false;
+  const hydratedPins = new Set<string>();
   for (const row of pinDir) {
     const pin = String(row.pin_code || '').trim();
     if (pin) {
+      hydratedPins.add(pin);
       const existing = PIN_DIRECTORY[pin];
       if (pin === '414201' && String(row.city || '').trim().toLowerCase() === 'shrigonda' && existing) {
         PIN_DIRECTORY[pin] = existing;
         markPinDirectoryDirty();
         upgradedPinDir = true;
       } else {
+        const mergedTaluka = String(row.taluka || existing?.taluka || '');
         PIN_DIRECTORY[pin] = {
           city: String(row.city || existing?.city || ''),
-          taluka: String(row.taluka || existing?.taluka || ''),
+          taluka: mergedTaluka,
           district: String(row.district || existing?.district || ''),
           state: String(row.state || existing?.state || 'Maharashtra'),
           area: String(row.area || existing?.area || ''),
         };
+        if (!String(row.taluka || '').trim() && mergedTaluka) {
+          markPinDirectoryDirty();
+          upgradedPinDir = true;
+        }
       }
     }
   }
-  if (upgradedPinDir) {
-    scheduleSupabaseSync();
+  for (const seededPin of Object.keys(PIN_DIRECTORY)) {
+    if (!hydratedPins.has(seededPin)) {
+      markPinDirectoryDirty();
+      upgradedPinDir = true;
+      break;
+    }
   }
 
   db.products = products.map((r) => ({
@@ -927,18 +942,23 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     active: Boolean(r.active),
   }));
 
-  db.pinMappings = pinMappings.map((r) => ({
-    id: Number(r.id),
-    pin_code: String(r.pin_code),
-    centre_id: Number(r.centre_id),
-    distance_band: (r.distance_band || 'local') as 'local' | 'outside' | 'far',
-    city: cleanStr(r.city),
-    taluka: cleanStr(r.taluka),
-    district: cleanStr(r.district),
-    state: cleanStr(r.state),
-    area: cleanStr(r.area),
-    active: Boolean(r.active),
-  }));
+  db.pinMappings = pinMappings.map((r) => {
+    const existingTaluka = cleanStr(r.taluka);
+    const resolvedTaluka = existingTaluka || lookupPinGeo(r.pin_code)?.taluka || null;
+    if (!existingTaluka && resolvedTaluka) backfilledTaluka = true;
+    return {
+      id: Number(r.id),
+      pin_code: String(r.pin_code),
+      centre_id: Number(r.centre_id),
+      distance_band: (r.distance_band || 'local') as 'local' | 'outside' | 'far',
+      city: cleanStr(r.city),
+      taluka: resolvedTaluka,
+      district: cleanStr(r.district),
+      state: cleanStr(r.state),
+      area: cleanStr(r.area),
+      active: Boolean(r.active),
+    };
+  });
 
   db.dealers = dealers.map((r) => ({
     id: Number(r.id),
@@ -968,19 +988,24 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     created_at: String(r.created_at),
   }));
 
-  db.customers = customers.map((r) => ({
-    id: Number(r.id),
-    name: String(r.name),
-    mobile: String(r.mobile),
-    house: cleanStr(r.house),
-    area: cleanStr(r.area),
-    city: cleanStr(r.city),
-    taluka: cleanStr(r.taluka),
-    district: cleanStr(r.district),
-    state: cleanStr(r.state),
-    pin_code: cleanStr(r.pin_code),
-    created_at: String(r.created_at),
-  }));
+  db.customers = customers.map((r) => {
+    const existingTaluka = cleanStr(r.taluka);
+    const resolvedTaluka = existingTaluka || lookupPinGeo(r.pin_code)?.taluka || null;
+    if (!existingTaluka && resolvedTaluka) backfilledTaluka = true;
+    return {
+      id: Number(r.id),
+      name: String(r.name),
+      mobile: String(r.mobile),
+      house: cleanStr(r.house),
+      area: cleanStr(r.area),
+      city: cleanStr(r.city),
+      taluka: resolvedTaluka,
+      district: cleanStr(r.district),
+      state: cleanStr(r.state),
+      pin_code: cleanStr(r.pin_code),
+      created_at: String(r.created_at),
+    };
+  });
 
   db.warranties = warranties.map((r) => ({
     id: Number(r.id),
@@ -1017,6 +1042,15 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
   db.complaints = complaints.map((r) => {
     const addr = cleanStr(r.service_address);
     const addrTalukaMatch = addr ? /(?:^|,\s*)Taluka\s+([^,]+)/i.exec(addr) : null;
+    const existingTaluka = cleanStr(r.taluka);
+    const cust = db.customers.find((cu) => cu.id === Number(r.customer_id));
+    const resolvedTaluka =
+      existingTaluka ||
+      (addrTalukaMatch ? addrTalukaMatch[1].trim() : null) ||
+      cust?.taluka ||
+      lookupPinGeo(r.pin_code)?.taluka ||
+      null;
+    if (!existingTaluka && resolvedTaluka) backfilledTaluka = true;
     return {
       id: Number(r.id),
       complaint_no: String(r.complaint_no),
@@ -1036,7 +1070,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
       house: cleanStr(r.house),
       area: cleanStr(r.area),
       city: cleanStr(r.city),
-      taluka: cleanStr(r.taluka) || (addrTalukaMatch ? addrTalukaMatch[1].trim() : null),
+      taluka: resolvedTaluka,
       district: cleanStr(r.district),
       state: cleanStr(r.state),
       pin_code: cleanStr(r.pin_code),
@@ -1391,6 +1425,70 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
         }
       }
     }
+  }
+
+  // Resolve any PINs missing taluka across pin_directory, pin_mappings, customers, complaints via India Post
+  const missingPins = new Set<string>();
+  for (const [p, info] of Object.entries(PIN_DIRECTORY)) {
+    if (!String(info.taluka || '').trim() && /^\d{6}$/.test(p)) missingPins.add(p);
+  }
+  for (const pm of db.pinMappings) {
+    if (!pm.taluka && /^\d{6}$/.test(pm.pin_code)) missingPins.add(pm.pin_code);
+  }
+  for (const cu of db.customers) {
+    if (!cu.taluka && cu.pin_code && /^\d{6}$/.test(cu.pin_code)) missingPins.add(cu.pin_code);
+  }
+  for (const co of db.complaints) {
+    if (!co.taluka && co.pin_code && /^\d{6}$/.test(co.pin_code)) missingPins.add(co.pin_code);
+  }
+  if (missingPins.size > 0) {
+    await Promise.all(
+      Array.from(missingPins).slice(0, 30).map(async (pin) => {
+        try {
+          const res = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
+            signal: AbortSignal.timeout(4000),
+          });
+          if (!res.ok) return;
+          const parsed = (await res.json()) as any[];
+          const poList = parsed?.[0]?.Status === 'Success' ? parsed?.[0]?.PostOffice : null;
+          const resolved = Array.isArray(poList) ? parseIndiaPostGeo(pin, poList) : null;
+          if (resolved?.taluka) {
+            cachePinDirectoryEntry(pin, {
+              city: resolved.city,
+              taluka: resolved.taluka,
+              taluka_options: resolved.taluka_options,
+              district: resolved.district,
+              state: resolved.state,
+              area: resolved.area,
+            });
+            upgradedPinDir = true;
+          }
+        } catch {}
+      })
+    );
+    for (const pm of db.pinMappings) {
+      if (!pm.taluka) {
+        const t = lookupPinGeo(pm.pin_code)?.taluka;
+        if (t) { pm.taluka = t; backfilledTaluka = true; }
+      }
+    }
+    for (const cu of db.customers) {
+      if (!cu.taluka && cu.pin_code) {
+        const t = lookupPinGeo(cu.pin_code)?.taluka;
+        if (t) { cu.taluka = t; backfilledTaluka = true; }
+      }
+    }
+    for (const co of db.complaints) {
+      if (!co.taluka && co.pin_code) {
+        const t = lookupPinGeo(co.pin_code)?.taluka;
+        if (t) { co.taluka = t; backfilledTaluka = true; }
+      }
+    }
+  }
+
+  if (upgradedPinDir || backfilledTaluka) {
+    const pushPinDir = consumePinDirectoryDirty() || upgradedPinDir;
+    await syncDbToSupabase(pushPinDir);
   }
 }
 
