@@ -323,17 +323,115 @@ test('Purchase & Sales full lifecycle: Vendors, Purchase Bills (Part WH + Finish
     assert.ok(sc1OwnList.body.items.some((x: any) => x.id === scInv.id));
     assert.ok(sc1OwnList.body.items.every((x: any) => x.centre_id === sc1.id));
 
-    // 8. Backup & Restore preserves vendors, purchases, sales, and stock
+    // 8. Credit Notes full lifecycle & role isolation
+    const cnCreateRes = await apiJson(baseUrl, '/api/v1/credit-notes', {
+      method: 'POST',
+      headers: ownerAuth,
+      body: JSON.stringify({
+        recipient_type: 'centre',
+        recipient_id: sc1.id,
+        reason: 'Defective batch return credit',
+        notes: 'Verified 2x CAP-25 return',
+        items: [
+          {
+            item_type: 'part',
+            part_id: db.parts[0].id,
+            qty: 2,
+            rate: 80,
+            gst_percent: 18,
+          },
+        ],
+      }),
+    });
+    assert.equal(cnCreateRes.status, 201);
+    const cnId = cnCreateRes.body.id;
+    assert.ok(cnCreateRes.body.cn_no.startsWith('LUM-CN-'));
+    assert.equal(cnCreateRes.body.grand_total, 188.8);
+
+    // Centre 1 can view own credit notes; Centre 2 cannot view Centre 1's credit note
+    const sc1CnList = await apiJson(baseUrl, '/api/v1/credit-notes', { headers: sc1Auth });
+    assert.equal(sc1CnList.status, 200);
+    assert.ok(sc1CnList.body.items.some((c: any) => c.id === cnId));
+    assert.ok(sc1CnList.body.items.every((c: any) => c.recipient_id === sc1.id));
+
+    const sc2CnView = await apiJson(baseUrl, `/api/v1/credit-notes/${cnId}`, { headers: sc2Auth });
+    assert.equal(sc2CnView.status, 403);
+
+    // Credit Note PDF download
+    const cnPdfRes = await fetch(`${baseUrl}/api/v1/credit-notes/${cnId}/pdf`, { headers: sc1Auth });
+    assert.equal(cnPdfRes.status, 200);
+    const cnPdfBuf = Buffer.from(await cnPdfRes.arrayBuffer());
+    assert.ok(cnPdfBuf.subarray(0, 5).toString('utf8') === '%PDF-');
+
+    // Cancel Credit Note
+    const cnCancelRes = await apiJson(baseUrl, `/api/v1/credit-notes/${cnId}/cancel`, {
+      method: 'POST',
+      headers: ownerAuth,
+    });
+    assert.equal(cnCancelRes.status, 200);
+    assert.equal(cnCancelRes.body.status, 'cancelled');
+
+    // 9. Debit Notes full lifecycle & role isolation
+    const dnCreateRes = await apiJson(baseUrl, '/api/v1/debit-notes', {
+      method: 'POST',
+      headers: ownerAuth,
+      body: JSON.stringify({
+        vendor_id: vendorId,
+        purchase_id: purPayload ? purPayload : null,
+        reason: 'Damaged item return to supplier',
+        notes: 'Deducted from vendor balance',
+        items: [
+          {
+            item_type: 'part',
+            part_id: db.parts[0].id,
+            qty: 1,
+            rate: 200,
+            gst_percent: 18,
+          },
+        ],
+      }),
+    });
+    assert.equal(dnCreateRes.status, 201);
+    const dnId = dnCreateRes.body.id;
+    assert.ok(dnCreateRes.body.dn_no.startsWith('LUM-DN-'));
+    assert.equal(dnCreateRes.body.grand_total, 236);
+
+    // Service Centres cannot view or create debit notes (Strict Owner Only)
+    assert.equal((await apiJson(baseUrl, '/api/v1/debit-notes', { headers: sc1Auth })).status, 403);
+    assert.equal((await apiJson(baseUrl, `/api/v1/debit-notes/${dnId}`, { headers: sc1Auth })).status, 403);
+    assert.equal((await apiJson(baseUrl, `/api/v1/debit-notes/${dnId}/pdf`, { headers: sc1Auth })).status, 403);
+
+    // Owner Debit Note PDF
+    const dnPdfRes = await fetch(`${baseUrl}/api/v1/debit-notes/${dnId}/pdf`, { headers: ownerAuth });
+    assert.equal(dnPdfRes.status, 200);
+    const dnPdfBuf = Buffer.from(await dnPdfRes.arrayBuffer());
+    assert.ok(dnPdfBuf.subarray(0, 5).toString('utf8') === '%PDF-');
+
+    // Cancel Debit Note
+    const dnCancelRes = await apiJson(baseUrl, `/api/v1/debit-notes/${dnId}/cancel`, {
+      method: 'POST',
+      headers: ownerAuth,
+    });
+    assert.equal(dnCancelRes.status, 200);
+    assert.equal(dnCancelRes.body.status, 'cancelled');
+
+    // 10. Backup & Restore preserves vendors, purchases, sales, credit notes, debit notes, and stock
     const snap = createBackupSnapshot('Owner', 'manual');
     const savedVendorCount = db.vendors.length;
     const savedPurchaseCount = db.purchaseInvoices.length;
     const savedSalesCount = db.salesInvoices.length;
+    const savedCreditCount = db.creditNotes.length;
+    const savedDebitCount = db.debitNotes.length;
     db.vendors.length = 0;
     db.purchaseInvoices.length = 0;
     db.salesInvoices.length = 0;
+    db.creditNotes.length = 0;
+    db.debitNotes.length = 0;
     restoreBackupSnapshot(snap.id, 'Verify Purchase & Sales restore integrity', 'Owner');
     assert.equal(db.vendors.length, savedVendorCount);
     assert.equal(db.purchaseInvoices.length, savedPurchaseCount);
     assert.equal(db.salesInvoices.length, savedSalesCount);
+    assert.equal(db.creditNotes.length, savedCreditCount);
+    assert.equal(db.debitNotes.length, savedDebitCount);
   });
 });

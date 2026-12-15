@@ -372,13 +372,14 @@ export interface Payment {
   centre_id: number;
   amount: number;
   gross_amount: number;
-  technician_id: number | null;
-  technician_deduction: number;
+  spare_part_deduction: number;
+  technician_id?: number | null;
+  technician_deduction?: number;
   net_centre_amount: number;
-  tech_payout_status: 'pending' | 'paid' | 'na';
-  tech_payment_mode: string | null;
-  tech_reference_id: string | null;
-  tech_paid_at: string | null;
+  tech_payout_status?: 'pending' | 'paid' | 'na';
+  tech_payment_mode?: string | null;
+  tech_reference_id?: string | null;
+  tech_paid_at?: string | null;
   status: 'pending' | 'approved' | 'paid';
   mode: string | null;
   reference_id: string | null;
@@ -575,6 +576,68 @@ export interface SalesPayment {
   created_at: string;
 }
 
+export interface CreditNote {
+  id: number;
+  cn_no: string;
+  cn_date: string;
+  recipient_type: 'centre' | 'dealer';
+  recipient_id: number;
+  reason: string;
+  subtotal: number;
+  gst_total: number;
+  grand_total: number;
+  status: 'issued' | 'applied' | 'cancelled';
+  notes: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface CreditNoteItem {
+  id: number;
+  credit_note_id: number;
+  item_type: 'part' | 'finished_product';
+  product_id: number | null;
+  model_id: number | null;
+  part_id: number | null;
+  qty: number;
+  rate: number;
+  gst_percent: number;
+  taxable_amount: number;
+  gst_amount: number;
+  line_total: number;
+}
+
+export interface DebitNote {
+  id: number;
+  dn_no: string;
+  dn_date: string;
+  vendor_id: number;
+  purchase_id: number | null;
+  reason: string;
+  subtotal: number;
+  gst_total: number;
+  grand_total: number;
+  status: 'issued' | 'settled' | 'cancelled';
+  notes: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface DebitNoteItem {
+  id: number;
+  debit_note_id: number;
+  item_type: 'part' | 'finished_product';
+  product_id: number | null;
+  model_id: number | null;
+  part_id: number | null;
+  qty: number;
+  rate: number;
+  gst_percent: number;
+  taxable_amount: number;
+  gst_amount: number;
+  line_total: number;
+}
+
 export const db = {
   products: [] as Product[],
   ranges: [] as ProductRange[],
@@ -612,6 +675,10 @@ export const db = {
   salesInvoices: [] as SalesInvoice[],
   salesItems: [] as SalesItem[],
   salesPayments: [] as SalesPayment[],
+  creditNotes: [] as CreditNote[],
+  creditNoteItems: [] as CreditNoteItem[],
+  debitNotes: [] as DebitNote[],
+  debitNoteItems: [] as DebitNoteItem[],
   feedback: [] as Feedback[],
   notifications: [] as NotificationRow[],
   alerts: [] as AlertRow[],
@@ -622,6 +689,8 @@ export const db = {
   challanSeq: 0,
   purchaseSeq: 0,
   salesSeq: 0,
+  creditNoteSeq: 0,
+  debitNoteSeq: 0,
   customerOtps: new Map<string, { codeHash: string; expiresAt: number }>(),
   plainHappyCodes: new Map<number, string>(),
 };
@@ -890,6 +959,18 @@ export function nextSalesInvoiceNo(): string {
   return `LUM-SAL-${year}-${String(db.salesSeq).padStart(4, '0')}`;
 }
 
+export function nextCreditNoteNo(): string {
+  db.creditNoteSeq += 1;
+  const year = new Date().getUTCFullYear();
+  return `LUM-CN-${year}-${String(db.creditNoteSeq).padStart(4, '0')}`;
+}
+
+export function nextDebitNoteNo(): string {
+  db.debitNoteSeq += 1;
+  const year = new Date().getUTCFullYear();
+  return `LUM-DN-${year}-${String(db.debitNoteSeq).padStart(4, '0')}`;
+}
+
 export function nextBatchNo(): string {
   let n = 1043;
   for (const b of db.serialBatches) {
@@ -1020,6 +1101,10 @@ export function enrichComplaint(c: Complaint) {
     events,
     service_report: report,
     part_usages: usages,
+    payment: db.payments.find((p) => p.complaint_id === c.id) || null,
+    spare_part_deduction: db.payments.find((p) => p.complaint_id === c.id)?.spare_part_deduction ?? 0,
+    gross_payout: db.payments.find((p) => p.complaint_id === c.id)?.gross_amount ?? (c.distance_band === 'outside' || c.distance_band === 'far' ? 300 : 180),
+    net_centre_payout: db.payments.find((p) => p.complaint_id === c.id)?.net_centre_amount ?? (c.distance_band === 'outside' || c.distance_band === 'far' ? 300 : 180),
     sla_remaining_hours: slaRemainingHours,
     sla_overdue: slaRemainingHours !== null && slaRemainingHours < 0 && c.status !== 'closed' && c.status !== 'cancelled',
   };
@@ -1303,10 +1388,10 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
         centre_id: c.id,
         part_id: p.id,
         good_qty: 10,
-        defective_qty: 1,
+        defective_qty: 0,
         good_received: 10,
         good_issued_tech: 0,
-        defective_received_tech: 1,
+        defective_received_tech: 0,
         defective_returned_owner: 0,
       });
     }
@@ -1989,6 +2074,17 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     created_at: nowIso(),
   });
 
+  // Ahilyanagar Centre used 1 CAP-25 on closed complaint c1:
+  // 10 good received - 1 used = 9 good on hand, 1 defective collected from customer
+  const c1CapStock = db.centreStock.find(
+    (cs) => cs.centre_id === ahilyaId && cs.part_id === partsMap.get('CAP-25')!.id
+  );
+  if (c1CapStock) {
+    c1CapStock.good_qty = 9;
+    c1CapStock.defective_qty = 1;
+    c1CapStock.defective_received_tech = 1;
+  }
+
   // Sample Stock Request + Return Challan + Replacement Request
   const sr1: StockRequest = {
     id: nextId('stock_requests'),
@@ -2031,21 +2127,16 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
   };
   db.replacements.push(rep1);
 
-  // Payments (Full centre payout per complaint rate — Rs.180 local / Rs.300 outside with zero technician deduction)
+  // Payments (Centre payout per complaint rate: Rs.180 local / Rs.300 outside minus defective spare part deduction)
   db.payments.push(
     {
       id: nextId('payments'),
       complaint_id: c1.id,
       centre_id: ahilyaId,
-      amount: 180,
+      amount: 100,
       gross_amount: 180,
-      technician_id: sureshId,
-      technician_deduction: 0,
-      net_centre_amount: 180,
-      tech_payout_status: 'pending',
-      tech_payment_mode: null,
-      tech_reference_id: null,
-      tech_paid_at: null,
+      spare_part_deduction: 80,
+      net_centre_amount: 100,
       status: 'pending',
       mode: null,
       reference_id: null,
@@ -2060,13 +2151,8 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
       centre_id: puneId,
       amount: 300,
       gross_amount: 300,
-      technician_id: amolId,
-      technician_deduction: 0,
+      spare_part_deduction: 0,
       net_centre_amount: 300,
-      tech_payout_status: 'paid',
-      tech_payment_mode: 'UPI',
-      tech_reference_id: 'TECH-UPI-2026-01',
-      tech_paid_at: nowIso(),
       status: 'paid',
       mode: 'UPI',
       reference_id: 'UTR432198765432',
@@ -2182,6 +2268,42 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     created_at: nowIso(),
   });
 
+  seedDemoLedgerIfEmpty();
+
+  logActivity(
+    'Owner',
+    'owner',
+    'Seeded full demo data (worked example LUM-CMP-2027-00142 + active complaints)',
+    'complaint',
+    c1.id
+  );
+
+  return { seeded: true, owner_totp_secret: null as string | null };
+}
+
+export function seedDemoLedgerIfEmpty(): boolean {
+  if (
+    db.vendors.length > 0 ||
+    db.purchaseInvoices.length > 0 ||
+    db.salesInvoices.length > 0 ||
+    db.creditNotes.length > 0 ||
+    db.debitNotes.length > 0
+  ) {
+    return false;
+  }
+
+  const bcf = db.models.find((m) => m.code === 'BCF-48') || db.models[0];
+  const mcf = db.models.find((m) => m.code === 'MCF-48') || db.models[1] || bcf;
+  const icf = db.models.find((m) => m.code === 'ICF-48') || db.models[2] || bcf;
+  const capPart = db.parts.find((p) => p.code === 'CAP-25') || db.parts[0];
+  const motPart = db.parts.find((p) => p.code === 'MOT-WND') || db.parts[1] || capPart;
+  const patilDealer = db.dealers.find((d) => d.name === 'Patil Electronics') || db.dealers[0];
+  const ahilyaCentre = db.centres.find((c) => /Ahilyanagar/i.test(c.name)) || db.centres[0];
+
+  if (!bcf || !capPart || !motPart || !ahilyaCentre) {
+    return false;
+  }
+
   // Vendors, Finished Goods Stock, Sample Purchase Bill & Sales Invoices
   const v1: Vendor = {
     id: nextId('vendors'),
@@ -2217,11 +2339,15 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
   };
   db.vendors.push(v1, v2);
 
-  db.finishedStock.push(
-    { model_id: bcf.id, good_qty: 24, sold_qty: 4 },
-    { model_id: mcf.id, good_qty: 12, sold_qty: 2 },
-    { model_id: icf.id, good_qty: 15, sold_qty: 1 }
-  );
+  if (db.finishedStock.length === 0) {
+    db.finishedStock.push({ model_id: bcf.id, good_qty: 24, sold_qty: 4 });
+    if (mcf && mcf.id !== bcf.id) {
+      db.finishedStock.push({ model_id: mcf.id, good_qty: 12, sold_qty: 2 });
+    }
+    if (icf && icf.id !== bcf.id && icf.id !== mcf?.id) {
+      db.finishedStock.push({ model_id: icf.id, good_qty: 15, sold_qty: 1 });
+    }
+  }
 
   const pur1No = nextPurchaseNo();
   const pur1: PurchaseInvoice = {
@@ -2242,8 +2368,6 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     created_at: nowIso(),
   };
   db.purchaseInvoices.push(pur1);
-  const capPart = partsMap.get('CAP-25')!;
-  const motPart = partsMap.get('MOT-WND')!;
   db.purchaseItems.push(
     {
       id: nextId('purchase_items'),
@@ -2290,63 +2414,70 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     created_at: nowIso(),
   });
 
-  const patilDealer = dealersMap.get('Patil Electronics')!;
-  serialsB1[4].dealer_id = patilDealer.id;
-  const sal1No = nextSalesInvoiceNo();
-  const sal1: SalesInvoice = {
-    id: nextId('sales_invoices'),
-    invoice_no: sal1No,
-    invoice_date: '2026-11-18',
-    buyer_type: 'dealer',
-    dealer_id: patilDealer.id,
-    centre_id: null,
-    buyer_name: patilDealer.name,
-    buyer_mobile: patilDealer.mobile,
-    buyer_gstin: null,
-    buyer_address: patilDealer.address,
-    gst_type: 'cgst_sgst',
-    subtotal: 18500,
-    gst_total: 3330,
-    grand_total: 21830,
-    paid_amount: 15000,
-    payment_status: 'partial',
-    notes: 'Dealer dispatch with Breeze Pro serial batch attached',
-    created_by: 'Owner',
-    created_at: nowIso(),
-  };
-  db.salesInvoices.push(sal1);
-  serialsB1[4].sales_invoice_id = sal1.id;
-  db.salesItems.push({
-    id: nextId('sales_items'),
-    sales_id: sal1.id,
-    item_type: 'finished_product',
-    product_id: bcf.product_id,
-    range_id: bcf.range_id,
-    model_id: bcf.id,
-    part_id: null,
-    qty: 10,
-    rate: 1850,
-    gst_percent: 18,
-    taxable_amount: 18500,
-    gst_amount: 3330,
-    line_total: 21830,
-    batch_id: batch1.id,
-    serial_nos: [serialsB1[4].serial_no],
-    credit_centre_stock: false,
-  });
-  db.salesPayments.push({
-    id: nextId('sales_payments'),
-    sales_id: sal1.id,
-    amount: 15000,
-    mode: 'RTGS',
-    reference_id: 'RTGS-PTL-7710',
-    paid_at: '2026-11-19',
-    note: 'Part payment on dispatch',
-    recorded_by: 'Owner',
-    created_at: nowIso(),
-  });
+  if (patilDealer) {
+    const sampleBatch = db.serialBatches.find((b) => b.model_id === bcf.id) || db.serialBatches[0] || null;
+    const sampleSerial =
+      db.serials.find((s) => s.status === 'active' && s.model_id === bcf.id && !s.dealer_id) ||
+      db.serials.find((s) => s.status === 'active' && !s.dealer_id) ||
+      null;
+    const sal1No = nextSalesInvoiceNo();
+    const sal1: SalesInvoice = {
+      id: nextId('sales_invoices'),
+      invoice_no: sal1No,
+      invoice_date: '2026-11-18',
+      buyer_type: 'dealer',
+      dealer_id: patilDealer.id,
+      centre_id: null,
+      buyer_name: patilDealer.name,
+      buyer_mobile: patilDealer.mobile,
+      buyer_gstin: null,
+      buyer_address: patilDealer.address,
+      gst_type: 'cgst_sgst',
+      subtotal: 18500,
+      gst_total: 3330,
+      grand_total: 21830,
+      paid_amount: 15000,
+      payment_status: 'partial',
+      notes: 'Dealer dispatch with Breeze Pro serial batch attached',
+      created_by: 'Owner',
+      created_at: nowIso(),
+    };
+    db.salesInvoices.push(sal1);
+    if (sampleSerial) {
+      sampleSerial.dealer_id = patilDealer.id;
+      sampleSerial.sales_invoice_id = sal1.id;
+    }
+    db.salesItems.push({
+      id: nextId('sales_items'),
+      sales_id: sal1.id,
+      item_type: 'finished_product',
+      product_id: bcf.product_id,
+      range_id: bcf.range_id,
+      model_id: bcf.id,
+      part_id: null,
+      qty: 10,
+      rate: 1850,
+      gst_percent: 18,
+      taxable_amount: 18500,
+      gst_amount: 3330,
+      line_total: 21830,
+      batch_id: sampleBatch ? sampleBatch.id : null,
+      serial_nos: sampleSerial ? [sampleSerial.serial_no] : [],
+      credit_centre_stock: false,
+    });
+    db.salesPayments.push({
+      id: nextId('sales_payments'),
+      sales_id: sal1.id,
+      amount: 15000,
+      mode: 'RTGS',
+      reference_id: 'RTGS-PTL-7710',
+      paid_at: '2026-11-19',
+      note: 'Part payment on dispatch',
+      recorded_by: 'Owner',
+      created_at: nowIso(),
+    });
+  }
 
-  const ahilyaCentre = centreObjs.get('Ahilyanagar')!;
   const sal2No = nextSalesInvoiceNo();
   const sal2: SalesInvoice = {
     id: nextId('sales_invoices'),
@@ -2400,13 +2531,81 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     created_at: nowIso(),
   });
 
-  logActivity(
-    'Owner',
-    'owner',
-    'Seeded full demo data (worked example LUM-CMP-2027-00142 + active complaints)',
-    'complaint',
-    c1.id
-  );
+  // Sample Credit Note: Issued to Ahilyanagar Centre for defective capacitor return
+  const cn1No = nextCreditNoteNo();
+  const cn1Id = nextId('credit_notes');
+  db.creditNotes.push({
+    id: cn1Id,
+    cn_no: cn1No,
+    cn_date: '2026-11-22',
+    recipient_type: 'centre',
+    recipient_id: ahilyaCentre.id,
+    reason: 'Credit adjustment for defective capacitor return batch',
+    subtotal: 160,
+    gst_total: 28.8,
+    grand_total: 188.8,
+    status: 'issued',
+    notes: '2x defective CAP-25 verified and accepted into WH defective store',
+    created_by: 'Owner',
+    created_at: nowIso(),
+  });
+  db.creditNoteItems.push({
+    id: nextId('credit_note_items'),
+    credit_note_id: cn1Id,
+    item_type: 'part',
+    product_id: bcf.product_id,
+    model_id: bcf.id,
+    part_id: capPart.id,
+    qty: 2,
+    rate: 80,
+    gst_percent: 18,
+    taxable_amount: 160,
+    gst_amount: 28.8,
+    line_total: 188.8,
+  });
 
-  return { seeded: true, owner_totp_secret: null as string | null };
+  // Sample Debit Note: Issued to Apex Precision Motors for defective winding return
+  const dn1No = nextDebitNoteNo();
+  const dn1Id = nextId('debit_notes');
+  db.debitNotes.push({
+    id: dn1Id,
+    dn_no: dn1No,
+    dn_date: '2026-11-23',
+    vendor_id: v1.id,
+    purchase_id: pur1.id,
+    reason: 'Debit adjustment for damaged motor winding assembly returned to supplier',
+    subtotal: 500,
+    gst_total: 90,
+    grand_total: 590,
+    status: 'issued',
+    notes: '1x MOT-WND coil damaged in transit, deducted from bill balance',
+    created_by: 'Owner',
+    created_at: nowIso(),
+  });
+  db.debitNoteItems.push({
+    id: nextId('debit_note_items'),
+    debit_note_id: dn1Id,
+    item_type: 'part',
+    product_id: bcf.product_id,
+    model_id: bcf.id,
+    part_id: motPart.id,
+    qty: 1,
+    rate: 500,
+    gst_percent: 18,
+    taxable_amount: 500,
+    gst_amount: 90,
+    line_total: 590,
+  });
+
+  // Ensure warehouse defective stock has enough qty for demo debit note operations
+  const whMot = db.warehouseStock.find((w) => w.part_id === motPart.id);
+  if (whMot && whMot.defective_qty < 5) {
+    whMot.defective_qty = 10;
+  }
+  const whCap = db.warehouseStock.find((w) => w.part_id === capPart.id);
+  if (whCap && whCap.defective_qty < 5) {
+    whCap.defective_qty = 10;
+  }
+
+  return true;
 }

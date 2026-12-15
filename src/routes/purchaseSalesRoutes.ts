@@ -1,21 +1,26 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { ownerOnly, requireRole, type AuthRequest } from '../auth.js';
-import { purchaseBillPdfBuffer, salesInvoicePdfBuffer } from '../exports.js';
+import { purchaseBillPdfBuffer, salesInvoicePdfBuffer, simpleTablePdfBuffer } from '../exports.js';
 import {
+  createCreditNote,
+  createDebitNote,
   createPurchaseInvoice,
   createSalesInvoice,
   createVendor,
+  enrichCreditNote,
+  enrichDebitNote,
   enrichPurchaseInvoice,
   enrichSalesInvoice,
   getAvailableSerialBatchesForSale,
+  getWarehouseStock,
   getPurchaseSalesSummary,
   HttpError,
   recordPurchasePayment,
   recordSalesPayment,
   updateVendor,
 } from '../logic.js';
-import { db } from '../store.js';
+import { db, logActivity } from '../store.js';
 import { persistUploadedFile } from '../uploads.js';
 
 const upload = multer({ storage: multer.memoryStorage() });
@@ -190,6 +195,186 @@ purchaseSalesRouter.get('/purchases/:id/pdf', ownerOnly, async (req, res, next) 
       'Content-Disposition',
       `attachment; filename="${enriched.purchase_no.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf"`
     );
+    res.send(pdf);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---------- Credit Notes (Owner write; Service Centre read-only own credit notes) ----------
+purchaseSalesRouter.get('/credit-notes', requireRole('owner', 'centre_admin'), (req: AuthRequest, res) => {
+  const isOwner = req.user!.role === 'owner';
+  const search = String(req.query.search || '').trim().toLowerCase();
+  let rows = db.creditNotes.map(enrichCreditNote);
+  if (!isOwner) {
+    rows = rows.filter((r) => r.recipient_type === 'centre' && r.recipient_id === req.user!.centre_id);
+  } else if (req.query.recipient_type) {
+    rows = rows.filter((r) => r.recipient_type === String(req.query.recipient_type));
+  }
+  if (req.query.status) {
+    rows = rows.filter((r) => r.status === String(req.query.status));
+  }
+  if (search) {
+    rows = rows.filter(
+      (r) =>
+        r.cn_no.toLowerCase().includes(search) ||
+        r.reason.toLowerCase().includes(search) ||
+        (r.recipient_name || '').toLowerCase().includes(search)
+    );
+  }
+  rows.sort((a, b) => b.cn_date.localeCompare(a.cn_date) || b.id - a.id);
+  res.json({ items: rows, total: rows.length });
+});
+
+purchaseSalesRouter.post('/credit-notes', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const created = createCreditNote(req.body || {}, req.user!.name, req.user!.role);
+    res.status(201).json(created);
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.get('/credit-notes/:id', requireRole('owner', 'centre_admin'), (req: AuthRequest, res, next) => {
+  try {
+    const row = db.creditNotes.find((c) => c.id === Number(req.params.id));
+    if (!row) throw new HttpError(404, 'Credit note not found');
+    if (req.user!.role === 'centre_admin' && (row.recipient_type !== 'centre' || row.recipient_id !== req.user!.centre_id)) {
+      throw new HttpError(403, 'Forbidden: You do not have access to this credit note');
+    }
+    res.json(enrichCreditNote(row));
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.post('/credit-notes/:id/cancel', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const cn = db.creditNotes.find((c) => c.id === Number(req.params.id));
+    if (!cn) throw new HttpError(404, 'Credit note not found');
+    if (cn.status === 'cancelled') {
+      res.json(enrichCreditNote(cn));
+      return;
+    }
+    cn.status = 'cancelled';
+    for (const item of db.creditNoteItems.filter((i) => i.credit_note_id === cn.id)) {
+      if (item.part_id) {
+        const wh = getWarehouseStock(item.part_id);
+        wh.defective_qty = Math.max(0, wh.defective_qty - item.qty);
+      }
+    }
+    logActivity(req.user!.name, req.user!.role, `Cancelled Credit Note ${cn.cn_no}`, 'credit_note', cn.id);
+    res.json(enrichCreditNote(cn));
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.get('/credit-notes/:id/pdf', requireRole('owner', 'centre_admin'), async (req: AuthRequest, res, next) => {
+  try {
+    const row = db.creditNotes.find((c) => c.id === Number(req.params.id));
+    if (!row) throw new HttpError(404, 'Credit note not found');
+    if (req.user!.role === 'centre_admin' && (row.recipient_type !== 'centre' || row.recipient_id !== req.user!.centre_id)) {
+      throw new HttpError(403, 'Forbidden: You do not have access to this credit note');
+    }
+    const enriched = enrichCreditNote(row);
+    const rows = enriched.items.map((it) => [it.part_name || it.model_name || 'Item', it.qty, `Rs.${it.rate}`, `Rs.${it.line_total}`]);
+    const pdf = await simpleTablePdfBuffer(
+      `Credit Note — ${enriched.cn_no} (${enriched.recipient_name || ''})`,
+      ['Item', 'Qty', 'Rate', 'Total'],
+      rows
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${enriched.cn_no}.pdf"`);
+    res.send(pdf);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---------- Debit Notes (Owner only) ----------
+purchaseSalesRouter.get('/debit-notes', ownerOnly, (req, res) => {
+  const search = String(req.query.search || '').trim().toLowerCase();
+  let rows = db.debitNotes.map(enrichDebitNote);
+  if (req.query.vendor_id) {
+    rows = rows.filter((r) => r.vendor_id === Number(req.query.vendor_id));
+  }
+  if (req.query.status) {
+    rows = rows.filter((r) => r.status === String(req.query.status));
+  }
+  if (search) {
+    rows = rows.filter(
+      (r) =>
+        r.dn_no.toLowerCase().includes(search) ||
+        r.reason.toLowerCase().includes(search) ||
+        (r.vendor_name || '').toLowerCase().includes(search)
+    );
+  }
+  rows.sort((a, b) => b.dn_date.localeCompare(a.dn_date) || b.id - a.id);
+  res.json({ items: rows, total: rows.length });
+});
+
+purchaseSalesRouter.post('/debit-notes', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const created = createDebitNote(req.body || {}, req.user!.name, req.user!.role);
+    res.status(201).json(created);
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.get('/debit-notes/:id', ownerOnly, (req, res, next) => {
+  try {
+    const row = db.debitNotes.find((d) => d.id === Number(req.params.id));
+    if (!row) throw new HttpError(404, 'Debit note not found');
+    res.json(enrichDebitNote(row));
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.post('/debit-notes/:id/cancel', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const dn = db.debitNotes.find((d) => d.id === Number(req.params.id));
+    if (!dn) throw new HttpError(404, 'Debit note not found');
+    if (dn.status === 'cancelled') {
+      res.json(enrichDebitNote(dn));
+      return;
+    }
+    dn.status = 'cancelled';
+    for (const item of db.debitNoteItems.filter((i) => i.debit_note_id === dn.id)) {
+      if (item.part_id) {
+        const wh = getWarehouseStock(item.part_id);
+        wh.defective_qty += item.qty;
+      }
+    }
+    if (dn.purchase_id) {
+      const bill = db.purchaseInvoices.find((p) => p.id === dn.purchase_id);
+      if (bill) {
+        bill.paid_amount = Math.max(0, round2(bill.paid_amount - dn.grand_total));
+        bill.payment_status = bill.paid_amount <= 0.01 ? 'unpaid' : (bill.paid_amount < bill.grand_total - 0.01 ? 'partial' : 'paid');
+      }
+    }
+    logActivity(req.user!.name, req.user!.role, `Cancelled Debit Note ${dn.dn_no}`, 'debit_note', dn.id);
+    res.json(enrichDebitNote(dn));
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.get('/debit-notes/:id/pdf', ownerOnly, async (req, res, next) => {
+  try {
+    const row = db.debitNotes.find((d) => d.id === Number(req.params.id));
+    if (!row) throw new HttpError(404, 'Debit note not found');
+    const enriched = enrichDebitNote(row);
+    const rows = enriched.items.map((it) => [it.part_name || it.model_name || 'Item', it.qty, `Rs.${it.rate}`, `Rs.${it.line_total}`]);
+    const pdf = await simpleTablePdfBuffer(
+      `Debit Note — ${enriched.dn_no} (${enriched.vendor_name || ''})`,
+      ['Item', 'Qty', 'Rate', 'Total'],
+      rows
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${enriched.dn_no}.pdf"`);
     res.send(pdf);
   } catch (err) {
     next(err);

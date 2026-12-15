@@ -11,8 +11,10 @@ import {
   parseIndiaPostGeo,
   PIN_DIRECTORY,
   seedDemoData,
+  seedDemoLedgerIfEmpty,
   setCounter,
 } from '../store.js';
+import { computeSparePartDeductionForComplaint, reconcilePaymentsAndStock } from '../logic.js';
 import { getSupabaseAdmin, isSupabaseConfigured } from './supabase.js';
 
 function cleanDate(val: unknown): string | null {
@@ -830,6 +832,76 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         recorded_by: sp.recorded_by ?? null,
         created_at: sp.created_at,
       })),
+    },
+    {
+      table: 'credit_notes',
+      rows: db.creditNotes.map((cn) => ({
+        id: cn.id,
+        cn_no: cn.cn_no,
+        cn_date: cleanDate(cn.cn_date),
+        recipient_type: cn.recipient_type,
+        recipient_id: cn.recipient_id,
+        reason: cn.reason,
+        subtotal: cn.subtotal,
+        gst_total: cn.gst_total,
+        grand_total: cn.grand_total,
+        status: cn.status,
+        notes: cn.notes ?? null,
+        created_by: cn.created_by ?? null,
+        created_at: cn.created_at,
+      })),
+    },
+    {
+      table: 'credit_note_items',
+      rows: db.creditNoteItems.map((it) => ({
+        id: it.id,
+        credit_note_id: it.credit_note_id,
+        item_type: it.item_type,
+        product_id: it.product_id ?? null,
+        model_id: it.model_id ?? null,
+        part_id: it.part_id ?? null,
+        qty: it.qty,
+        rate: it.rate,
+        gst_percent: it.gst_percent,
+        taxable_amount: it.taxable_amount,
+        gst_amount: it.gst_amount,
+        line_total: it.line_total,
+      })),
+    },
+    {
+      table: 'debit_notes',
+      rows: db.debitNotes.map((dn) => ({
+        id: dn.id,
+        dn_no: dn.dn_no,
+        dn_date: cleanDate(dn.dn_date),
+        vendor_id: dn.vendor_id,
+        purchase_id: dn.purchase_id ?? null,
+        reason: dn.reason,
+        subtotal: dn.subtotal,
+        gst_total: dn.gst_total,
+        grand_total: dn.grand_total,
+        status: dn.status,
+        notes: dn.notes ?? null,
+        created_by: dn.created_by ?? null,
+        created_at: dn.created_at,
+      })),
+    },
+    {
+      table: 'debit_note_items',
+      rows: db.debitNoteItems.map((it) => ({
+        id: it.id,
+        debit_note_id: it.debit_note_id,
+        item_type: it.item_type,
+        product_id: it.product_id ?? null,
+        model_id: it.model_id ?? null,
+        part_id: it.part_id ?? null,
+        qty: it.qty,
+        rate: it.rate,
+        gst_percent: it.gst_percent,
+        taxable_amount: it.taxable_amount,
+        gst_amount: it.gst_amount,
+        line_total: it.line_total,
+      })),
     }
   );
 
@@ -845,13 +917,17 @@ const OPTIONAL_SYNC_TABLES = new Set([
   'sales_invoices',
   'sales_items',
   'sales_payments',
+  'credit_notes',
+  'credit_note_items',
+  'debit_notes',
+  'debit_note_items',
 ]);
 
 const SYNC_TIERS: string[][] = [
   ['pin_directory', 'products', 'centres', 'dealers', 'customers', 'vendors', 'settings', 'backup_snapshots'],
   ['product_ranges', 'staff_users', 'pin_mappings', 'problems'],
   ['product_models'],
-  ['serial_batches', 'parts', 'finished_goods_stock', 'purchase_invoices', 'sales_invoices'],
+  ['serial_batches', 'parts', 'finished_goods_stock', 'purchase_invoices', 'sales_invoices', 'credit_notes', 'debit_notes'],
   [
     'serials',
     'serial_sequences',
@@ -859,6 +935,8 @@ const SYNC_TIERS: string[][] = [
     'purchase_payments',
     'sales_items',
     'sales_payments',
+    'credit_note_items',
+    'debit_note_items',
     'warehouse_stock',
     'warehouse_purchases',
     'centre_stock',
@@ -935,6 +1013,8 @@ export async function syncDbToSupabase(includePinDirectory = false): Promise<voi
         { table: 'purchase_payments', ids: db.purchasePayments.map((x) => x.id) },
         { table: 'sales_items', ids: db.salesItems.map((x) => x.id) },
         { table: 'sales_payments', ids: db.salesPayments.map((x) => x.id) },
+        { table: 'credit_note_items', ids: db.creditNoteItems.map((x) => x.id) },
+        { table: 'debit_note_items', ids: db.debitNoteItems.map((x) => x.id) },
         { table: 'warehouse_purchases', ids: db.warehousePurchases.map((x) => x.id) },
         { table: 'stock_requests', ids: db.stockRequests.map((x) => x.id) },
       ],
@@ -943,6 +1023,8 @@ export async function syncDbToSupabase(includePinDirectory = false): Promise<voi
         { table: 'parts', ids: db.parts.map((x) => x.id) },
         { table: 'purchase_invoices', ids: db.purchaseInvoices.map((x) => x.id) },
         { table: 'sales_invoices', ids: db.salesInvoices.map((x) => x.id) },
+        { table: 'credit_notes', ids: db.creditNotes.map((x) => x.id) },
+        { table: 'debit_notes', ids: db.debitNotes.map((x) => x.id) },
       ],
       [{ table: 'product_models', ids: db.models.map((x) => x.id) }],
       [
@@ -977,6 +1059,26 @@ export async function syncDbToSupabase(includePinDirectory = false): Promise<voi
         db.staffUsers.map((u) => u.id)
       ),
     ]);
+  }
+
+  // Persist a fallback JSON ledger in Supabase `settings` whenever credit_notes / debit_notes SQL tables are absent
+  if (missingTablesWarned.has('credit_notes') || missingTablesWarned.has('debit_notes')) {
+    try {
+      await client.from('settings').upsert(
+        {
+          key: '__notes_ledger_v1',
+          value: JSON.stringify({
+            creditNotes: db.creditNotes,
+            creditNoteItems: db.creditNoteItems,
+            debitNotes: db.debitNotes,
+            debitNoteItems: db.debitNoteItems,
+          }),
+          updated_by: 'SystemSync',
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'key' }
+      );
+    } catch {}
   }
 }
 
@@ -1024,6 +1126,10 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     salesInvoices,
     salesItems,
     salesPayments,
+    creditNotes,
+    creditNoteItems,
+    debitNotes,
+    debitNoteItems,
   ] = await Promise.all([
     fetchAllRows(client, 'pin_directory'),
     fetchAllRows(client, 'products', 'id'),
@@ -1067,6 +1173,10 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     fetchAllRows(client, 'sales_invoices', 'id', true),
     fetchAllRows(client, 'sales_items', 'id', true),
     fetchAllRows(client, 'sales_payments', 'id', true),
+    fetchAllRows(client, 'credit_notes', 'id', true),
+    fetchAllRows(client, 'credit_note_items', 'id', true),
+    fetchAllRows(client, 'debit_notes', 'id', true),
+    fetchAllRows(client, 'debit_note_items', 'id', true),
   ]);
 
   let upgradedPinDir = false;
@@ -1472,18 +1582,24 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
   db.payments = payments.map((r) => {
     const gross = cleanNum(r.gross_amount, cleanNum(r.amount, 0));
     const techId = r.technician_id !== null ? Number(r.technician_id) : null;
-    if (cleanNum(r.technician_deduction, 0) !== 0 || cleanNum(r.net_centre_amount, 0) !== gross) {
+    let spareDed = cleanNum(r.spare_part_deduction, 0);
+    if (spareDed === 0 && r.complaint_id) {
+      spareDed = computeSparePartDeductionForComplaint(Number(r.complaint_id));
+    }
+    const netAmt = cleanNum(r.net_centre_amount, gross - spareDed);
+    if (cleanNum(r.technician_deduction, 0) !== 0 || cleanNum(r.net_centre_amount, 0) !== netAmt || cleanNum(r.spare_part_deduction, 0) !== spareDed) {
       normalizedPayments = true;
     }
     return {
       id: Number(r.id),
       complaint_id: Number(r.complaint_id),
       centre_id: Number(r.centre_id),
-      amount: gross,
+      amount: netAmt,
       gross_amount: gross,
+      spare_part_deduction: spareDed,
       technician_id: techId,
       technician_deduction: 0,
-      net_centre_amount: gross,
+      net_centre_amount: netAmt,
       tech_payout_status:
         (r.tech_payout_status && r.tech_payout_status !== 'na')
           ? (r.tech_payout_status as 'pending' | 'paid' | 'na')
@@ -1547,10 +1663,16 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     created_at: String(r.created_at),
   }));
 
+  let fallbackNotesRaw: string | null = null;
   db.settings.clear();
   for (const r of settings) {
-    db.settings.set(String(r.key), {
-      key: String(r.key),
+    const k = String(r.key);
+    if (k === '__notes_ledger_v1') {
+      fallbackNotesRaw = cleanStr(r.value);
+      continue;
+    }
+    db.settings.set(k, {
+      key: k,
       value: cleanStr(r.value),
       updated_by: cleanStr(r.updated_by),
       updated_at: String(r.updated_at),
@@ -1738,6 +1860,84 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     created_at: String(r.created_at),
   }));
 
+  db.creditNotes = creditNotes.map((r) => ({
+    id: Number(r.id),
+    cn_no: String(r.cn_no),
+    cn_date: cleanDate(r.cn_date) || String(r.created_at || '').slice(0, 10),
+    recipient_type: (r.recipient_type || 'centre') as 'centre' | 'dealer',
+    recipient_id: Number(r.recipient_id),
+    reason: String(r.reason || ''),
+    subtotal: cleanNum(r.subtotal, 0),
+    gst_total: cleanNum(r.gst_total, 0),
+    grand_total: cleanNum(r.grand_total, 0),
+    status: (r.status || 'issued') as 'issued' | 'applied' | 'cancelled',
+    notes: cleanStr(r.notes),
+    created_by: cleanStr(r.created_by),
+    created_at: String(r.created_at),
+  }));
+
+  db.creditNoteItems = creditNoteItems.map((r) => ({
+    id: Number(r.id),
+    credit_note_id: Number(r.credit_note_id),
+    item_type: (r.item_type || 'part') as 'part' | 'finished_product',
+    product_id: r.product_id != null ? Number(r.product_id) : null,
+    model_id: r.model_id != null ? Number(r.model_id) : null,
+    part_id: r.part_id != null ? Number(r.part_id) : null,
+    qty: cleanNum(r.qty, 1),
+    rate: cleanNum(r.rate, 0),
+    gst_percent: cleanNum(r.gst_percent, 0),
+    taxable_amount: cleanNum(r.taxable_amount, 0),
+    gst_amount: cleanNum(r.gst_amount, 0),
+    line_total: cleanNum(r.line_total, 0),
+  }));
+
+  db.debitNotes = debitNotes.map((r) => ({
+    id: Number(r.id),
+    dn_no: String(r.dn_no),
+    dn_date: cleanDate(r.dn_date) || String(r.created_at || '').slice(0, 10),
+    vendor_id: Number(r.vendor_id),
+    purchase_id: r.purchase_id != null ? Number(r.purchase_id) : null,
+    reason: String(r.reason || ''),
+    subtotal: cleanNum(r.subtotal, 0),
+    gst_total: cleanNum(r.gst_total, 0),
+    grand_total: cleanNum(r.grand_total, 0),
+    status: (r.status || 'issued') as 'issued' | 'settled' | 'cancelled',
+    notes: cleanStr(r.notes),
+    created_by: cleanStr(r.created_by),
+    created_at: String(r.created_at),
+  }));
+
+  db.debitNoteItems = debitNoteItems.map((r) => ({
+    id: Number(r.id),
+    debit_note_id: Number(r.debit_note_id),
+    item_type: (r.item_type || 'part') as 'part' | 'finished_product',
+    product_id: r.product_id != null ? Number(r.product_id) : null,
+    model_id: r.model_id != null ? Number(r.model_id) : null,
+    part_id: r.part_id != null ? Number(r.part_id) : null,
+    qty: cleanNum(r.qty, 1),
+    rate: cleanNum(r.rate, 0),
+    gst_percent: cleanNum(r.gst_percent, 0),
+    taxable_amount: cleanNum(r.taxable_amount, 0),
+    gst_amount: cleanNum(r.gst_amount, 0),
+    line_total: cleanNum(r.line_total, 0),
+  }));
+
+  // Restore Credit/Debit Notes from fallback Supabase `settings` ledger if relational SQL tables aren't migrated yet
+  if (
+    fallbackNotesRaw &&
+    (missingTablesWarned.has('credit_notes') || missingTablesWarned.has('debit_notes')) &&
+    db.creditNotes.length === 0 &&
+    db.debitNotes.length === 0
+  ) {
+    try {
+      const parsed = JSON.parse(fallbackNotesRaw);
+      if (Array.isArray(parsed?.creditNotes)) db.creditNotes = parsed.creditNotes;
+      if (Array.isArray(parsed?.creditNoteItems)) db.creditNoteItems = parsed.creditNoteItems;
+      if (Array.isArray(parsed?.debitNotes)) db.debitNotes = parsed.debitNotes;
+      if (Array.isArray(parsed?.debitNoteItems)) db.debitNoteItems = parsed.debitNoteItems;
+    } catch {}
+  }
+
   // Restore ID counters cleanly matching store.ts key names
   setCounter('products', maxIdOf(db.products));
   setCounter('ranges', maxIdOf(db.ranges));
@@ -1774,6 +1974,27 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
   setCounter('sales_invoices', maxIdOf(db.salesInvoices));
   setCounter('sales_items', maxIdOf(db.salesItems));
   setCounter('sales_payments', maxIdOf(db.salesPayments));
+  setCounter('credit_notes', maxIdOf(db.creditNotes));
+  setCounter('credit_note_items', maxIdOf(db.creditNoteItems));
+  setCounter('debit_notes', maxIdOf(db.debitNotes));
+  setCounter('debit_note_items', maxIdOf(db.debitNoteItems));
+
+  // One-time demo ledger backfill for existing Supabase DBs hydrated before Purchase/Sales/Notes were added
+  const shouldSeedLedger =
+    (process.env.DEMO_MODE || 'true').toLowerCase() === 'true' &&
+    (process.env.SEED_DEMO || 'true').toLowerCase() === 'true';
+  if (shouldSeedLedger && !db.settings.has('demo_ledger_seeded_v1')) {
+    const seededLedger = seedDemoLedgerIfEmpty();
+    if (seededLedger) {
+      db.settings.set('demo_ledger_seeded_v1', {
+        key: 'demo_ledger_seeded_v1',
+        value: 'true',
+        updated_by: 'System',
+        updated_at: new Date().toISOString(),
+      });
+      upgradedContactSettings = true;
+    }
+  }
 
   // Restore sequential document numbers
   let maxCompSeq = 141;
@@ -1815,6 +2036,26 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     }
   }
   db.salesSeq = maxSalesSeq;
+
+  let maxCnSeq = 0;
+  for (const cn of db.creditNotes) {
+    const m = /-(\d+)$/.exec(cn.cn_no || '');
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (!Number.isNaN(n)) maxCnSeq = Math.max(maxCnSeq, n);
+    }
+  }
+  db.creditNoteSeq = maxCnSeq;
+
+  let maxDnSeq = 0;
+  for (const dn of db.debitNotes) {
+    const m = /-(\d+)$/.exec(dn.dn_no || '');
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (!Number.isNaN(n)) maxDnSeq = Math.max(maxDnSeq, n);
+    }
+  }
+  db.debitNoteSeq = maxDnSeq;
 
   // Restore active plain happy codes from notifications when matching hash
   db.plainHappyCodes.clear();
@@ -1894,6 +2135,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
       }
     }
   }
+  reconcilePaymentsAndStock();
 
   if (upgradedPinDir || backfilledTaluka) {
     const pushPinDir = consumePinDirectoryDirty() || upgradedPinDir;

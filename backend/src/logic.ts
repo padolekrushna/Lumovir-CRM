@@ -13,6 +13,8 @@ import {
   nextId,
   nextPurchaseNo,
   nextSalesInvoiceNo,
+  nextCreditNoteNo,
+  nextDebitNoteNo,
   notifyCustomer,
   nowIso,
   setCounter,
@@ -21,7 +23,11 @@ import {
   type Centre,
   type CentreStock,
   type Complaint,
+  type CreditNote,
+  type CreditNoteItem,
   type Dealer,
+  type DebitNote,
+  type DebitNoteItem,
   type FinishedStock,
   type Part,
   type Payment,
@@ -770,6 +776,7 @@ export function usePartOnJob(
     actor_name: usedBy,
     created_at: nowIso(),
   });
+  recomputePendingPaymentForComplaint(complaint);
 }
 
 export function generateHappyCodeFor(complaint: Complaint): string {
@@ -881,6 +888,7 @@ export function submitServiceReport(
     actor_name: params.entered_by,
     created_at: nowIso(),
   });
+  recomputePendingPaymentForComplaint(complaint);
   const code = generateHappyCodeFor(complaint);
   notifyCustomer(
     complaint,
@@ -897,48 +905,91 @@ export function submitServiceReport(
   return { complaint, code };
 }
 
+export function getPartUnitRate(partId: number): number {
+  const item = db.purchaseItems.find((pi) => pi.item_type === 'part' && pi.part_id === partId);
+  if (item && item.rate > 0) return item.rate;
+  const fallbackRates: Record<string, number> = {
+    'CAP-25': 80,
+    'MOT-WND': 500,
+    'ROTOR-01': 350,
+    'BLD-SET': 220,
+    'REG-ELEC': 120,
+    'OSC-GEAR': 90,
+    'BLD-PF': 180,
+    'BASE-PF': 400,
+    'REM-01': 150,
+    'JAR-SET': 450,
+    'BLD-MX': 110,
+    'HEAT-EL': 250,
+    'THERM-01': 130,
+    'CORD-01': 95,
+  };
+  const part = db.parts.find((p) => p.id === partId);
+  if (part && part.code && fallbackRates[part.code]) {
+    return fallbackRates[part.code];
+  }
+  return 100;
+}
+
+export function computeSparePartDeductionForComplaint(complaintId: number): number {
+  const usages = db.partUsages.filter((u) => u.complaint_id === complaintId);
+  let total = 0;
+  for (const u of usages) {
+    const rate = getPartUnitRate(u.part_id);
+    total += (u.qty || 1) * rate;
+  }
+  return total;
+}
+
+export function computeComplaintPaymentAmounts(centreId: number, distanceBand: string, complaintId: number) {
+  const gross = rateForBand(distanceBand);
+  const spareDeduction = computeSparePartDeductionForComplaint(complaintId);
+  const net = Math.max(0, gross - spareDeduction);
+  return {
+    gross_amount: gross,
+    spare_part_deduction: spareDeduction,
+    net_centre_amount: net,
+  };
+}
+
 export function recomputePendingPaymentForComplaint(complaint: Complaint): Payment | null {
   const pay = db.payments.find((p) => p.complaint_id === complaint.id && p.status === 'pending');
   if (!pay || !complaint.centre_id) return null;
-  const split = computePaymentSplit(complaint.centre_id, complaint.distance_band, complaint.technician_id);
+  const amt = computeComplaintPaymentAmounts(complaint.centre_id, complaint.distance_band || 'local', complaint.id);
   pay.centre_id = complaint.centre_id;
-  pay.amount = split.gross_amount;
-  pay.gross_amount = split.gross_amount;
-  pay.technician_id = split.technician_id;
-  pay.technician_deduction = 0;
-  pay.net_centre_amount = split.gross_amount;
-  if (pay.tech_payout_status !== 'paid') {
-    pay.tech_payout_status = split.technician_id ? 'pending' : 'na';
-  }
+  pay.amount = amt.net_centre_amount;
+  pay.gross_amount = amt.gross_amount;
+  pay.spare_part_deduction = amt.spare_part_deduction;
+  pay.net_centre_amount = amt.net_centre_amount;
   return pay;
 }
 
 export function createPaymentOnClosure(complaint: Complaint): Payment | null {
-  const existing = db.payments.find((p) => p.complaint_id === complaint.id);
-  if (existing) return existing;
   if (!complaint.centre_id) return null;
+  const amt = computeComplaintPaymentAmounts(complaint.centre_id, complaint.distance_band || 'local', complaint.id);
+  const existing = db.payments.find((p) => p.complaint_id === complaint.id);
+  if (existing) {
+    if (existing.status === 'pending') {
+      existing.centre_id = complaint.centre_id;
+      existing.gross_amount = amt.gross_amount;
+      existing.spare_part_deduction = amt.spare_part_deduction;
+      existing.net_centre_amount = amt.net_centre_amount;
+      existing.amount = amt.net_centre_amount;
+    }
+    return existing;
+  }
   const warranty = complaint.warranty_id
     ? db.warranties.find((w) => w.id === complaint.warranty_id)
     : null;
   if (!warranty || warranty.status !== 'active') return null;
-  const split = computePaymentSplit(
-    complaint.centre_id,
-    complaint.distance_band,
-    complaint.technician_id
-  );
   const payment: Payment = {
     id: nextId('payments'),
     complaint_id: complaint.id,
     centre_id: complaint.centre_id,
-    amount: split.gross_amount,
-    gross_amount: split.gross_amount,
-    technician_id: split.technician_id,
-    technician_deduction: 0,
-    net_centre_amount: split.gross_amount,
-    tech_payout_status: split.technician_id ? 'pending' : 'na',
-    tech_payment_mode: null,
-    tech_reference_id: null,
-    tech_paid_at: null,
+    amount: amt.net_centre_amount,
+    gross_amount: amt.gross_amount,
+    spare_part_deduction: amt.spare_part_deduction,
+    net_centre_amount: amt.net_centre_amount,
     status: 'pending',
     mode: null,
     reference_id: null,
@@ -1140,6 +1191,10 @@ export function createBackupSnapshot(
     salesInvoices: db.salesInvoices,
     salesItems: db.salesItems,
     salesPayments: db.salesPayments,
+    creditNotes: db.creditNotes,
+    creditNoteItems: db.creditNoteItems,
+    debitNotes: db.debitNotes,
+    debitNoteItems: db.debitNoteItems,
     feedback: db.feedback,
     notifications: db.notifications,
     alerts: db.alerts,
@@ -1163,6 +1218,8 @@ export function createBackupSnapshot(
       payments: db.payments.length,
       purchases: db.purchaseInvoices.length,
       sales: db.salesInvoices.length,
+      credit_notes: db.creditNotes.length,
+      debit_notes: db.debitNotes.length,
     },
     created_by: actorName,
     last_restore_test_at: null,
@@ -1309,6 +1366,10 @@ export function restoreBackupSnapshot(
   replaceArr(db.salesInvoices, parsed.salesInvoices);
   replaceArr(db.salesItems, parsed.salesItems);
   replaceArr(db.salesPayments, parsed.salesPayments);
+  replaceArr(db.creditNotes, parsed.creditNotes);
+  replaceArr(db.creditNoteItems, parsed.creditNoteItems);
+  replaceArr(db.debitNotes, parsed.debitNotes);
+  replaceArr(db.debitNoteItems, parsed.debitNoteItems);
   replaceArr(db.feedback, parsed.feedback);
   replaceArr(db.notifications, parsed.notifications);
   replaceArr(db.alerts, parsed.alerts);
@@ -1349,6 +1410,10 @@ export function restoreBackupSnapshot(
   syncMax('sales_invoices', db.salesInvoices);
   syncMax('sales_items', db.salesItems);
   syncMax('sales_payments', db.salesPayments);
+  syncMax('credit_notes', db.creditNotes);
+  syncMax('credit_note_items', db.creditNoteItems);
+  syncMax('debit_notes', db.debitNotes);
+  syncMax('debit_note_items', db.debitNoteItems);
   syncMax('feedback', db.feedback);
   syncMax('notifications', db.notifications);
   syncMax('alerts', db.alerts);
@@ -1377,6 +1442,20 @@ export function restoreBackupSnapshot(
     if (m) maxSalesSeq = Math.max(maxSalesSeq, parseInt(m[1], 10) || 0);
   }
   db.salesSeq = maxSalesSeq;
+
+  let maxCnSeq = 0;
+  for (const cn of db.creditNotes) {
+    const m = /-(\d+)$/.exec(cn.cn_no || '');
+    if (m) maxCnSeq = Math.max(maxCnSeq, parseInt(m[1], 10) || 0);
+  }
+  db.creditNoteSeq = maxCnSeq;
+
+  let maxDnSeq = 0;
+  for (const dn of db.debitNotes) {
+    const m = /-(\d+)$/.exec(dn.dn_no || '');
+    if (m) maxDnSeq = Math.max(maxDnSeq, parseInt(m[1], 10) || 0);
+  }
+  db.debitNoteSeq = maxDnSeq;
 
   markFullSupabaseReconcile();
   snap.status = 'verified';
@@ -2316,7 +2395,52 @@ export function deletePinFromCentre(params: {
   return { deleted_pin: deletedPin, centre_id: centreId, synced_complaints: sync.synced };
 }
 
+export function reconcilePaymentsAndStock(): void {
+  // 1. Reconcile Payments: sync spare_part_deduction with part usages
+  for (const p of db.payments) {
+    const gross = p.gross_amount ?? p.amount;
+    const spareDed = computeSparePartDeductionForComplaint(p.complaint_id);
+    const net = Math.max(0, gross - spareDed);
+    p.gross_amount = gross;
+    p.spare_part_deduction = spareDed;
+    p.technician_deduction = 0;
+    p.net_centre_amount = net;
+    if (p.status === 'pending') {
+      p.amount = net;
+    }
+  }
+
+  // 2. Reconcile Centre Stock: ensure mathematical identity
+  // good_received = good_qty + good_issued_tech + direct_usages
+  // defective_qty = collected_from_jobs - returned_to_owner
+  for (const cs of db.centreStock) {
+    const usages = db.partUsages.filter((u) => {
+      if (u.part_id !== cs.part_id) return false;
+      const comp = db.complaints.find((c) => c.id === u.complaint_id);
+      return comp && comp.centre_id === cs.centre_id;
+    });
+    const defCollected = usages.reduce((s, u) => s + (u.qty || 1), 0);
+    const retChallans = db.challans.filter(
+      (ch) => ch.type === 'return' && ch.centre_id === cs.centre_id && ch.part_id === cs.part_id && ch.status === 'confirmed'
+    );
+    const defReturned = retChallans.reduce((s, ch) => s + ch.qty_defective, 0);
+    cs.defective_returned_owner = defReturned;
+    cs.defective_qty = Math.max(0, defCollected - defReturned);
+    cs.defective_received_tech = defCollected;
+
+    const tStock = db.techStock.filter((ts) => ts.centre_id === cs.centre_id && ts.part_id === cs.part_id);
+    const techGood = tStock.reduce((s, ts) => s + (ts.good_qty || 0), 0);
+    cs.good_issued_tech = techGood;
+
+    const directUsages = usages.filter((u) => !u.technician_id).reduce((s, u) => s + (u.qty || 1), 0);
+    if (cs.good_received > 0) {
+      cs.good_qty = Math.max(0, cs.good_received - cs.good_issued_tech - directUsages);
+    }
+  }
+}
+
 export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
+  reconcilePaymentsAndStock();
   const centres = scopedCentreId
     ? db.centres.filter((c) => c.id === scopedCentreId)
     : db.centres;
@@ -2326,17 +2450,14 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
     const pending = pays.filter((p) => p.status === 'pending');
     const approved = pays.filter((p) => p.status === 'approved');
     const paid = pays.filter((p) => p.status === 'paid');
-    const pending_amount = pending.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
-    const approved_amount = approved.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
-    const paid_amount = paid.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
-    const gross_total = pending_amount + approved_amount + paid_amount;
+    const pending_amount = pending.reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0);
+    const approved_amount = approved.reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0);
+    const paid_amount = paid.reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0);
+    const gross_total = pays.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+    const spare_deduction_total = pays.reduce((s, p) => s + (p.spare_part_deduction || 0), 0);
+    const net_centre_total = pays.reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0);
     const balance_due = pending_amount + approved_amount;
-    const tech_pending_amount = pays
-      .filter((p) => p.technician_id && p.tech_payout_status === 'pending')
-      .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
-    const tech_paid_amount = pays
-      .filter((p) => p.technician_id && p.tech_payout_status === 'paid')
-      .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0);
+
     const pins_count = db.pinMappings.filter((m) => m.centre_id === ce.id && m.active).length;
     const open_complaints = db.complaints.filter(
       (c) => c.centre_id === ce.id && OPEN_STATUSES.includes(c.status)
@@ -2353,6 +2474,10 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
     const defective_returned_owner = cStock.reduce((s, r) => s + (r.defective_returned_owner || 0), 0);
     const defective_with_tech = tStock.reduce((s, r) => s + (r.defective_qty || 0), 0);
     const stock_total = good_on_hand + defective_pending_owner;
+    const centre_spare_balance = cStock.reduce((s, r) => {
+      const rate = getPartUnitRate(r.part_id);
+      return s + (r.defective_qty || 0) * rate;
+    }, 0);
 
     return {
       centre_id: ce.id,
@@ -2371,12 +2496,11 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
       balance_due,
       paid_count: paid.length,
       paid_amount,
-      total_amount: gross_total,
+      total_amount: net_centre_total,
       gross_total,
-      technician_deduction_total: 0,
-      net_centre_total: gross_total,
-      tech_pending_amount,
-      tech_paid_amount,
+      spare_deduction_total,
+      net_centre_total,
+      centre_spare_balance,
       good_on_hand,
       good_received,
       good_issued_tech,
@@ -2391,6 +2515,9 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
   const totalApproved = by_centre.reduce((s, c) => s + c.approved_amount, 0);
   const totalPaid = by_centre.reduce((s, c) => s + c.paid_amount, 0);
   const totalGross = by_centre.reduce((s, c) => s + c.gross_total, 0);
+  const totalSpareDeduction = by_centre.reduce((s, c) => s + c.spare_deduction_total, 0);
+  const totalNet = by_centre.reduce((s, c) => s + c.net_centre_total, 0);
+  const totalSpareBalance = by_centre.reduce((s, c) => s + c.centre_spare_balance, 0);
   const totalGoodOnHand = by_centre.reduce((s, c) => s + c.good_on_hand, 0);
   const totalDefectivePendingOwner = by_centre.reduce((s, c) => s + c.defective_pending_owner, 0);
   const totalDefectiveReturnedOwner = by_centre.reduce((s, c) => s + c.defective_returned_owner, 0);
@@ -2401,12 +2528,11 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
     approved_amount: totalApproved,
     balance_due: totalPending + totalApproved,
     paid_amount: totalPaid,
-    total_amount: totalGross,
+    total_amount: totalNet,
     gross_total: totalGross,
-    technician_deduction_total: 0,
-    net_centre_total: totalGross,
-    tech_pending_amount: by_centre.reduce((s, c) => s + c.tech_pending_amount, 0),
-    tech_paid_amount: by_centre.reduce((s, c) => s + c.tech_paid_amount, 0),
+    spare_deduction_total: totalSpareDeduction,
+    net_centre_total: totalNet,
+    centre_spare_balance: totalSpareBalance,
     total_good_on_hand: totalGoodOnHand,
     total_defective_pending_owner: totalDefectivePendingOwner,
     total_defective_returned_owner: totalDefectiveReturnedOwner,
@@ -2472,17 +2598,22 @@ export function settleCentrePayments(params: {
   let totalAmount = 0;
 
   for (const p of targets) {
-    const amt = p.gross_amount ?? p.amount;
-    p.amount = amt;
-    p.gross_amount = amt;
+    const gross = p.gross_amount ?? p.amount;
+    const spareDed = (p.spare_part_deduction != null && p.spare_part_deduction > 0)
+      ? p.spare_part_deduction
+      : computeSparePartDeductionForComplaint(p.complaint_id);
+    const net = Math.max(0, gross - spareDed);
+    p.amount = net;
+    p.gross_amount = gross;
+    p.spare_part_deduction = spareDed;
     p.technician_deduction = 0;
-    p.net_centre_amount = amt;
+    p.net_centre_amount = net;
     p.status = 'paid';
     p.mode = mode;
     p.reference_id = referenceId;
     p.approved_by = p.approved_by || params.actor_name;
     p.paid_by = params.actor_name;
-    totalAmount += amt;
+    totalAmount += net;
     paymentIds.push(p.id);
     const comp = db.complaints.find((c) => c.id === p.complaint_id);
     if (comp?.complaint_no) complaintNos.push(comp.complaint_no);
@@ -3587,6 +3718,10 @@ export function getPurchaseSalesSummary() {
     sales_due: salesDue,
     dealer_dispatched_units: dealerDispatchedUnits,
     finished_goods_on_hand: db.finishedStock.reduce((s, f) => s + f.good_qty, 0),
+    credit_notes_count: db.creditNotes.length,
+    credit_notes_total: round2(db.creditNotes.filter((c) => c.status !== 'cancelled').reduce((s, c) => s + c.grand_total, 0)),
+    debit_notes_count: db.debitNotes.length,
+    debit_notes_total: round2(db.debitNotes.filter((d) => d.status !== 'cancelled').reduce((s, d) => s + d.grand_total, 0)),
   };
 }
 
@@ -3594,6 +3729,281 @@ function cleanDateStr(raw: unknown): string | null {
   if (!raw) return null;
   const s = String(raw).trim().slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+}
+
+export function enrichCreditNote(cn: CreditNote) {
+  const items = db.creditNoteItems
+    .filter((it) => it.credit_note_id === cn.id)
+    .map((it) => {
+      const part = it.part_id ? db.parts.find((p) => p.id === it.part_id) : null;
+      const model = it.model_id ? db.models.find((m) => m.id === it.model_id) : null;
+      return {
+        ...it,
+        part_name: part?.name || null,
+        part_code: part?.code || null,
+        model_name: model?.name || null,
+      };
+    });
+  const recipient = cn.recipient_type === 'centre'
+    ? db.centres.find((c) => c.id === cn.recipient_id)
+    : db.dealers.find((d) => d.id === cn.recipient_id);
+  return {
+    ...cn,
+    recipient_name: recipient?.name || null,
+    recipient_mobile: recipient?.mobile || null,
+    recipient_city: recipient?.city || null,
+    items,
+  };
+}
+
+export function createCreditNote(
+  params: {
+    cn_date?: string | null;
+    recipient_type: 'centre' | 'dealer';
+    recipient_id: number;
+    reason: string;
+    notes?: string | null;
+    items: Array<{
+      item_type?: 'part' | 'finished_product';
+      part_id?: number | null;
+      model_id?: number | null;
+      qty: number;
+      rate: number;
+      gst_percent?: number;
+    }>;
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+) {
+  if (!params.recipient_type || !['centre', 'dealer'].includes(params.recipient_type)) {
+    throw new HttpError(400, 'recipient_type must be either centre or dealer');
+  }
+  const recipientId = Number(params.recipient_id);
+  if (!recipientId) throw new HttpError(400, 'recipient_id is required');
+  if (params.recipient_type === 'centre' && !db.centres.some((c) => c.id === recipientId)) {
+    throw new HttpError(404, 'Service centre not found');
+  }
+  if (params.recipient_type === 'dealer' && !db.dealers.some((d) => d.id === recipientId)) {
+    throw new HttpError(404, 'Dealer not found');
+  }
+  if (!params.reason || !String(params.reason).trim()) {
+    throw new HttpError(400, 'Reason for credit note is required');
+  }
+  if (!Array.isArray(params.items) || params.items.length === 0) {
+    throw new HttpError(400, 'At least one item is required in credit note');
+  }
+
+  const cnId = nextId('credit_notes');
+  let subtotal = 0;
+  let gstTotal = 0;
+  const cnItems: CreditNoteItem[] = [];
+
+  for (const raw of params.items) {
+    const qty = Number(raw.qty || 1);
+    const rate = round2(Number(raw.rate || 0));
+    const gstPercent = round2(Number(raw.gst_percent || 18));
+    if (qty <= 0 || rate < 0) throw new HttpError(400, 'Item quantity and rate must be valid');
+
+    const taxable = round2(qty * rate);
+    const gstAmt = round2((taxable * gstPercent) / 100);
+    const lineTot = round2(taxable + gstAmt);
+
+    subtotal += taxable;
+    gstTotal += gstAmt;
+
+    const itemId = nextId('credit_note_items');
+    cnItems.push({
+      id: itemId,
+      credit_note_id: cnId,
+      item_type: raw.item_type || (raw.part_id ? 'part' : 'finished_product'),
+      product_id: null,
+      model_id: raw.model_id ? Number(raw.model_id) : null,
+      part_id: raw.part_id ? Number(raw.part_id) : null,
+      qty,
+      rate,
+      gst_percent: gstPercent,
+      taxable_amount: taxable,
+      gst_amount: gstAmt,
+      line_total: lineTot,
+    });
+  }
+
+  subtotal = round2(subtotal);
+  gstTotal = round2(gstTotal);
+  const grandTotal = round2(subtotal + gstTotal);
+
+  const cn: CreditNote = {
+    id: cnId,
+    cn_no: nextCreditNoteNo(),
+    cn_date: cleanDateStr(params.cn_date) || todayIso(),
+    recipient_type: params.recipient_type,
+    recipient_id: recipientId,
+    reason: String(params.reason).trim(),
+    subtotal,
+    gst_total: gstTotal,
+    grand_total: grandTotal,
+    status: 'issued',
+    notes: params.notes ? String(params.notes).trim() : null,
+    created_by: actorName,
+    created_at: nowIso(),
+  };
+
+  db.creditNotes.push(cn);
+  for (const item of cnItems) {
+    db.creditNoteItems.push(item);
+    if (item.part_id) {
+      const wh = getWarehouseStock(item.part_id);
+      wh.defective_qty += item.qty;
+    }
+  }
+
+  logActivity(
+    actorName,
+    actorRole,
+    `Issued Credit Note ${cn.cn_no} for Rs.${grandTotal}`,
+    'credit_note',
+    cnId
+  );
+
+  return enrichCreditNote(cn);
+}
+
+export function enrichDebitNote(dn: DebitNote) {
+  const items = db.debitNoteItems
+    .filter((it) => it.debit_note_id === dn.id)
+    .map((it) => {
+      const part = it.part_id ? db.parts.find((p) => p.id === it.part_id) : null;
+      const model = it.model_id ? db.models.find((m) => m.id === it.model_id) : null;
+      return {
+        ...it,
+        part_name: part?.name || null,
+        part_code: part?.code || null,
+        model_name: model?.name || null,
+      };
+    });
+  const vendor = db.vendors.find((v) => v.id === dn.vendor_id);
+  return {
+    ...dn,
+    vendor_name: vendor?.name || null,
+    vendor_mobile: vendor?.mobile || null,
+    vendor_city: vendor?.city || null,
+    items,
+  };
+}
+
+export function createDebitNote(
+  params: {
+    dn_date?: string | null;
+    vendor_id: number;
+    purchase_id?: number | null;
+    reason: string;
+    notes?: string | null;
+    items: Array<{
+      item_type?: 'part' | 'finished_product';
+      part_id?: number | null;
+      model_id?: number | null;
+      qty: number;
+      rate: number;
+      gst_percent?: number;
+    }>;
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+) {
+  const vendorId = Number(params.vendor_id);
+  if (!vendorId || !db.vendors.some((v) => v.id === vendorId)) {
+    throw new HttpError(404, 'Vendor not found');
+  }
+  if (!params.reason || !String(params.reason).trim()) {
+    throw new HttpError(400, 'Reason for debit note is required');
+  }
+  if (!Array.isArray(params.items) || params.items.length === 0) {
+    throw new HttpError(400, 'At least one item is required in debit note');
+  }
+
+  const dnId = nextId('debit_notes');
+  let subtotal = 0;
+  let gstTotal = 0;
+  const dnItems: DebitNoteItem[] = [];
+
+  for (const raw of params.items) {
+    const qty = Number(raw.qty || 1);
+    const rate = round2(Number(raw.rate || 0));
+    const gstPercent = round2(Number(raw.gst_percent || 18));
+    if (qty <= 0 || rate < 0) throw new HttpError(400, 'Item quantity and rate must be valid');
+
+    const taxable = round2(qty * rate);
+    const gstAmt = round2((taxable * gstPercent) / 100);
+    const lineTot = round2(taxable + gstAmt);
+
+    subtotal += taxable;
+    gstTotal += gstAmt;
+
+    const itemId = nextId('debit_note_items');
+    dnItems.push({
+      id: itemId,
+      debit_note_id: dnId,
+      item_type: raw.item_type || (raw.part_id ? 'part' : 'finished_product'),
+      product_id: null,
+      model_id: raw.model_id ? Number(raw.model_id) : null,
+      part_id: raw.part_id ? Number(raw.part_id) : null,
+      qty,
+      rate,
+      gst_percent: gstPercent,
+      taxable_amount: taxable,
+      gst_amount: gstAmt,
+      line_total: lineTot,
+    });
+  }
+
+  subtotal = round2(subtotal);
+  gstTotal = round2(gstTotal);
+  const grandTotal = round2(subtotal + gstTotal);
+
+  const dn: DebitNote = {
+    id: dnId,
+    dn_no: nextDebitNoteNo(),
+    dn_date: cleanDateStr(params.dn_date) || todayIso(),
+    vendor_id: vendorId,
+    purchase_id: params.purchase_id ? Number(params.purchase_id) : null,
+    reason: String(params.reason).trim(),
+    subtotal,
+    gst_total: gstTotal,
+    grand_total: grandTotal,
+    status: 'issued',
+    notes: params.notes ? String(params.notes).trim() : null,
+    created_by: actorName,
+    created_at: nowIso(),
+  };
+
+  db.debitNotes.push(dn);
+  for (const item of dnItems) {
+    db.debitNoteItems.push(item);
+    if (item.part_id) {
+      const wh = getWarehouseStock(item.part_id);
+      wh.defective_qty = Math.max(0, wh.defective_qty - item.qty);
+    }
+  }
+
+  if (dn.purchase_id) {
+    const bill = db.purchaseInvoices.find((p) => p.id === dn.purchase_id);
+    if (bill) {
+      bill.paid_amount = round2(bill.paid_amount + grandTotal);
+      if (bill.paid_amount >= bill.grand_total - 0.01) {
+        bill.payment_status = 'paid';
+      }
+    }
+  }
+
+  logActivity(
+    actorName,
+    actorRole,
+    `Issued Debit Note ${dn.dn_no} for Rs.${grandTotal}`,
+    'debit_note',
+    dnId
+  );
+
+  return enrichDebitNote(dn);
 }
 
 

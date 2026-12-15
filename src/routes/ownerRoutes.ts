@@ -199,16 +199,18 @@ ownerRouter.get('/dashboard/owner', ownerOnly, (req, res) => {
       paid: filteredPayments.filter((p) => p.status === 'paid').length,
       pending_amount: filteredPayments
         .filter((p) => p.status === 'pending')
-        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
       approved_amount: filteredPayments
         .filter((p) => p.status === 'approved')
-        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
       paid_amount: filteredPayments
         .filter((p) => p.status === 'paid')
-        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
       gross_total: filteredPayments.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+      spare_deduction_total: filteredPayments.reduce((s, p) => s + (p.spare_part_deduction || 0), 0),
       technician_deduction_total: 0,
-      net_centre_total: filteredPayments.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+      net_centre_total: filteredPayments.reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
+      total_amount: filteredPayments.reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
       tech_pending_amount: filteredPayments
         .filter((p) => p.technician_id && p.tech_payout_status === 'pending')
         .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),

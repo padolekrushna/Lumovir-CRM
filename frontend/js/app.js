@@ -491,8 +491,8 @@
       links.push({ sec: 'Inventory & Serials' });
       links.push({ h: '#/app/inventory', t: 'Inventory & Serials' });
       links.push({ sec: 'Network & Billing' });
-      links.push({ h: '#/app/purchases', t: 'Purchase & Vendors' });
-      links.push({ h: '#/app/sales', t: 'Sales & Invoices' });
+      links.push({ h: '#/app/purchases', t: 'Purchases & Debit Notes' });
+      links.push({ h: '#/app/sales', t: 'Sales & Credit Notes' });
       links.push({ h: '#/app/centres', t: 'Centres, PINs & Dealers' });
       links.push({ h: '#/app/users', t: 'Staff & Technicians' });
       links.push({ h: '#/app/payments', t: 'Centre Payments' });
@@ -509,7 +509,7 @@
       links.push({ h: '#/app/stock', t: 'Centre Stock & Returns' });
       links.push({ h: '#/app/replacements', t: 'Replacement Requests' });
       links.push({ h: '#/app/payments', t: 'Payouts & Statements' });
-      links.push({ h: '#/app/centre-invoices', t: 'Owner Invoices' });
+      links.push({ h: '#/app/centre-invoices', t: 'HQ Invoices & Credit Notes' });
     }
 
     var currentSec = 'Workspace';
@@ -1329,8 +1329,8 @@
         { lbl: 'Replacement Requests', val: dash.replacement_requests, hint: 'Awaiting Owner decision', h: '#/app/replacements' },
         { lbl: 'Centre Payouts', val: 'Rs. ' + (dash.centre_payments.total_amount != null ? dash.centre_payments.total_amount : (dash.centre_payments.gross_total || 0)), hint: 'Paid Rs.' + (dash.centre_payments.paid_amount || 0) + ' · Due Rs.' + ((dash.centre_payments.pending_amount || 0) + (dash.centre_payments.approved_amount || 0)), h: '#/app/payments' },
         { lbl: 'Warehouse / Centre Good', val: dash.warehouse_stock.good + ' / ' + dash.centre_stock.good, hint: 'Pending Def -> Owner: ' + (dash.total_defective_pending_owner != null ? dash.total_defective_pending_owner : dash.centre_stock.defective) + ' · Returned: ' + (dash.total_defective_returned_owner != null ? dash.total_defective_returned_owner : (dash.centre_stock.defective_returned_owner || 0)) + ' · WH Def: ' + dash.warehouse_stock.defective, h: '#/app/inventory' },
-        { lbl: 'Purchases & Payables', val: 'Rs. ' + Math.round(Number(psSum.purchase_total || 0)).toLocaleString('en-IN'), hint: 'Bills: ' + (psSum.purchase_bills_count || 0) + ' · Paid Rs.' + Math.round(Number(psSum.purchase_paid || 0)).toLocaleString('en-IN') + ' · Due Rs.' + Math.round(Number(psSum.purchase_due || 0)).toLocaleString('en-IN'), h: '#/app/purchases' },
-        { lbl: 'Sales & Receivables', val: 'Rs. ' + Math.round(Number(psSum.sales_total || 0)).toLocaleString('en-IN'), hint: 'Invoices: ' + (psSum.sales_invoices_count || 0) + ' · Recd Rs.' + Math.round(Number(psSum.sales_collected || 0)).toLocaleString('en-IN') + ' · Due Rs.' + Math.round(Number(psSum.sales_due || 0)).toLocaleString('en-IN'), h: '#/app/sales' }
+        { lbl: 'Purchases & Payables', val: 'Rs. ' + Math.round(Number(psSum.purchase_total || 0)).toLocaleString('en-IN'), hint: 'Bills: ' + (psSum.purchase_bills_count || 0) + ' · Debit Notes: ' + (psSum.debit_notes_count || 0) + ' · Paid Rs.' + Math.round(Number(psSum.purchase_paid || 0)).toLocaleString('en-IN') + ' · Due Rs.' + Math.round(Number(psSum.purchase_due || 0)).toLocaleString('en-IN'), h: '#/app/purchases' },
+        { lbl: 'Sales & Receivables', val: 'Rs. ' + Math.round(Number(psSum.sales_total || 0)).toLocaleString('en-IN'), hint: 'Invoices: ' + (psSum.sales_invoices_count || 0) + ' · Credit Notes: ' + (psSum.credit_notes_count || 0) + ' · Recd Rs.' + Math.round(Number(psSum.sales_collected || 0)).toLocaleString('en-IN') + ' · Due Rs.' + Math.round(Number(psSum.sales_due || 0)).toLocaleString('en-IN'), h: '#/app/sales' }
       ];
 
       var perfRows = (dash.centre_performance || []).map(function (p) {
@@ -1730,6 +1730,12 @@
             : '') + '</dd>' +
           '<dt>Spares &amp; Defectives</dt><dd>' + partsUsedHtml + '</dd>' +
           (c.service_report ? '<dt>Service Report</dt><dd>' + esc(c.service_report.problem_found + ' -> ' + c.service_report.work_done) + (c.service_report.remarks ? ' (' + esc(c.service_report.remarks) + ')' : '') + '</dd>' : '') +
+          (c.status === 'closed' || c.payment || (c.part_usages && c.part_usages.length)
+            ? '<dt>Centre Payout</dt><dd class="tnum"><b>Rs.' + esc(c.net_centre_payout != null ? c.net_centre_payout : c.fee_amount) + '</b> Net ' +
+              '(Gross Rs.' + esc(c.gross_payout != null ? c.gross_payout : c.fee_amount) +
+              ((c.spare_part_deduction || 0) > 0 ? ' · Spare Part Ded: <b style="color:var(--amber)">-Rs.' + c.spare_part_deduction + '</b>' : ' · Zero spare deduction') +
+              (c.payment ? ' · Status: ' + badge(c.payment.status, c.payment.status === 'paid' ? 'green' : 'amber') : '') + ')</dd>'
+            : '') +
           (c.delay_reason ? '<dt>Delay Note</dt><dd>' + esc(c.delay_reason) + '</dd>' : '') +
           '</dl></div>' +
           '<div><h4>Lifecycle Timeline</h4><ul class="timeline">' + eventsHtml + '</ul></div></div>';
@@ -1737,7 +1743,7 @@
         if (role === 'centre_admin') {
           if (isClosedOrCancelled) {
             html += '<div class="alert-box success"><b>Repair Completed &amp; Closed.</b> ' +
-              (c.status === 'closed' ? 'Happy Code verified and centre/technician payout generated. Pending defective parts at Centre can be returned to Owner under <b>Centre Stock &amp; Returns</b>.' : 'Ticket cancelled.') +
+              (c.status === 'closed' ? 'Happy Code verified and centre payout generated (net after spare part deduction). Pending defective parts at Centre can be returned to Owner under <b>Centre Stock &amp; Returns</b>.' : 'Ticket cancelled.') +
               '</div>';
           } else {
             var stepsDef = [
@@ -1973,7 +1979,7 @@
                   await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code', {
                     code: stepBody.querySelector('#hc-v').value.trim()
                   });
-                  await afterStepSuccess('Happy Code verified — Complaint closed & centre/tech payout generated!');
+                  await afterStepSuccess('Happy Code verified — Complaint closed & centre payout generated (net after spare part deduction)!');
                 } catch (e) { showAlert(msg, e.message, 'error'); }
               };
               stepBody.querySelector('#hc-res').onclick = async function () {
@@ -3690,23 +3696,24 @@
         if (isOwner && !activeCentre) {
           centreOverviewHtml =
             '<div class="card"><div class="section-header" style="margin-bottom:10px"><h3>Service Centres Overview — Payments &amp; Stock (Good + Defective)</h3><span class="small muted">Click any centre to open its full review</span></div>' +
-            '<div class="table-wrap"><table><thead><tr><th>Service Centre</th><th>PINs &amp; Jobs</th><th>Stock (Good + Defective)</th><th style="text-align:right">Total Payouts</th><th style="text-align:right">Paid by Owner</th><th style="text-align:right">Balance Due</th><th>Tech Payouts (View Only)</th><th>Actions</th></tr></thead><tbody>' +
+            '<div class="table-wrap"><table><thead><tr><th>Service Centre</th><th>PINs &amp; Jobs</th><th>Stock &amp; Defective Balance</th><th style="text-align:right">Gross Payouts</th><th style="text-align:right">Defective Spare Deductions</th><th style="text-align:right">Net Payout</th><th style="text-align:right">Paid</th><th style="text-align:right">Balance Due</th><th>Actions</th></tr></thead><tbody>' +
             (byCentre.length ? byCentre.map(function (r) {
               return '<tr>' +
                 '<td><button type="button" class="btn-link" data-pay-cid="' + r.centre_id + '">' + esc(r.centre_name) + '</button>' +
                 '<div class="sub">' + esc([r.city, r.district].filter(Boolean).join(', ') || '—') + '</div></td>' +
                 '<td class="tnum">' + r.pins_count + ' PINs<div class="sub">' + r.open_complaints + ' open · ' + r.closed_complaints + ' closed</div></td>' +
-                '<td class="tnum"><b>' + (r.stock_total || 0) + ' total</b>' +
-                '<div class="sub">' + (r.good_on_hand || 0) + ' Good + ' + (r.defective_pending_owner || 0) + ' Defective' + ((r.defective_returned_owner || 0) > 0 ? ' (' + r.defective_returned_owner + ' ret)' : '') + '</div></td>' +
-                '<td class="tnum strong" style="text-align:right">Rs.' + (r.total_amount || 0) + '</td>' +
+                '<td class="tnum"><b>' + (r.stock_total || 0) + ' pcs</b>' +
+                '<div class="sub" style="color:var(--amber)">Defective Balance: Rs.' + (r.centre_spare_balance || 0) + '</div></td>' +
+                '<td class="tnum" style="text-align:right">Rs.' + (r.gross_total || 0) + '</td>' +
+                '<td class="tnum" style="text-align:right;color:var(--amber)">-Rs.' + (r.spare_deduction_total || 0) + '</td>' +
+                '<td class="tnum strong" style="text-align:right">Rs.' + (r.net_centre_total || 0) + '</td>' +
                 '<td class="tnum" style="text-align:right;color:var(--green)">Rs.' + (r.paid_amount || 0) + '</td>' +
                 '<td class="tnum strong" style="text-align:right;color:' + ((r.balance_due || 0) > 0 ? 'var(--amber)' : 'var(--muted)') + '">Rs.' + (r.balance_due || 0) + '</td>' +
-                '<td class="tnum small">Paid Rs.' + (r.tech_paid_amount || 0) + '<div class="sub">Pend Rs.' + (r.tech_pending_amount || 0) + '</div></td>' +
                 '<td><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
                 '<button type="button" class="btn small secondary" data-pay-cid="' + r.centre_id + '">Review</button>' +
                 ((r.balance_due || 0) > 0 ? '<button type="button" class="btn small" data-settle-cid="' + r.centre_id + '" data-settle-name="' + esc(r.centre_name) + '" data-settle-amt="' + esc(r.balance_due) + '" data-settle-cnt="' + esc(r.unpaid_count || 0) + '">Pay Balance</button>' : '') +
                 '</div></td></tr>';
-            }).join('') : '<tr><td colspan="8"><div class="empty small">No service centres found.</div></td></tr>') +
+            }).join('') : '<tr><td colspan="9"><div class="empty small">No service centres found.</div></td></tr>') +
             '</tbody></table></div></div>';
         }
 
@@ -3722,10 +3729,10 @@
               : badge('All Centre Payouts Settled', 'green')) +
             '</div>' +
             '<div class="stat-grid">' +
-            '<div class="stat"><div class="label">' + esc(activeCentre.centre_name) + ' Total</div><div class="value">Rs. ' + esc(activeCentre.total_amount || 0) + '</div><div class="hint tnum">' + activeCentre.closed_complaints + ' closed · ' + activeCentre.open_complaints + ' open · ' + activeCentre.pins_count + ' PINs</div></div>' +
+            '<div class="stat"><div class="label">' + esc(activeCentre.centre_name) + ' Net Payout</div><div class="value">Rs. ' + esc(activeCentre.net_centre_total || 0) + '</div><div class="hint tnum">Gross Rs.' + (activeCentre.gross_total || 0) + ' · Defective Spare Ded: -Rs.' + (activeCentre.spare_deduction_total || 0) + '</div></div>' +
             '<div class="stat"><div class="label">Paid by Owner</div><div class="value" style="color:var(--green)">Rs. ' + esc(activeCentre.paid_amount || 0) + '</div><div class="hint tnum">' + activeCentre.paid_count + ' complaint(s) paid</div></div>' +
             '<div class="stat"><div class="label">Balance Due to Centre</div><div class="value" style="color:' + ((activeCentre.balance_due || 0) > 0 ? 'var(--amber)' : 'var(--navy-ink)') + '">Rs. ' + esc(activeCentre.balance_due || 0) + '</div><div class="hint tnum">' + activeCentre.pending_count + ' pending · ' + activeCentre.approved_count + ' approved</div></div>' +
-            '<div class="stat"><div class="label">Centre Stock (Good + Def)</div><div class="value">' + esc(activeCentre.stock_total || 0) + ' pcs</div><div class="hint tnum">' + esc(activeCentre.good_on_hand || 0) + ' Good · ' + esc(activeCentre.defective_pending_owner || 0) + ' Defective · ' + esc(activeCentre.defective_returned_owner || 0) + ' Returned</div></div>' +
+            '<div class="stat"><div class="label">Centre Defective Balance</div><div class="value" style="color:var(--amber)">Rs. ' + esc(activeCentre.centre_spare_balance || 0) + '</div><div class="hint tnum">' + (activeCentre.defective_pending_owner || 0) + ' defective parts pending return</div></div>' +
             '</div>';
         }
 
@@ -3749,32 +3756,6 @@
                 '<td class="tnum strong" style="text-align:right">' + totOnHand + '</td>' +
                 '<td class="tnum" style="text-align:right">' + (sp.defective_returned_owner || 0) + '</td></tr>';
             }).join('') + '</tbody></table></div></div>';
-        }
-
-        if (isCentreAdmin || activeCentre) {
-          techSummaryHtml =
-            '<div class="card"><div class="section-header" style="margin-bottom:10px"><h3>' +
-            (isOwner ? 'Technician Payouts at ' + esc(activeCentre.centre_name) + ' (View Only)' : 'Branch Technician Payouts (Centre Pays Technicians)') +
-            '</h3><span class="small muted">' +
-            (isOwner ? 'Owner cannot pay technicians directly; Service Centre settles technician payouts.' : 'Settle pending technician job payouts directly from your centre account.') +
-            '</span></div>' +
-            (byTech.length ? '<div class="table-wrap"><table><thead><tr><th>Technician</th><th>Closed Jobs</th><th style="text-align:right">Total Share</th><th style="text-align:right">Paid by Centre</th><th style="text-align:right">Pending Due</th>' +
-              (isCentreAdmin ? '<th>Action</th>' : '') + '</tr></thead><tbody>' +
-              byTech.map(function (t) {
-                return '<tr><td><b>' + esc(t.technician_name) + '</b>' + (t.user_code ? '<div class="sub mono">' + esc(t.user_code) + '</div>' : '') + '</td>' +
-                  '<td class="tnum">' + t.jobs_count + '</td>' +
-                  '<td class="tnum strong" style="text-align:right">Rs.' + (t.gross_generated || 0) + '</td>' +
-                  '<td class="tnum" style="text-align:right;color:var(--green)">Rs.' + (t.tech_paid || 0) + '</td>' +
-                  '<td class="tnum strong" style="text-align:right;color:' + ((t.tech_pending || 0) > 0 ? 'var(--amber)' : 'var(--muted)') + '">Rs.' + (t.tech_pending || 0) + '</td>' +
-                  (isCentreAdmin
-                    ? '<td>' + ((t.tech_pending || 0) > 0
-                        ? '<button type="button" class="btn amber small" data-settle-tech="' + t.technician_id + '" data-tech-name="' + esc(t.technician_name) + '" data-tech-amt="' + esc(t.tech_pending) + '">Pay Balance (Rs.' + esc(t.tech_pending) + ')</button>'
-                        : badge('Settled', 'green')) + '</td>'
-                    : '') +
-                  '</tr>';
-              }).join('') + '</tbody></table></div>'
-            : '<div class="empty small">No technician-assigned closed complaint payouts yet.</div>') +
-            '</div>';
         }
 
         historyHtml =
@@ -3812,31 +3793,27 @@
           '</div></div>';
 
         var ledgerTable = '<div class="card"><div class="section-header" style="margin-bottom:10px"><h3>Complaint Payout Ledger (' + items.length + ')</h3><span class="small muted">' +
-          (isOwner ? 'Owner pays Centres only · Technician payout column is read-only' : 'Centre pays Technicians for assigned field jobs') +
+          (isOwner ? 'Owner pays Centres only · Defective spare parts cost deducted per complaint' : 'Service Centre complaint payout ledger') +
           '</span></div>' +
-          (items.length ? '<div class="table-wrap"><table><thead><tr><th>Complaint &amp; Address</th><th>PIN / Band</th><th>Assigned Tech</th><th style="text-align:right">Centre Payout</th><th>Owner &rarr; Centre</th><th>Centre &rarr; Tech' + (isOwner ? ' (View)' : '') + '</th><th>Actions</th></tr></thead><tbody>' +
+          (items.length ? '<div class="table-wrap"><table><thead><tr><th>Complaint &amp; Address</th><th>PIN / Band</th><th>Assigned Tech</th><th style="text-align:right">Gross Payout</th><th style="text-align:right">Spare Deduction</th><th style="text-align:right">Net Payout</th><th>Owner &rarr; Centre Status</th><th>Actions</th></tr></thead><tbody>' +
             items.map(function (p) {
               var btns = [];
               if (isOwner && p.status === 'pending') {
                 btns.push('<button type="button" class="btn small secondary" data-pa="' + p.id + '">Approve</button>');
-                btns.push('<button type="button" class="btn small" data-pm="' + p.id + '" data-pamt="' + esc(p.gross_amount != null ? p.gross_amount : p.amount) + '">Pay Centre</button>');
+                btns.push('<button type="button" class="btn small" data-pm="' + p.id + '" data-pamt="' + esc(p.net_centre_amount != null ? p.net_centre_amount : p.amount) + '">Pay Centre</button>');
               } else if (isOwner && p.status === 'approved') {
-                btns.push('<button type="button" class="btn small" data-pm="' + p.id + '" data-pamt="' + esc(p.gross_amount != null ? p.gross_amount : p.amount) + '">Pay Centre</button>');
+                btns.push('<button type="button" class="btn small" data-pm="' + p.id + '" data-pamt="' + esc(p.net_centre_amount != null ? p.net_centre_amount : p.amount) + '">Pay Centre</button>');
               }
-              if (isCentreAdmin && p.technician_id && p.tech_payout_status === 'pending') {
-                var amtVal = p.gross_amount != null ? p.gross_amount : p.amount;
-                btns.push('<button type="button" class="btn amber small" data-ptp="' + p.id + '" data-ptn="' + esc(p.technician_name || 'Technician') + '" data-ptamt="' + esc(amtVal) + '">Pay Tech</button>');
-              }
-              var techStatusHtml = p.tech_payout_status === 'paid'
-                ? statusBadge('paid') + (p.tech_reference_id ? '<div class="sub mono">' + esc(p.tech_payment_mode + ' · ' + p.tech_reference_id) + '</div>' : '')
-                : (p.tech_payout_status === 'pending' ? statusBadge('pending') : badge('Walk-in / Desk', 'grey'));
-              var payoutAmt = p.gross_amount != null ? p.gross_amount : p.amount;
+              var grossAmt = p.gross_amount != null ? p.gross_amount : p.amount;
+              var spareDed = p.spare_part_deduction || 0;
+              var netAmt = p.net_centre_amount != null ? p.net_centre_amount : Math.max(0, grossAmt - spareDed);
               return '<tr><td><b class="mono">' + esc(p.complaint_no) + '</b><div class="sub">' + esc(p.customer_name || '') + (p.customer_address ? ' · ' + esc(p.customer_address) : '') + '</div></td>' +
                 '<td><span class="mono">' + esc(p.pin_code || '—') + '</span><div class="sub">' + esc(p.distance_band || 'local') + '</div></td>' +
                 '<td><b>' + esc(p.technician_name || 'Walk-in / Desk') + '</b><div class="sub">' + esc(p.centre_name || '') + '</div></td>' +
-                '<td class="tnum strong" style="text-align:right">Rs.' + payoutAmt + '</td>' +
+                '<td class="tnum" style="text-align:right">Rs.' + grossAmt + '</td>' +
+                '<td class="tnum" style="text-align:right;color:var(--amber)">' + (spareDed > 0 ? '-Rs.' + spareDed : 'Rs.0') + '</td>' +
+                '<td class="tnum strong" style="text-align:right">Rs.' + netAmt + '</td>' +
                 '<td>' + statusBadge(p.status) + (p.reference_id ? '<div class="sub mono">' + esc(p.mode + ' · ' + p.reference_id) + '</div>' : '') + '</td>' +
-                '<td>' + techStatusHtml + '</td>' +
                 '<td><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' + (btns.length ? btns.join('') : '<span class="small muted">' + (isOwner && p.status === 'paid' ? 'Settled' : '—') + '</span>') + '</div></td></tr>';
             }).join('') + '</tbody></table></div>' : '<div class="empty small">No payouts match your filters.</div>') +
           '</div>';
@@ -3844,9 +3821,9 @@
         body.innerHTML = (isOwner && activeCentre ? '' : topBox) + flowNote +
           (isOwner
             ? (activeCentre
-                ? centreReviewHtml + stockTableHtml + techSummaryHtml + historyHtml + filterBar + ledgerTable
+                ? centreReviewHtml + stockTableHtml + historyHtml + filterBar + ledgerTable
                 : centreOverviewHtml + historyHtml + filterBar + ledgerTable)
-            : techSummaryHtml + stockTableHtml + historyHtml + filterBar + ledgerTable);
+            : stockTableHtml + historyHtml + filterBar + ledgerTable);
 
         var backCentresBtn = body.querySelector('#pay-all-centres');
         if (backCentresBtn) backCentresBtn.onclick = function () { curCentre = ''; load(); };
@@ -4431,7 +4408,6 @@
               '<td>' + statusBadge(t.is_blocked ? 'inactive' : 'active') + '</td>' +
               '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
               ((t.earnings_pending || 0) > 0 ? '<a href="#/app/payments" class="btn amber small">Pay Balance</a>' : '') +
-              '<button type="button" class="btn small secondary" data-cted="' + t.id + '">Edit</button>' +
               (!t.is_blocked
                 ? '<button type="button" class="btn danger small" data-ctd="' + t.id + '">Deactivate</button>'
                 : '<button type="button" class="btn small" data-ctr="' + t.id + '">Reactivate</button>') +
@@ -4460,36 +4436,7 @@
           };
         };
 
-        body.querySelectorAll('[data-cted]').forEach(function (b) {
-          b.onclick = function () {
-            var t = items.find(function (x) { return String(x.id) === String(b.dataset.cted); });
-            if (!t) return;
-            var m = openModal('Edit Technician — ' + (t.user_code || t.name),
-              '<div class="form-row"><div class="field"><label>Name *</label><input id="ect-n" value="' + esc(t.name) + '"></div>' +
-              '<div class="field"><label>Mobile *</label><input id="ect-m" type="tel" value="' + esc(t.mobile || '') + '"></div></div>' +
-              '<div class="form-row"><div class="field"><label>Specialization</label><input id="ect-spec" value="' + esc(t.specialization || '') + '" placeholder="e.g. Air Coolers & Motors"></div>' +
-              '<div class="field"><label>Joining Date</label><input id="ect-join" type="date" value="' + esc(t.joining_date || '') + '"></div></div>' +
-              '<div class="form-row"><div class="field"><label>Email ID *</label><input id="ect-e" type="email" value="' + esc(t.email || '') + '"></div>' +
-              '<div class="field"><label>New Password (leave blank to keep)</label><input id="ect-pw" type="password" placeholder="Min 6 characters"></div></div>' +
-              '<div class="modal-actions"><button type="button" class="btn" id="ect-go">Save Changes</button></div>'
-            );
-            m.querySelector('#ect-go').onclick = async function () {
-              try {
-                var payload = {
-                  name: m.querySelector('#ect-n').value.trim(),
-                  mobile: m.querySelector('#ect-m').value.trim(),
-                  specialization: m.querySelector('#ect-spec').value.trim() || undefined,
-                  joining_date: m.querySelector('#ect-join').value || undefined,
-                  email: m.querySelector('#ect-e').value.trim()
-                };
-                var npw = m.querySelector('#ect-pw').value;
-                if (npw) payload.password = npw;
-                await Api.put('/api/v1/centre/technicians/' + t.id, payload);
-                toast('Technician updated', 'success'); closeModal(); load();
-              } catch (e) { toast(e.message, 'error'); }
-            };
-          };
-        });
+
 
         body.querySelectorAll('[data-ctd]').forEach(function (b) {
           b.onclick = async function () {
@@ -4764,10 +4711,603 @@
     } catch (e) { toast(e.message || 'Unable to load sales invoice', 'error'); }
   }
 
+  function noteStatusBadge(st) {
+    if (st === 'cancelled') return badge('Cancelled', 'grey');
+    if (st === 'applied') return badge('Applied', 'blue');
+    if (st === 'settled') return badge('Settled', 'blue');
+    return badge('Issued', 'green');
+  }
+
+  async function openDebitNoteDetailModal(id, onUpdated) {
+    try {
+      var dn = await Api.get('/api/v1/debit-notes/' + id);
+      var itemRows = (dn.items || []).map(function (it, idx) {
+        var title = it.item_type === 'part'
+          ? (esc(it.part_name || 'Spare Part') + (it.part_code ? ' <span class="mono">(' + esc(it.part_code) + ')</span>' : ''))
+          : (esc(it.model_name || 'Finished Unit'));
+        return '<tr><td class="tnum">' + (idx + 1) + '</td>' +
+          '<td>' + badge(it.item_type === 'part' ? 'Spare Part' : 'Finished Unit', it.item_type === 'part' ? 'grey' : 'navy') + '</td>' +
+          '<td>' + title + '</td>' +
+          '<td class="tnum">' + it.qty + '</td>' +
+          '<td class="tnum">' + fmtRs(it.rate) + '</td>' +
+          '<td class="tnum">' + it.gst_percent + '% (' + fmtRs(it.gst_amount) + ')</td>' +
+          '<td class="tnum strong">' + fmtRs(it.line_total) + '</td></tr>';
+      }).join('');
+
+      var cancelBtnHtml = dn.status !== 'cancelled'
+        ? '<button type="button" class="btn danger small" id="dn-cancel-act">Cancel Debit Note</button>'
+        : '';
+
+      var m = openModal('Debit Note — ' + dn.dn_no,
+        '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">' +
+        '<div>' + noteStatusBadge(dn.status) + ' <span class="small muted">Date: ' + esc(dn.dn_date) + (dn.purchase_id ? ' · Adjusted against Purchase Bill ID #' + dn.purchase_id : '') + '</span></div>' +
+        '<div style="display:flex;gap:6px">' +
+        '<button type="button" class="btn secondary small" id="dn-pdf-act">Download PDF</button>' +
+        cancelBtnHtml +
+        '</div></div>' +
+        '<dl class="kv mb">' +
+        '<dt>Vendor / Supplier</dt><dd><b>' + esc(dn.vendor_name || '—') + '</b>' + (dn.vendor_city ? ' · ' + esc(dn.vendor_city) : '') + (dn.vendor_mobile ? ' · ' + esc(dn.vendor_mobile) : '') + '</dd>' +
+        '<dt>Reason for Return / Adjustment</dt><dd><b>' + esc(dn.reason) + '</b></dd>' +
+        (dn.notes ? '<dt>Remarks / Notes</dt><dd>' + esc(dn.notes) + '</dd>' : '') +
+        '<dt>Created By</dt><dd>' + esc(dn.created_by || 'Owner') + ' <span class="small muted">(' + fmtDT(dn.created_at) + ')</span></dd>' +
+        '</dl>' +
+        '<div class="table-wrap mb"><table><thead><tr><th>#</th><th>Type</th><th>Item / Model</th><th>Qty</th><th>Rate</th><th>GST</th><th>Line Total</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>' +
+        '<div class="inv-totals-box">' +
+        '<div class="tot-item"><div class="tot-lbl">Taxable Subtotal</div><div class="tot-val">' + fmtRs(dn.subtotal) + '</div></div>' +
+        '<div class="tot-item"><div class="tot-lbl">GST Total</div><div class="tot-val">' + fmtRs(dn.gst_total) + '</div></div>' +
+        '<div class="tot-item"><div class="tot-lbl">Grand Total Credited/Adjusted</div><div class="tot-val" style="color:var(--navy)">' + fmtRs(dn.grand_total) + '</div></div>' +
+        '</div>',
+        true
+      );
+
+      m.querySelector('#dn-pdf-act').onclick = function () {
+        Api.download('/api/v1/debit-notes/' + dn.id + '/pdf', null, dn.dn_no + '.pdf')
+          .then(function () { toast('Debit Note PDF downloaded', 'success'); })
+          .catch(function (e) { toast(e.message, 'error'); });
+      };
+      var cancelBtn = m.querySelector('#dn-cancel-act');
+      if (cancelBtn) {
+        cancelBtn.onclick = async function () {
+          if (!confirm('Are you sure you want to cancel Debit Note ' + dn.dn_no + '? Warehouse defective inventory will be restored.')) return;
+          try {
+            await Api.post('/api/v1/debit-notes/' + dn.id + '/cancel', {});
+            toast('Debit Note ' + dn.dn_no + ' cancelled', 'success');
+            if (onUpdated) onUpdated();
+            openDebitNoteDetailModal(dn.id, onUpdated);
+          } catch (e) { toast(e.message, 'error'); }
+        };
+      }
+    } catch (e) { toast(e.message || 'Unable to load debit note', 'error'); }
+  }
+
+  async function openNewDebitNoteModal(vendors, onSaved) {
+    try {
+      var [ov, purRes] = await Promise.all([
+        Api.get('/api/v1/inventory/overview'),
+        Api.get('/api/v1/purchases')
+      ]);
+      var products = ov.products || [];
+      var ranges = ov.ranges || [];
+      var models = ov.models || [];
+      var spareParts = ov.spare_parts || [];
+      var allBills = Api.itemsOf(purRes).items || [];
+      var activeVendors = (vendors || []).filter(function (v) { return v.active; });
+      if (!activeVendors.length) {
+        toast('Please add at least one active vendor first', 'error');
+        return;
+      }
+
+      var firstProd = products[0] || null;
+      var firstRange = firstProd ? ranges.find(function (r) { return r.product_id === firstProd.id; }) : null;
+      var firstModel = firstRange ? models.find(function (m) { return m.range_id === firstRange.id; }) : (models[0] || null);
+      var firstPart = firstModel ? spareParts.find(function (pt) { return pt.model_id === firstModel.id; }) : (spareParts[0] || null);
+
+      var lines = [{
+        item_type: firstPart ? 'part' : 'finished_product',
+        product_id: firstProd ? firstProd.id : null,
+        range_id: firstRange ? firstRange.id : null,
+        model_id: firstModel ? firstModel.id : null,
+        part_id: firstPart ? firstPart.id : null,
+        qty: 1,
+        rate: firstPart ? 80 : 1500,
+        gst_percent: 18
+      }];
+
+      var m = openModal('Issue Debit Note (Vendor Returns & Dues Adjustment)',
+        '<div class="form-row cols-3">' +
+        '<div class="field"><label for="ndn-v">Vendor / Supplier *</label><select id="ndn-v">' +
+        activeVendors.map(function (v) { return '<option value="' + v.id + '">' + esc(v.name + (v.city ? ' (' + v.city + ')' : '')) + '</option>'; }).join('') +
+        '</select></div>' +
+        '<div class="field"><label for="ndn-pb">Adjust Against Purchase Bill (Optional)</label><select id="ndn-pb"><option value="">Standalone / Unlinked Debit Note</option></select></div>' +
+        '<div class="field"><label for="ndn-date">Debit Note Date *</label><input id="ndn-date" type="date" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
+        '</div>' +
+        '<div class="form-row cols-2">' +
+        '<div class="field"><label for="ndn-reason">Reason for Debit Note *</label><input id="ndn-reason" placeholder="e.g. Defective parts returned to vendor / Damaged goods"></div>' +
+        '<div class="field"><label for="ndn-note">Internal Remarks / Notes</label><input id="ndn-note" placeholder="Optional reference / dispatch challan"></div>' +
+        '</div>' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">' +
+        '<h4 style="margin:0">Returned Items &amp; Deductions</h4>' +
+        '<button type="button" class="btn secondary small" id="ndn-add-line">+ Add Line Item</button>' +
+        '</div>' +
+        '<div id="ndn-lines"></div>' +
+        '<div class="inv-totals-box" id="ndn-totals"></div>' +
+        '<div class="modal-actions">' +
+        '<button type="button" class="btn secondary" id="ndn-cancel">Cancel</button>' +
+        '<button type="button" class="btn" id="ndn-save">Issue Debit Note &amp; Adjust Stock</button>' +
+        '</div>',
+        true
+      );
+
+      var vSelect = m.querySelector('#ndn-v');
+      var pbSelect = m.querySelector('#ndn-pb');
+      var linesEl = m.querySelector('#ndn-lines');
+      var totalsEl = m.querySelector('#ndn-totals');
+
+      function updateBillOptions() {
+        var selVId = Number(vSelect.value);
+        var matching = allBills.filter(function (b) { return b.vendor_id === selVId; });
+        pbSelect.innerHTML = '<option value="">Standalone / Unlinked Debit Note</option>' +
+          matching.map(function (b) {
+            return '<option value="' + b.id + '">' + esc(b.purchase_no + ' (' + b.bill_date + ') — Total ' + fmtRs(b.grand_total) + ', Due ' + fmtRs(b.balance_due)) + '</option>';
+          }).join('');
+      }
+      vSelect.onchange = updateBillOptions;
+      updateBillOptions();
+
+      function refreshTotals() {
+        var sub = 0, gst = 0;
+        lines.forEach(function (ln) {
+          var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
+          var pct = Number(ln.gst_percent || 0);
+          var gAmt = Math.round(((tax * pct) / 100) * 100) / 100;
+          sub += tax;
+          gst += gAmt;
+        });
+        sub = Math.round(sub * 100) / 100;
+        gst = Math.round(gst * 100) / 100;
+        var grand = Math.round((sub + gst) * 100) / 100;
+        totalsEl.innerHTML =
+          '<div class="tot-item"><div class="tot-lbl">Taxable Subtotal</div><div class="tot-val">' + fmtRs(sub) + '</div></div>' +
+          '<div class="tot-item"><div class="tot-lbl">GST Total</div><div class="tot-val">' + fmtRs(gst) + '</div></div>' +
+          '<div class="tot-item"><div class="tot-lbl">Grand Total Deducted</div><div class="tot-val" style="color:var(--navy)">' + fmtRs(grand) + '</div></div>';
+      }
+
+      function renderLines() {
+        linesEl.innerHTML = lines.map(function (ln, idx) {
+          var pRanges = ranges.filter(function (r) { return r.product_id === Number(ln.product_id); });
+          if (!pRanges.some(function (r) { return r.id === Number(ln.range_id); })) {
+            ln.range_id = pRanges[0] ? pRanges[0].id : null;
+          }
+          var rModels = models.filter(function (mod) { return mod.range_id === Number(ln.range_id); });
+          if (!rModels.some(function (mod) { return mod.id === Number(ln.model_id); })) {
+            ln.model_id = rModels[0] ? rModels[0].id : null;
+          }
+          var mParts = spareParts.filter(function (pt) { return pt.model_id === Number(ln.model_id); });
+          if (ln.item_type === 'part' && !mParts.some(function (pt) { return pt.id === Number(ln.part_id); })) {
+            ln.part_id = mParts[0] ? mParts[0].id : null;
+          }
+          var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
+          var pct = Number(ln.gst_percent || 0);
+          var lineTot = Math.round((tax + (tax * pct) / 100) * 100) / 100;
+
+          return '<div class="inv-line-card" data-lidx="' + idx + '">' +
+            '<div class="inv-line-head">' +
+            '<b>Item #' + (idx + 1) + '</b>' +
+            '<div style="display:flex;align-items:center;gap:10px">' +
+            '<span class="small strong">Line Total: ' + fmtRs(lineTot) + '</span>' +
+            (lines.length > 1 ? '<button type="button" class="btn danger small" data-rm-line="' + idx + '">Remove</button>' : '') +
+            '</div></div>' +
+            '<div class="inv-line-grid">' +
+            '<div class="field"><label>Item Type</label><select data-lf="item_type" data-idx="' + idx + '">' +
+            '<option value="part"' + (ln.item_type === 'part' ? ' selected' : '') + '>Spare Part</option>' +
+            '<option value="finished_product"' + (ln.item_type === 'finished_product' ? ' selected' : '') + '>Finished Product</option>' +
+            '</select></div>' +
+            '<div class="field"><label>Product</label><select data-lf="product_id" data-idx="' + idx + '">' +
+            products.map(function (p) { return '<option value="' + p.id + '"' + (Number(ln.product_id) === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
+            '</select></div>' +
+            '<div class="field"><label>Range</label><select data-lf="range_id" data-idx="' + idx + '">' +
+            (pRanges.length ? pRanges.map(function (r) { return '<option value="' + r.id + '"' + (Number(ln.range_id) === r.id ? ' selected' : '') + '>' + esc(r.name + ' (' + r.code + ')') + '</option>'; }).join('') : '<option value="">No ranges</option>') +
+            '</select></div>' +
+            '<div class="field"><label>Model</label><select data-lf="model_id" data-idx="' + idx + '">' +
+            (rModels.length ? rModels.map(function (mod) { return '<option value="' + mod.id + '"' + (Number(ln.model_id) === mod.id ? ' selected' : '') + '>' + esc(mod.name + ' (' + mod.code + ')') + '</option>'; }).join('') : '<option value="">No models</option>') +
+            '</select></div>' +
+            (ln.item_type === 'part'
+              ? '<div class="field span-6"><label>Spare Part (Deducts from WH Defective Store)</label><select data-lf="part_id" data-idx="' + idx + '">' +
+                (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + ' (WH Defective: ' + (pt.warehouse_defective || 0) + ')') + '</option>'; }).join('') : '<option value="">No parts on this model</option>') +
+                '</select></div>'
+              : '<div class="field span-6"><label>Model Return</label><div class="small muted" style="padding-top:8px">Returns unit to supplier</div></div>') +
+            '<div class="field span-2"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
+            '<div class="field span-2"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
+            '<div class="field span-2"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + ln.gst_percent + '"></div>' +
+            '</div></div>';
+        }).join('');
+
+        linesEl.querySelectorAll('[data-rm-line]').forEach(function (b) {
+          b.onclick = function () { lines.splice(Number(b.dataset.rmLine), 1); renderLines(); refreshTotals(); };
+        });
+        linesEl.querySelectorAll('select[data-lf]').forEach(function (el) {
+          el.onchange = function () {
+            var i = Number(el.dataset.idx), f = el.dataset.lf;
+            if (f === 'product_id' || f === 'range_id' || f === 'model_id' || f === 'part_id') lines[i][f] = el.value ? Number(el.value) : null;
+            else lines[i][f] = el.value;
+            renderLines();
+            refreshTotals();
+          };
+        });
+        linesEl.querySelectorAll('input[type="number"][data-lf]').forEach(function (el) {
+          el.oninput = function () {
+            var i = Number(el.dataset.idx), f = el.dataset.lf;
+            lines[i][f] = Number(el.value || 0);
+            refreshTotals();
+          };
+        });
+      }
+
+      m.querySelector('#ndn-add-line').onclick = function () {
+        lines.push({
+          item_type: 'part',
+          product_id: firstProd ? firstProd.id : null,
+          range_id: firstRange ? firstRange.id : null,
+          model_id: firstModel ? firstModel.id : null,
+          part_id: firstPart ? firstPart.id : null,
+          qty: 1,
+          rate: 100,
+          gst_percent: 18
+        });
+        renderLines();
+        refreshTotals();
+      };
+      m.querySelector('#ndn-cancel').onclick = closeModal;
+
+      renderLines();
+      refreshTotals();
+
+      m.querySelector('#ndn-save').onclick = async function () {
+        var vId = vSelect.value;
+        if (!vId) { toast('Select a Vendor', 'error'); return; }
+        var reason = m.querySelector('#ndn-reason').value.trim();
+        if (!reason) { toast('Reason for Debit Note is required', 'error'); return; }
+        for (var k = 0; k < lines.length; k++) {
+          if (lines[k].item_type === 'part' && !lines[k].part_id) {
+            toast('Line ' + (k + 1) + ': Select a valid Spare Part', 'error');
+            return;
+          }
+          if (lines[k].qty <= 0) {
+            toast('Line ' + (k + 1) + ': Quantity must be greater than 0', 'error');
+            return;
+          }
+        }
+        var payload = {
+          vendor_id: Number(vId),
+          purchase_id: pbSelect.value ? Number(pbSelect.value) : null,
+          dn_date: m.querySelector('#ndn-date').value,
+          reason: reason,
+          notes: m.querySelector('#ndn-note').value.trim() || null,
+          items: lines.map(function (ln) {
+            return {
+              item_type: ln.item_type,
+              product_id: ln.product_id,
+              range_id: ln.range_id,
+              model_id: ln.model_id,
+              part_id: ln.item_type === 'part' ? ln.part_id : null,
+              qty: Number(ln.qty),
+              rate: Number(ln.rate),
+              gst_percent: Number(ln.gst_percent)
+            };
+          })
+        };
+
+        try {
+          var res = await Api.post('/api/v1/debit-notes', payload);
+          toast('Debit Note ' + res.dn_no + ' issued successfully for ' + fmtRs(res.grand_total), 'success');
+          closeModal();
+          if (onSaved) onSaved();
+        } catch (e) { toast(e.message, 'error'); }
+      };
+    } catch (e) { toast(e.message || 'Unable to prepare debit note modal', 'error'); }
+  }
+
+  async function openCreditNoteDetailModal(id, options) {
+    var opts = options || {};
+    var readOnly = Boolean(opts.readOnly);
+    try {
+      var cn = await Api.get('/api/v1/credit-notes/' + id);
+      var itemRows = (cn.items || []).map(function (it, idx) {
+        var title = it.item_type === 'part'
+          ? (esc(it.part_name || 'Spare Part') + (it.part_code ? ' <span class="mono">(' + esc(it.part_code) + ')</span>' : ''))
+          : (esc(it.model_name || 'Finished Unit'));
+        return '<tr><td class="tnum">' + (idx + 1) + '</td>' +
+          '<td>' + badge(it.item_type === 'part' ? 'Spare Part' : 'Finished Unit', it.item_type === 'part' ? 'grey' : 'navy') + '</td>' +
+          '<td>' + title + '</td>' +
+          '<td class="tnum">' + it.qty + '</td>' +
+          '<td class="tnum">' + fmtRs(it.rate) + '</td>' +
+          '<td class="tnum">' + it.gst_percent + '% (' + fmtRs(it.gst_amount) + ')</td>' +
+          '<td class="tnum strong">' + fmtRs(it.line_total) + '</td></tr>';
+      }).join('');
+
+      var cancelBtnHtml = (!readOnly && cn.status !== 'cancelled')
+        ? '<button type="button" class="btn danger small" id="cn-cancel-act">Cancel Credit Note</button>'
+        : '';
+
+      var m = openModal('Credit Note — ' + cn.cn_no,
+        '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">' +
+        '<div>' + noteStatusBadge(cn.status) + ' ' + badge(cn.recipient_type === 'centre' ? 'Service Centre' : 'Dealer', 'grey') +
+        ' <span class="small muted">Date: ' + esc(cn.cn_date) + '</span></div>' +
+        '<div style="display:flex;gap:6px">' +
+        '<button type="button" class="btn secondary small" id="cn-pdf-act">Download PDF</button>' +
+        cancelBtnHtml +
+        '</div></div>' +
+        '<dl class="kv mb">' +
+        '<dt>Credited To</dt><dd><b>' + esc(cn.recipient_name || '—') + '</b>' + (cn.recipient_mobile ? ' · ' + esc(cn.recipient_mobile) : '') + '</dd>' +
+        '<dt>Reason for Credit Note</dt><dd><b>' + esc(cn.reason) + '</b></dd>' +
+        (cn.notes ? '<dt>Remarks / Notes</dt><dd>' + esc(cn.notes) + '</dd>' : '') +
+        '<dt>Issued By</dt><dd>' + esc(cn.created_by || 'Owner') + ' <span class="small muted">(' + fmtDT(cn.created_at) + ')</span></dd>' +
+        '</dl>' +
+        '<div class="table-wrap mb"><table><thead><tr><th>#</th><th>Type</th><th>Item / Model</th><th>Qty</th><th>Rate</th><th>GST</th><th>Line Total</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>' +
+        '<div class="inv-totals-box">' +
+        '<div class="tot-item"><div class="tot-lbl">Taxable Subtotal</div><div class="tot-val">' + fmtRs(cn.subtotal) + '</div></div>' +
+        '<div class="tot-item"><div class="tot-lbl">GST Total</div><div class="tot-val">' + fmtRs(cn.gst_total) + '</div></div>' +
+        '<div class="tot-item"><div class="tot-lbl">Grand Total Credited</div><div class="tot-val" style="color:var(--navy)">' + fmtRs(cn.grand_total) + '</div></div>' +
+        '</div>',
+        true
+      );
+
+      m.querySelector('#cn-pdf-act').onclick = function () {
+        Api.download('/api/v1/credit-notes/' + cn.id + '/pdf', null, cn.cn_no + '.pdf')
+          .then(function () { toast('Credit Note PDF downloaded', 'success'); })
+          .catch(function (e) { toast(e.message, 'error'); });
+      };
+      var cancelBtn = m.querySelector('#cn-cancel-act');
+      if (cancelBtn) {
+        cancelBtn.onclick = async function () {
+          if (!confirm('Are you sure you want to cancel Credit Note ' + cn.cn_no + '?')) return;
+          try {
+            await Api.post('/api/v1/credit-notes/' + cn.id + '/cancel', {});
+            toast('Credit Note ' + cn.cn_no + ' cancelled', 'success');
+            if (opts.onUpdated) opts.onUpdated();
+            openCreditNoteDetailModal(cn.id, opts);
+          } catch (e) { toast(e.message, 'error'); }
+        };
+      }
+    } catch (e) { toast(e.message || 'Unable to load credit note', 'error'); }
+  }
+
+  async function openNewCreditNoteModal(onSaved) {
+    try {
+      var [ov, dRes, cRes] = await Promise.all([
+        Api.get('/api/v1/inventory/overview'),
+        Api.get('/api/v1/dealers'),
+        Api.get('/api/v1/centres')
+      ]);
+      var products = ov.products || [];
+      var ranges = ov.ranges || [];
+      var models = ov.models || [];
+      var spareParts = ov.spare_parts || [];
+      var dealers = Api.itemsOf(dRes).items.filter(function (d) { return d.active !== false; });
+      var centres = Api.itemsOf(cRes).items.filter(function (c) { return c.active !== false; });
+
+      var firstProd = products[0] || null;
+      var firstRange = firstProd ? ranges.find(function (r) { return r.product_id === firstProd.id; }) : null;
+      var firstModel = firstRange ? models.find(function (m) { return m.range_id === firstRange.id; }) : (models[0] || null);
+      var firstPart = firstModel ? spareParts.find(function (pt) { return pt.model_id === firstModel.id; }) : (spareParts[0] || null);
+
+      var lines = [{
+        item_type: firstPart ? 'part' : 'finished_product',
+        product_id: firstProd ? firstProd.id : null,
+        range_id: firstRange ? firstRange.id : null,
+        model_id: firstModel ? firstModel.id : null,
+        part_id: firstPart ? firstPart.id : null,
+        qty: 1,
+        rate: firstPart ? 80 : 1500,
+        gst_percent: 18
+      }];
+
+      var m = openModal('Issue Credit Note (Service Centre / Dealer Credit Adjustment)',
+        '<div class="form-row cols-3">' +
+        '<div class="field"><label for="ncn-rt">Recipient Type *</label><select id="ncn-rt">' +
+        '<option value="centre">Service Centre</option>' +
+        '<option value="dealer">Dealer / Distributor</option>' +
+        '</select></div>' +
+        '<div class="field" id="ncn-party-wrap"></div>' +
+        '<div class="field"><label for="ncn-date">Credit Note Date *</label><input id="ncn-date" type="date" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
+        '</div>' +
+        '<div class="form-row cols-2">' +
+        '<div class="field"><label for="ncn-reason">Reason for Credit Note *</label><input id="ncn-reason" placeholder="e.g. Defective parts return credit / Volume rebate"></div>' +
+        '<div class="field"><label for="ncn-note">Remarks / Notes</label><input id="ncn-note" placeholder="Optional audit / approval remarks"></div>' +
+        '</div>' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">' +
+        '<h4 style="margin:0">Items Credited &amp; Adjustments</h4>' +
+        '<button type="button" class="btn secondary small" id="ncn-add-line">+ Add Line Item</button>' +
+        '</div>' +
+        '<div id="ncn-lines"></div>' +
+        '<div class="inv-totals-box" id="ncn-totals"></div>' +
+        '<div class="modal-actions">' +
+        '<button type="button" class="btn secondary" id="ncn-cancel">Cancel</button>' +
+        '<button type="button" class="btn" id="ncn-save">Issue Credit Note</button>' +
+        '</div>',
+        true
+      );
+
+      var rtSelect = m.querySelector('#ncn-rt');
+      var partyWrap = m.querySelector('#ncn-party-wrap');
+      var linesEl = m.querySelector('#ncn-lines');
+      var totalsEl = m.querySelector('#ncn-totals');
+
+      function renderPartySelect() {
+        var rt = rtSelect.value;
+        if (rt === 'centre') {
+          partyWrap.innerHTML = '<label for="ncn-cid">Select Service Centre *</label><select id="ncn-cid">' +
+            (centres.length ? centres.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name + (c.city ? ' (' + c.city + ')' : '')) + '</option>'; }).join('') : '<option value="">No centres found</option>') +
+            '</select>';
+        } else {
+          partyWrap.innerHTML = '<label for="ncn-did">Select Dealer *</label><select id="ncn-did">' +
+            (dealers.length ? dealers.map(function (d) { return '<option value="' + d.id + '">' + esc(d.name + (d.city ? ' (' + d.city + ')' : '')) + '</option>'; }).join('') : '<option value="">No dealers found</option>') +
+            '</select>';
+        }
+      }
+      rtSelect.onchange = renderPartySelect;
+      renderPartySelect();
+
+      function refreshTotals() {
+        var sub = 0, gst = 0;
+        lines.forEach(function (ln) {
+          var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
+          var pct = Number(ln.gst_percent || 0);
+          var gAmt = Math.round(((tax * pct) / 100) * 100) / 100;
+          sub += tax;
+          gst += gAmt;
+        });
+        sub = Math.round(sub * 100) / 100;
+        gst = Math.round(gst * 100) / 100;
+        var grand = Math.round((sub + gst) * 100) / 100;
+        totalsEl.innerHTML =
+          '<div class="tot-item"><div class="tot-lbl">Taxable Subtotal</div><div class="tot-val">' + fmtRs(sub) + '</div></div>' +
+          '<div class="tot-item"><div class="tot-lbl">GST Total</div><div class="tot-val">' + fmtRs(gst) + '</div></div>' +
+          '<div class="tot-item"><div class="tot-lbl">Grand Total Credited</div><div class="tot-val" style="color:var(--navy)">' + fmtRs(grand) + '</div></div>';
+      }
+
+      function renderLines() {
+        linesEl.innerHTML = lines.map(function (ln, idx) {
+          var pRanges = ranges.filter(function (r) { return r.product_id === Number(ln.product_id); });
+          if (!pRanges.some(function (r) { return r.id === Number(ln.range_id); })) {
+            ln.range_id = pRanges[0] ? pRanges[0].id : null;
+          }
+          var rModels = models.filter(function (mod) { return mod.range_id === Number(ln.range_id); });
+          if (!rModels.some(function (mod) { return mod.id === Number(ln.model_id); })) {
+            ln.model_id = rModels[0] ? rModels[0].id : null;
+          }
+          var mParts = spareParts.filter(function (pt) { return pt.model_id === Number(ln.model_id); });
+          if (ln.item_type === 'part' && !mParts.some(function (pt) { return pt.id === Number(ln.part_id); })) {
+            ln.part_id = mParts[0] ? mParts[0].id : null;
+          }
+          var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
+          var pct = Number(ln.gst_percent || 0);
+          var lineTot = Math.round((tax + (tax * pct) / 100) * 100) / 100;
+
+          return '<div class="inv-line-card" data-lidx="' + idx + '">' +
+            '<div class="inv-line-head">' +
+            '<b>Item #' + (idx + 1) + '</b>' +
+            '<div style="display:flex;align-items:center;gap:10px">' +
+            '<span class="small strong">Line Total: ' + fmtRs(lineTot) + '</span>' +
+            (lines.length > 1 ? '<button type="button" class="btn danger small" data-rm-line="' + idx + '">Remove</button>' : '') +
+            '</div></div>' +
+            '<div class="inv-line-grid">' +
+            '<div class="field"><label>Item Type</label><select data-lf="item_type" data-idx="' + idx + '">' +
+            '<option value="part"' + (ln.item_type === 'part' ? ' selected' : '') + '>Spare Part</option>' +
+            '<option value="finished_product"' + (ln.item_type === 'finished_product' ? ' selected' : '') + '>Finished Product</option>' +
+            '</select></div>' +
+            '<div class="field"><label>Product</label><select data-lf="product_id" data-idx="' + idx + '">' +
+            products.map(function (p) { return '<option value="' + p.id + '"' + (Number(ln.product_id) === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
+            '</select></div>' +
+            '<div class="field"><label>Range</label><select data-lf="range_id" data-idx="' + idx + '">' +
+            (pRanges.length ? pRanges.map(function (r) { return '<option value="' + r.id + '"' + (Number(ln.range_id) === r.id ? ' selected' : '') + '>' + esc(r.name + ' (' + r.code + ')') + '</option>'; }).join('') : '<option value="">No ranges</option>') +
+            '</select></div>' +
+            '<div class="field"><label>Model</label><select data-lf="model_id" data-idx="' + idx + '">' +
+            (rModels.length ? rModels.map(function (mod) { return '<option value="' + mod.id + '"' + (Number(ln.model_id) === mod.id ? ' selected' : '') + '>' + esc(mod.name + ' (' + mod.code + ')') + '</option>'; }).join('') : '<option value="">No models</option>') +
+            '</select></div>' +
+            (ln.item_type === 'part'
+              ? '<div class="field span-6"><label>Spare Part (Accepted into WH Defective Store)</label><select data-lf="part_id" data-idx="' + idx + '">' +
+                (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name) + '</option>'; }).join('') : '<option value="">No parts on this model</option>') +
+                '</select></div>'
+              : '<div class="field span-6"><label>Model Return / Adjustment</label><div class="small muted" style="padding-top:8px">Credits customer account</div></div>') +
+            '<div class="field span-2"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
+            '<div class="field span-2"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
+            '<div class="field span-2"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + ln.gst_percent + '"></div>' +
+            '</div></div>';
+        }).join('');
+
+        linesEl.querySelectorAll('[data-rm-line]').forEach(function (b) {
+          b.onclick = function () { lines.splice(Number(b.dataset.rmLine), 1); renderLines(); refreshTotals(); };
+        });
+        linesEl.querySelectorAll('select[data-lf]').forEach(function (el) {
+          el.onchange = function () {
+            var i = Number(el.dataset.idx), f = el.dataset.lf;
+            if (f === 'product_id' || f === 'range_id' || f === 'model_id' || f === 'part_id') lines[i][f] = el.value ? Number(el.value) : null;
+            else lines[i][f] = el.value;
+            renderLines();
+            refreshTotals();
+          };
+        });
+        linesEl.querySelectorAll('input[type="number"][data-lf]').forEach(function (el) {
+          el.oninput = function () {
+            var i = Number(el.dataset.idx), f = el.dataset.lf;
+            lines[i][f] = Number(el.value || 0);
+            refreshTotals();
+          };
+        });
+      }
+
+      m.querySelector('#ncn-add-line').onclick = function () {
+        lines.push({
+          item_type: 'part',
+          product_id: firstProd ? firstProd.id : null,
+          range_id: firstRange ? firstRange.id : null,
+          model_id: firstModel ? firstModel.id : null,
+          part_id: firstPart ? firstPart.id : null,
+          qty: 1,
+          rate: 100,
+          gst_percent: 18
+        });
+        renderLines();
+        refreshTotals();
+      };
+      m.querySelector('#ncn-cancel').onclick = closeModal;
+
+      renderLines();
+      refreshTotals();
+
+      m.querySelector('#ncn-save').onclick = async function () {
+        var rt = rtSelect.value;
+        var partyEl = rt === 'centre' ? m.querySelector('#ncn-cid') : m.querySelector('#ncn-did');
+        var partyId = partyEl ? partyEl.value : null;
+        if (!partyId) { toast('Select a valid recipient party', 'error'); return; }
+        var reason = m.querySelector('#ncn-reason').value.trim();
+        if (!reason) { toast('Reason for Credit Note is required', 'error'); return; }
+        for (var k = 0; k < lines.length; k++) {
+          if (lines[k].item_type === 'part' && !lines[k].part_id) {
+            toast('Line ' + (k + 1) + ': Select a valid Spare Part', 'error');
+            return;
+          }
+          if (lines[k].qty <= 0) {
+            toast('Line ' + (k + 1) + ': Quantity must be greater than 0', 'error');
+            return;
+          }
+        }
+        var payload = {
+          recipient_type: rt,
+          recipient_id: Number(partyId),
+          cn_date: m.querySelector('#ncn-date').value,
+          reason: reason,
+          notes: m.querySelector('#ncn-note').value.trim() || null,
+          items: lines.map(function (ln) {
+            return {
+              item_type: ln.item_type,
+              product_id: ln.product_id,
+              range_id: ln.range_id,
+              model_id: ln.model_id,
+              part_id: ln.item_type === 'part' ? ln.part_id : null,
+              qty: Number(ln.qty),
+              rate: Number(ln.rate),
+              gst_percent: Number(ln.gst_percent)
+            };
+          })
+        };
+
+        try {
+          var res = await Api.post('/api/v1/credit-notes', payload);
+          toast('Credit Note ' + res.cn_no + ' issued successfully for ' + fmtRs(res.grand_total), 'success');
+          closeModal();
+          if (onSaved) onSaved();
+        } catch (e) { toast(e.message, 'error'); }
+      };
+    } catch (e) { toast(e.message || 'Unable to prepare credit note modal', 'error'); }
+  }
+
   async function renderPurchases() {
-    renderStaffShell('#/app/purchases', 'Purchase & Vendors', '<div class="loading"><div class="spinner"></div>Loading purchases &amp; vendors…</div>',
+    renderStaffShell('#/app/purchases', 'Purchases & Debit Notes', '<div class="loading"><div class="spinner"></div>Loading purchases &amp; vendors…</div>',
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<button type="button" class="btn secondary small" id="pur-new-vendor">+ Add Vendor</button>' +
+      '<button type="button" class="btn secondary small" id="pur-new-debit-note">+ New Debit Note</button>' +
       '<button type="button" class="btn small" id="pur-new-bill">+ New Purchase Bill</button>' +
       '</div>'
     );
@@ -4778,6 +5318,9 @@
     var fStatus = '';
     var fFrom = '';
     var fTo = '';
+    var dnSearch = '';
+    var dnVendor = '';
+    var dnStatus = '';
     var vSearch = '';
 
     var ovCache = null;
@@ -5049,29 +5592,44 @@
         if (fFrom) q.date_from = fFrom;
         if (fTo) q.date_to = fTo;
         var vq = vSearch ? { search: vSearch } : {};
+        var dnQ = {};
+        if (dnSearch) dnQ.search = dnSearch;
+        if (dnVendor) dnQ.vendor_id = dnVendor;
+        if (dnStatus) dnQ.status = dnStatus;
 
-        var [purRes, venRes] = await Promise.all([
+        var [purRes, venRes, dnRes] = await Promise.all([
           Api.get('/api/v1/purchases', q),
-          Api.get('/api/v1/vendors', vq)
+          Api.get('/api/v1/vendors', vq),
+          Api.get('/api/v1/debit-notes', dnQ)
         ]);
         var bills = Api.itemsOf(purRes).items;
         var vendors = Api.itemsOf(venRes).items;
+        var debitNotes = Api.itemsOf(dnRes).items;
         var sum = purRes.summary || {};
 
         var topVendorsBtn = document.getElementById('pur-new-vendor');
         if (topVendorsBtn) topVendorsBtn.onclick = function () { openVendorModal(null, function () { load(); }); };
+        var topDebitBtn = document.getElementById('pur-new-debit-note');
+        if (topDebitBtn) topDebitBtn.onclick = function () {
+          openNewDebitNoteModal(vendors, function () {
+            curTab = 'debit_notes';
+            load();
+          });
+        };
         var topBillBtn = document.getElementById('pur-new-bill');
         if (topBillBtn) topBillBtn.onclick = function () { openNewPurchaseModal(vendors); };
 
         var kpis = '<div class="stat-grid">' +
           '<div class="stat"><div class="label">Purchase Bills</div><div class="value">' + (sum.filtered_count != null ? sum.filtered_count : bills.length) + '</div><div class="hint">' + (sum.vendors_count || 0) + ' active vendors</div></div>' +
-          '<div class="stat"><div class="label">Total Purchased</div><div class="value">' + fmtRs(sum.filtered_total || 0) + '</div><div class="hint">Incl. GST across shown bills</div></div>' +
+          '<div class="stat"><div class="label">Total Purchased</div><div class="value">' + fmtRs(sum.filtered_total || 0) + '</div><div class="hint">Across shown bills</div></div>' +
+          '<div class="stat"><div class="label">Debit Notes (Returns)</div><div class="value" style="color:var(--navy)">' + debitNotes.length + '</div><div class="hint">' + fmtRs(sum.debit_notes_total || 0) + ' vendor adjustments</div></div>' +
           '<div class="stat"><div class="label">Paid to Vendors</div><div class="value" style="color:var(--green)">' + fmtRs(sum.filtered_paid || 0) + '</div><div class="hint">Settled payments</div></div>' +
           '<div class="stat"><div class="label">Balance Payable</div><div class="value" style="color:' + ((sum.filtered_due || 0) > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(sum.filtered_due || 0) + '</div><div class="hint">Open vendor dues</div></div>' +
           '</div>';
 
         var tabsHtml = '<div class="tabs">' +
           '<button type="button" class="' + (curTab === 'bills' ? 'active' : '') + '" data-ptab="bills">Purchase Bills (' + bills.length + ')</button>' +
+          '<button type="button" class="' + (curTab === 'debit_notes' ? 'active' : '') + '" data-ptab="debit_notes">Debit Notes / Vendor Returns (' + debitNotes.length + ')</button>' +
           '<button type="button" class="' + (curTab === 'vendors' ? 'active' : '') + '" data-ptab="vendors">Vendors Directory (' + vendors.length + ')</button>' +
           '</div>';
 
@@ -5109,6 +5667,39 @@
                   '<button type="button" class="btn ghost small" data-pb-pdf="' + b.id + '" data-no="' + esc(b.purchase_no) + '">PDF</button>' +
                   '</div></td></tr>';
               }).join('') + '</tbody></table></div>' : '<div class="empty">No purchase bills match your filters. Click "+ New Purchase Bill" to record one.</div>') +
+            '</div>';
+        } else if (curTab === 'debit_notes') {
+          contentHtml = '<div class="card"><div class="toolbar">' +
+            '<div class="field" style="flex:1.4"><label for="dn-q">Search Debit Notes</label><input id="dn-q" value="' + esc(dnSearch) + '" placeholder="DN No, Vendor, Reason"></div>' +
+            '<div class="field"><label for="dn-v">Vendor</label><select id="dn-v"><option value="">All Vendors</option>' +
+            vendors.map(function (v) { return '<option value="' + v.id + '"' + (String(dnVendor) === String(v.id) ? ' selected' : '') + '>' + esc(v.name) + '</option>'; }).join('') +
+            '</select></div>' +
+            '<div class="field"><label for="dn-st">Status</label><select id="dn-st"><option value="">All</option>' +
+            '<option value="issued"' + (dnStatus === 'issued' ? ' selected' : '') + '>Issued</option>' +
+            '<option value="cancelled"' + (dnStatus === 'cancelled' ? ' selected' : '') + '>Cancelled</option>' +
+            '</select></div>' +
+            '<button type="button" class="btn small" id="dn-go">Filter</button>' +
+            '<button type="button" class="btn ghost small" id="dn-reset">Reset</button>' +
+            '</div>' +
+            (debitNotes.length ? '<div class="table-wrap"><table><thead><tr><th>DN No &amp; Date</th><th>Vendor &amp; Bill Ref</th><th>Reason</th><th>Items Summary</th><th>Subtotal &amp; GST</th><th>Grand Total</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+              debitNotes.map(function (d) {
+                var itemSummary = (d.items || []).map(function (it) {
+                  return (it.part_name || it.model_name || 'Item') + ' × ' + it.qty;
+                }).join(', ');
+                return '<tr>' +
+                  '<td><b class="mono">' + esc(d.dn_no) + '</b><div class="sub">' + esc(d.dn_date) + '</div></td>' +
+                  '<td><b>' + esc(d.vendor_name || '—') + '</b><div class="sub">' + (d.purchase_id ? ('Bill ID #' + d.purchase_id) : (d.vendor_city || '—')) + '</div></td>' +
+                  '<td><div>' + esc(d.reason) + '</div>' + (d.notes ? '<div class="sub">' + esc(d.notes) + '</div>' : '') + '</td>' +
+                  '<td>' + esc(itemSummary || '—') + '</td>' +
+                  '<td class="tnum">' + fmtRs(d.subtotal) + '<div class="sub">+ GST ' + fmtRs(d.gst_total) + '</div></td>' +
+                  '<td class="tnum"><b>' + fmtRs(d.grand_total) + '</b></td>' +
+                  '<td>' + noteStatusBadge(d.status) + '</td>' +
+                  '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
+                  '<button type="button" class="btn secondary small" data-dn-view="' + d.id + '">Inspect</button>' +
+                  '<button type="button" class="btn ghost small" data-dn-pdf="' + d.id + '" data-no="' + esc(d.dn_no) + '">PDF</button>' +
+                  (d.status !== 'cancelled' ? '<button type="button" class="btn danger small" data-dn-cancel="' + d.id + '">Cancel</button>' : '') +
+                  '</div></td></tr>';
+              }).join('') + '</tbody></table></div>' : '<div class="empty">No debit notes found. Click "+ New Debit Note" to record a return or deduction.</div>') +
             '</div>';
         } else {
           contentHtml = '<div class="card"><div class="toolbar">' +
@@ -5158,6 +5749,36 @@
                 .catch(function (e) { toast(e.message, 'error'); });
             };
           });
+        } else if (curTab === 'debit_notes') {
+          var applyDnF = function () {
+            dnSearch = body.querySelector('#dn-q').value.trim();
+            dnVendor = body.querySelector('#dn-v').value;
+            dnStatus = body.querySelector('#dn-st').value;
+            load();
+          };
+          body.querySelector('#dn-go').onclick = applyDnF;
+          body.querySelector('#dn-q').onkeydown = function (ev) { if (ev.key === 'Enter') applyDnF(); };
+          body.querySelector('#dn-reset').onclick = function () { dnSearch = ''; dnVendor = ''; dnStatus = ''; load(); };
+          body.querySelectorAll('[data-dn-view]').forEach(function (b) {
+            b.onclick = function () { openDebitNoteDetailModal(Number(b.dataset.dnView), load); };
+          });
+          body.querySelectorAll('[data-dn-pdf]').forEach(function (b) {
+            b.onclick = function () {
+              Api.download('/api/v1/debit-notes/' + b.dataset.dnPdf + '/pdf', null, (b.dataset.no || 'debit-note') + '.pdf')
+                .then(function () { toast('Debit Note PDF downloaded', 'success'); })
+                .catch(function (e) { toast(e.message, 'error'); });
+            };
+          });
+          body.querySelectorAll('[data-dn-cancel]').forEach(function (b) {
+            b.onclick = async function () {
+              if (!confirm('Are you sure you want to cancel this Debit Note? Warehouse stock will be restored.')) return;
+              try {
+                await Api.post('/api/v1/debit-notes/' + b.dataset.dnCancel + '/cancel', {});
+                toast('Debit Note cancelled', 'success');
+                load();
+              } catch (e) { toast(e.message, 'error'); }
+            };
+          });
         } else {
           body.querySelector('#vn-go').onclick = function () { vSearch = body.querySelector('#vn-q').value.trim(); load(); };
           body.querySelector('#vn-add-in').onclick = function () { openVendorModal(null, function () { load(); }); };
@@ -5183,15 +5804,22 @@
   }
 
   async function renderSales() {
-    renderStaffShell('#/app/sales', 'Sales & Tax Invoices', '<div class="loading"><div class="spinner"></div>Loading sales &amp; invoices…</div>',
-      '<button type="button" class="btn small" id="sal-new-btn">+ New Sales Invoice</button>'
+    renderStaffShell('#/app/sales', 'Sales & Credit Notes', '<div class="loading"><div class="spinner"></div>Loading sales &amp; invoices…</div>',
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<button type="button" class="btn secondary small" id="sal-new-cn-btn">+ New Credit Note</button>' +
+      '<button type="button" class="btn small" id="sal-new-btn">+ New Sales Invoice</button>' +
+      '</div>'
     );
     var body = document.getElementById('main-body');
+    var curTab = 'invoices';
     var fSearch = '';
     var fBuyerType = '';
     var fStatus = '';
     var fFrom = '';
     var fTo = '';
+    var cnSearch = '';
+    var cnRecipientType = '';
+    var cnStatus = '';
 
     var refCache = null;
     async function ensureSalesRefs() {
@@ -5530,79 +6158,171 @@
         if (fStatus) q.payment_status = fStatus;
         if (fFrom) q.date_from = fFrom;
         if (fTo) q.date_to = fTo;
+        var cnQ = {};
+        if (cnSearch) cnQ.search = cnSearch;
+        if (cnRecipientType) cnQ.recipient_type = cnRecipientType;
+        if (cnStatus) cnQ.status = cnStatus;
 
-        var res = await Api.get('/api/v1/sales', q);
+        var [res, cnRes] = await Promise.all([
+          Api.get('/api/v1/sales', q),
+          Api.get('/api/v1/credit-notes', cnQ)
+        ]);
         var invoices = Api.itemsOf(res).items;
+        var creditNotes = Api.itemsOf(cnRes).items;
         var sum = res.summary || {};
 
         var topBtn = document.getElementById('sal-new-btn');
         if (topBtn) topBtn.onclick = openNewSalesModal;
+        var topCnBtn = document.getElementById('sal-new-cn-btn');
+        if (topCnBtn) topCnBtn.onclick = function () {
+          openNewCreditNoteModal(function () {
+            curTab = 'credit_notes';
+            load();
+          });
+        };
 
         var kpis = '<div class="stat-grid">' +
           '<div class="stat"><div class="label">Sales Invoices</div><div class="value">' + (sum.filtered_count != null ? sum.filtered_count : invoices.length) + '</div><div class="hint">' + (sum.dealer_dispatched_units || 0) + ' finished units billed</div></div>' +
           '<div class="stat"><div class="label">Total Billed</div><div class="value">' + fmtRs(sum.filtered_total || 0) + '</div><div class="hint">Incl. GST across shown invoices</div></div>' +
+          '<div class="stat"><div class="label">Credit Notes (Returns)</div><div class="value" style="color:var(--navy)">' + creditNotes.length + '</div><div class="hint">' + fmtRs(sum.credit_notes_total || 0) + ' centre &amp; dealer credits</div></div>' +
           '<div class="stat"><div class="label">Collected</div><div class="value" style="color:var(--green)">' + fmtRs(sum.filtered_collected || 0) + '</div><div class="hint">Payments received</div></div>' +
           '<div class="stat"><div class="label">Balance Receivable</div><div class="value" style="color:' + ((sum.filtered_due || 0) > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(sum.filtered_due || 0) + '</div><div class="hint">Pending collections</div></div>' +
           '</div>';
 
-        var toolbar = '<div class="card"><div class="toolbar">' +
-          '<div class="field" style="flex:1.4"><label for="si-q">Search</label><input id="si-q" value="' + esc(fSearch) + '" placeholder="Invoice No, Buyer, Serial, Batch, Model/Part"></div>' +
-          '<div class="field"><label for="si-bt">Buyer Type</label><select id="si-bt"><option value="">All Buyers</option>' +
-          '<option value="dealer"' + (fBuyerType === 'dealer' ? ' selected' : '') + '>Dealer</option>' +
-          '<option value="centre"' + (fBuyerType === 'centre' ? ' selected' : '') + '>Service Centre</option>' +
-          '<option value="direct"' + (fBuyerType === 'direct' ? ' selected' : '') + '>Direct Buyer</option>' +
-          '</select></div>' +
-          '<div class="field"><label for="si-st">Payment Status</label><select id="si-st"><option value="">All</option>' +
-          '<option value="unpaid"' + (fStatus === 'unpaid' ? ' selected' : '') + '>Unpaid</option>' +
-          '<option value="partial"' + (fStatus === 'partial' ? ' selected' : '') + '>Partial</option>' +
-          '<option value="paid"' + (fStatus === 'paid' ? ' selected' : '') + '>Paid</option>' +
-          '</select></div>' +
-          '<div class="field"><label for="si-df">From</label><input id="si-df" type="date" value="' + esc(fFrom) + '"></div>' +
-          '<div class="field"><label for="si-dt">To</label><input id="si-dt" type="date" value="' + esc(fTo) + '"></div>' +
-          '<button type="button" class="btn small" id="si-go">Filter</button>' +
-          '<button type="button" class="btn ghost small" id="si-reset">Reset</button>' +
-          '</div>' +
-          (invoices.length ? '<div class="table-wrap"><table><thead><tr><th>Invoice No &amp; Date</th><th>Buyer</th><th>Items &amp; Attached Batches</th><th>GST &amp; Grand Total</th><th>Collected / Due</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
-            invoices.map(function (inv) {
-              var itemSummary = (inv.items || []).slice(0, 2).map(function (it) {
-                return (it.part_name || it.model_name || it.model_code || 'Item') + ' × ' + it.qty + (it.batch_no ? ' [' + it.batch_no + ']' : '');
-              }).join(', ') + ((inv.items || []).length > 2 ? (' +' + (inv.items.length - 2) + ' more') : '');
-              return '<tr>' +
-                '<td><b class="mono">' + esc(inv.invoice_no) + '</b><div class="sub">' + esc(inv.invoice_date) + '</div></td>' +
-                '<td><b>' + esc(inv.buyer_name) + '</b><div class="sub">' + badge(inv.buyer_type === 'centre' ? 'Service Centre' : inv.buyer_type === 'dealer' ? 'Dealer' : 'Direct', 'grey') + ' ' + esc(inv.buyer_mobile || '') + '</div></td>' +
-                '<td><div>' + esc(itemSummary || '—') + '</div><div class="sub">' + (inv.total_qty || 0) + ' qty' + (inv.attached_serials_count ? ' · ' + inv.attached_serials_count + ' serials attached' : '') + '</div></td>' +
-                '<td class="tnum"><b>' + fmtRs(inv.grand_total) + '</b><div class="sub">' + esc(gstBreakdownText(inv)) + '</div></td>' +
-                '<td class="tnum"><div style="color:var(--green)">Recd: ' + fmtRs(inv.paid_amount) + '</div><div class="sub">Due: <b>' + fmtRs(inv.balance_due) + '</b></div></td>' +
-                '<td>' + payBadge(inv.payment_status) + '</td>' +
-                '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
-                '<button type="button" class="btn secondary small" data-si-view="' + inv.id + '">Inspect / Collect</button>' +
-                '<button type="button" class="btn ghost small" data-si-pdf="' + inv.id + '" data-no="' + esc(inv.invoice_no) + '">PDF</button>' +
-                '</div></td></tr>';
-            }).join('') + '</tbody></table></div>' : '<div class="empty">No sales invoices match your filters. Click "+ New Sales Invoice" to raise one.</div>') +
+        var tabsHtml = '<div class="tabs">' +
+          '<button type="button" class="' + (curTab === 'invoices' ? 'active' : '') + '" data-stab="invoices">Sales Invoices (' + invoices.length + ')</button>' +
+          '<button type="button" class="' + (curTab === 'credit_notes' ? 'active' : '') + '" data-stab="credit_notes">Credit Notes / Returns (' + creditNotes.length + ')</button>' +
           '</div>';
 
-        body.innerHTML = kpis + toolbar;
-        var applyF = function () {
-          fSearch = body.querySelector('#si-q').value.trim();
-          fBuyerType = body.querySelector('#si-bt').value;
-          fStatus = body.querySelector('#si-st').value;
-          fFrom = body.querySelector('#si-df').value;
-          fTo = body.querySelector('#si-dt').value;
-          load();
-        };
-        body.querySelector('#si-go').onclick = applyF;
-        body.querySelector('#si-q').onkeydown = function (ev) { if (ev.key === 'Enter') applyF(); };
-        body.querySelector('#si-reset').onclick = function () { fSearch = ''; fBuyerType = ''; fStatus = ''; fFrom = ''; fTo = ''; load(); };
-        body.querySelectorAll('[data-si-view]').forEach(function (b) {
-          b.onclick = function () { openSalesDetailModal(Number(b.dataset.siView), { readOnly: false, onUpdated: load }); };
+        var contentHtml = '';
+        if (curTab === 'invoices') {
+          contentHtml = '<div class="card"><div class="toolbar">' +
+            '<div class="field" style="flex:1.4"><label for="si-q">Search</label><input id="si-q" value="' + esc(fSearch) + '" placeholder="Invoice No, Buyer, Serial, Batch, Model/Part"></div>' +
+            '<div class="field"><label for="si-bt">Buyer Type</label><select id="si-bt"><option value="">All Buyers</option>' +
+            '<option value="dealer"' + (fBuyerType === 'dealer' ? ' selected' : '') + '>Dealer</option>' +
+            '<option value="centre"' + (fBuyerType === 'centre' ? ' selected' : '') + '>Service Centre</option>' +
+            '<option value="direct"' + (fBuyerType === 'direct' ? ' selected' : '') + '>Direct Buyer</option>' +
+            '</select></div>' +
+            '<div class="field"><label for="si-st">Payment Status</label><select id="si-st"><option value="">All</option>' +
+            '<option value="unpaid"' + (fStatus === 'unpaid' ? ' selected' : '') + '>Unpaid</option>' +
+            '<option value="partial"' + (fStatus === 'partial' ? ' selected' : '') + '>Partial</option>' +
+            '<option value="paid"' + (fStatus === 'paid' ? ' selected' : '') + '>Paid</option>' +
+            '</select></div>' +
+            '<div class="field"><label for="si-df">From</label><input id="si-df" type="date" value="' + esc(fFrom) + '"></div>' +
+            '<div class="field"><label for="si-dt">To</label><input id="si-dt" type="date" value="' + esc(fTo) + '"></div>' +
+            '<button type="button" class="btn small" id="si-go">Filter</button>' +
+            '<button type="button" class="btn ghost small" id="si-reset">Reset</button>' +
+            '</div>' +
+            (invoices.length ? '<div class="table-wrap"><table><thead><tr><th>Invoice No &amp; Date</th><th>Buyer</th><th>Items &amp; Attached Batches</th><th>GST &amp; Grand Total</th><th>Collected / Due</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+              invoices.map(function (inv) {
+                var itemSummary = (inv.items || []).slice(0, 2).map(function (it) {
+                  return (it.part_name || it.model_name || it.model_code || 'Item') + ' × ' + it.qty + (it.batch_no ? ' [' + it.batch_no + ']' : '');
+                }).join(', ') + ((inv.items || []).length > 2 ? (' +' + (inv.items.length - 2) + ' more') : '');
+                return '<tr>' +
+                  '<td><b class="mono">' + esc(inv.invoice_no) + '</b><div class="sub">' + esc(inv.invoice_date) + '</div></td>' +
+                  '<td><b>' + esc(inv.buyer_name) + '</b><div class="sub">' + badge(inv.buyer_type === 'centre' ? 'Service Centre' : inv.buyer_type === 'dealer' ? 'Dealer' : 'Direct', 'grey') + ' ' + esc(inv.buyer_mobile || '') + '</div></td>' +
+                  '<td><div>' + esc(itemSummary || '—') + '</div><div class="sub">' + (inv.total_qty || 0) + ' qty' + (inv.attached_serials_count ? ' · ' + inv.attached_serials_count + ' serials attached' : '') + '</div></td>' +
+                  '<td class="tnum"><b>' + fmtRs(inv.grand_total) + '</b><div class="sub">' + esc(gstBreakdownText(inv)) + '</div></td>' +
+                  '<td class="tnum"><div style="color:var(--green)">Recd: ' + fmtRs(inv.paid_amount) + '</div><div class="sub">Due: <b>' + fmtRs(inv.balance_due) + '</b></div></td>' +
+                  '<td>' + payBadge(inv.payment_status) + '</td>' +
+                  '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
+                  '<button type="button" class="btn secondary small" data-si-view="' + inv.id + '">Inspect / Collect</button>' +
+                  '<button type="button" class="btn ghost small" data-si-pdf="' + inv.id + '" data-no="' + esc(inv.invoice_no) + '">PDF</button>' +
+                  '</div></td></tr>';
+              }).join('') + '</tbody></table></div>' : '<div class="empty">No sales invoices match your filters. Click "+ New Sales Invoice" to raise one.</div>') +
+            '</div>';
+        } else {
+          contentHtml = '<div class="card"><div class="toolbar">' +
+            '<div class="field" style="flex:1.4"><label for="cn-q">Search Credit Notes</label><input id="cn-q" value="' + esc(cnSearch) + '" placeholder="CN No, Recipient, Reason, Item"></div>' +
+            '<div class="field"><label for="cn-rt">Recipient Type</label><select id="cn-rt"><option value="">All Recipients</option>' +
+            '<option value="centre"' + (cnRecipientType === 'centre' ? ' selected' : '') + '>Service Centre</option>' +
+            '<option value="dealer"' + (cnRecipientType === 'dealer' ? ' selected' : '') + '>Dealer / Distributor</option>' +
+            '</select></div>' +
+            '<div class="field"><label for="cn-st">Status</label><select id="cn-st"><option value="">All</option>' +
+            '<option value="issued"' + (cnStatus === 'issued' ? ' selected' : '') + '>Issued</option>' +
+            '<option value="cancelled"' + (cnStatus === 'cancelled' ? ' selected' : '') + '>Cancelled</option>' +
+            '</select></div>' +
+            '<button type="button" class="btn small" id="cn-go">Filter</button>' +
+            '<button type="button" class="btn ghost small" id="cn-reset">Reset</button>' +
+            '</div>' +
+            (creditNotes.length ? '<div class="table-wrap"><table><thead><tr><th>Credit Note No &amp; Date</th><th>Credited To</th><th>Reason &amp; Items</th><th>Credit Value</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+              creditNotes.map(function (c) {
+                var itemSummary = (c.items || []).slice(0, 2).map(function (it) {
+                  return (it.part_name || it.model_name || 'Item') + ' × ' + it.qty;
+                }).join(', ') + ((c.items || []).length > 2 ? (' +' + (c.items.length - 2) + ' more') : '');
+                return '<tr>' +
+                  '<td><b class="mono">' + esc(c.cn_no) + '</b><div class="sub">' + esc(c.cn_date) + '</div></td>' +
+                  '<td><b>' + esc(c.recipient_name || '—') + '</b><div class="sub">' + badge(c.recipient_type === 'centre' ? 'Service Centre' : 'Dealer', 'grey') + '</div></td>' +
+                  '<td><div>' + esc(c.reason) + '</div><div class="sub">' + esc(itemSummary || '—') + '</div></td>' +
+                  '<td class="tnum"><b>' + fmtRs(c.grand_total) + '</b></td>' +
+                  '<td>' + noteStatusBadge(c.status) + '</td>' +
+                  '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
+                  '<button type="button" class="btn secondary small" data-cn-view="' + c.id + '">Inspect</button>' +
+                  '<button type="button" class="btn ghost small" data-cn-pdf="' + c.id + '" data-no="' + esc(c.cn_no) + '">PDF</button>' +
+                  (c.status !== 'cancelled' ? '<button type="button" class="btn danger small" data-cn-cancel="' + c.id + '">Cancel</button>' : '') +
+                  '</div></td></tr>';
+              }).join('') + '</tbody></table></div>' : '<div class="empty">No credit notes found. Click "+ New Credit Note" to issue a return or credit adjustment.</div>') +
+            '</div>';
+        }
+
+        body.innerHTML = kpis + tabsHtml + contentHtml;
+        body.querySelectorAll('[data-stab]').forEach(function (t) {
+          t.onclick = function () { curTab = t.dataset.stab; load(); };
         });
-        body.querySelectorAll('[data-si-pdf]').forEach(function (b) {
-          b.onclick = function () {
-            Api.download('/api/v1/sales/' + b.dataset.siPdf + '/pdf', null, (b.dataset.no || 'invoice') + '.pdf')
-              .then(function () { toast('Tax Invoice PDF downloaded', 'success'); })
-              .catch(function (e) { toast(e.message, 'error'); });
+
+        if (curTab === 'invoices') {
+          var applyF = function () {
+            fSearch = body.querySelector('#si-q').value.trim();
+            fBuyerType = body.querySelector('#si-bt').value;
+            fStatus = body.querySelector('#si-st').value;
+            fFrom = body.querySelector('#si-df').value;
+            fTo = body.querySelector('#si-dt').value;
+            load();
           };
-        });
+          body.querySelector('#si-go').onclick = applyF;
+          body.querySelector('#si-q').onkeydown = function (ev) { if (ev.key === 'Enter') applyF(); };
+          body.querySelector('#si-reset').onclick = function () { fSearch = ''; fBuyerType = ''; fStatus = ''; fFrom = ''; fTo = ''; load(); };
+          body.querySelectorAll('[data-si-view]').forEach(function (b) {
+            b.onclick = function () { openSalesDetailModal(Number(b.dataset.siView), { readOnly: false, onUpdated: load }); };
+          });
+          body.querySelectorAll('[data-si-pdf]').forEach(function (b) {
+            b.onclick = function () {
+              Api.download('/api/v1/sales/' + b.dataset.siPdf + '/pdf', null, (b.dataset.no || 'invoice') + '.pdf')
+                .then(function () { toast('Tax Invoice PDF downloaded', 'success'); })
+                .catch(function (e) { toast(e.message, 'error'); });
+            };
+          });
+        } else {
+          var applyCnF = function () {
+            cnSearch = body.querySelector('#cn-q').value.trim();
+            cnRecipientType = body.querySelector('#cn-rt').value;
+            cnStatus = body.querySelector('#cn-st').value;
+            load();
+          };
+          body.querySelector('#cn-go').onclick = applyCnF;
+          body.querySelector('#cn-q').onkeydown = function (ev) { if (ev.key === 'Enter') applyCnF(); };
+          body.querySelector('#cn-reset').onclick = function () { cnSearch = ''; cnRecipientType = ''; cnStatus = ''; load(); };
+          body.querySelectorAll('[data-cn-view]').forEach(function (b) {
+            b.onclick = function () { openCreditNoteDetailModal(Number(b.dataset.cnView), { readOnly: false, onUpdated: load }); };
+          });
+          body.querySelectorAll('[data-cn-pdf]').forEach(function (b) {
+            b.onclick = function () {
+              Api.download('/api/v1/credit-notes/' + b.dataset.cnPdf + '/pdf', null, (b.dataset.no || 'credit-note') + '.pdf')
+                .then(function () { toast('Credit Note PDF downloaded', 'success'); })
+                .catch(function (e) { toast(e.message, 'error'); });
+            };
+          });
+          body.querySelectorAll('[data-cn-cancel]').forEach(function (b) {
+            b.onclick = async function () {
+              if (!confirm('Are you sure you want to cancel this Credit Note?')) return;
+              try {
+                await Api.post('/api/v1/credit-notes/' + b.dataset.cnCancel + '/cancel', {});
+                toast('Credit Note cancelled', 'success');
+                load();
+              } catch (e) { toast(e.message, 'error'); }
+            };
+          });
+        }
       } catch (e) {
         showAlert(body, e.message || 'Unable to load sales invoices.', 'error');
       }
@@ -5611,71 +6331,143 @@
   }
 
   async function renderCentreInvoices() {
-    renderStaffShell('#/app/centre-invoices', 'Owner Invoices (Parts & Purchases)', '<div class="loading"><div class="spinner"></div>Loading invoices from LUMOVIR HQ…</div>');
+    renderStaffShell('#/app/centre-invoices', 'HQ Invoices & Credit Notes', '<div class="loading"><div class="spinner"></div>Loading invoices and credit notes from LUMOVIR HQ…</div>');
     var body = document.getElementById('main-body');
+    var curTab = 'invoices';
     var fSearch = '';
     var fStatus = '';
+    var cnSearch = '';
+    var cnStatus = '';
 
     async function load() {
       try {
         var q = {};
         if (fSearch) q.search = fSearch;
         if (fStatus) q.payment_status = fStatus;
-        var res = await Api.get('/api/v1/centre/invoices', q);
+        var cnQ = {};
+        if (cnSearch) cnQ.search = cnSearch;
+        if (cnStatus) cnQ.status = cnStatus;
+
+        var [res, cnRes] = await Promise.all([
+          Api.get('/api/v1/centre/invoices', q),
+          Api.get('/api/v1/credit-notes', cnQ)
+        ]);
         var invoices = Api.itemsOf(res).items;
+        var creditNotes = Api.itemsOf(cnRes).items;
         var sum = res.summary || {};
 
-        var note = '<div class="callout" style="margin-top:0"><b>Paid Spare Part Invoices from LUMOVIR HQ:</b> These GST invoices cover spare parts purchased by your Service Centre (separate from free warranty challans and zero-deduction service payouts).</div>';
+        var note = '<div class="callout" style="margin-top:0"><b>Spare Part Invoices &amp; Credit Notes from LUMOVIR HQ:</b> GST invoices cover spare parts purchased by your Service Centre. Credit notes acknowledge defective warranty parts returned to HQ or account credit adjustments.</div>';
         var kpis = '<div class="stat-grid">' +
           '<div class="stat"><div class="label">Total Invoices</div><div class="value">' + (sum.total_invoices != null ? sum.total_invoices : invoices.length) + '</div><div class="hint">Billed by Owner HQ</div></div>' +
           '<div class="stat"><div class="label">Total Billed</div><div class="value">' + fmtRs(sum.total_billed || 0) + '</div><div class="hint">Incl. GST</div></div>' +
+          '<div class="stat"><div class="label">Credit Notes</div><div class="value" style="color:var(--navy)">' + creditNotes.length + '</div><div class="hint">Defective returns credited</div></div>' +
           '<div class="stat"><div class="label">Paid</div><div class="value" style="color:var(--green)">' + fmtRs(sum.total_paid || 0) + '</div><div class="hint">Settled with HQ</div></div>' +
           '<div class="stat"><div class="label">Balance Due</div><div class="value" style="color:' + ((sum.balance_due || 0) > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(sum.balance_due || 0) + '</div><div class="hint">Remaining payable</div></div>' +
           '</div>';
 
-        var toolbar = '<div class="card"><div class="toolbar">' +
-          '<div class="field" style="flex:1.5"><label for="ci-q">Search</label><input id="ci-q" value="' + esc(fSearch) + '" placeholder="Invoice No, Spare Part, Model"></div>' +
-          '<div class="field"><label for="ci-st">Status</label><select id="ci-st"><option value="">All</option>' +
-          '<option value="unpaid"' + (fStatus === 'unpaid' ? ' selected' : '') + '>Unpaid</option>' +
-          '<option value="partial"' + (fStatus === 'partial' ? ' selected' : '') + '>Partial</option>' +
-          '<option value="paid"' + (fStatus === 'paid' ? ' selected' : '') + '>Paid</option>' +
-          '</select></div>' +
-          '<button type="button" class="btn small" id="ci-go">Filter</button>' +
-          '</div>' +
-          (invoices.length ? '<div class="table-wrap"><table><thead><tr><th>Invoice No &amp; Date</th><th>Items Billed</th><th>GST &amp; Grand Total</th><th>Paid / Balance</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
-            invoices.map(function (inv) {
-              var itemSummary = (inv.items || []).map(function (it) {
-                return (it.part_name || it.model_name || 'Item') + ' × ' + it.qty;
-              }).join(', ');
-              return '<tr>' +
-                '<td><b class="mono">' + esc(inv.invoice_no) + '</b><div class="sub">' + esc(inv.invoice_date) + '</div></td>' +
-                '<td>' + esc(itemSummary || '—') + '</td>' +
-                '<td class="tnum"><b>' + fmtRs(inv.grand_total) + '</b><div class="sub">' + esc(gstBreakdownText(inv)) + '</div></td>' +
-                '<td class="tnum"><div style="color:var(--green)">Paid: ' + fmtRs(inv.paid_amount) + '</div><div class="sub">Due: <b>' + fmtRs(inv.balance_due) + '</b></div></td>' +
-                '<td>' + payBadge(inv.payment_status) + '</td>' +
-                '<td><div style="display:flex;gap:6px">' +
-                '<button type="button" class="btn secondary small" data-ci-view="' + inv.id + '">Inspect</button>' +
-                '<button type="button" class="btn ghost small" data-ci-pdf="' + inv.id + '" data-no="' + esc(inv.invoice_no) + '">PDF</button>' +
-                '</div></td></tr>';
-            }).join('') + '</tbody></table></div>' : '<div class="empty">No purchase invoices billed to your Service Centre yet.</div>') +
+        var tabsHtml = '<div class="tabs">' +
+          '<button type="button" class="' + (curTab === 'invoices' ? 'active' : '') + '" data-citab="invoices">Invoices from HQ (' + invoices.length + ')</button>' +
+          '<button type="button" class="' + (curTab === 'credit_notes' ? 'active' : '') + '" data-citab="credit_notes">Credit Notes from HQ (' + creditNotes.length + ')</button>' +
           '</div>';
 
-        body.innerHTML = note + kpis + toolbar;
-        body.querySelector('#ci-go').onclick = function () {
-          fSearch = body.querySelector('#ci-q').value.trim();
-          fStatus = body.querySelector('#ci-st').value;
-          load();
-        };
-        body.querySelectorAll('[data-ci-view]').forEach(function (b) {
-          b.onclick = function () { openSalesDetailModal(Number(b.dataset.ciView), { readOnly: true }); };
+        var contentHtml = '';
+        if (curTab === 'invoices') {
+          contentHtml = '<div class="card"><div class="toolbar">' +
+            '<div class="field" style="flex:1.5"><label for="ci-q">Search Invoices</label><input id="ci-q" value="' + esc(fSearch) + '" placeholder="Invoice No, Spare Part, Model"></div>' +
+            '<div class="field"><label for="ci-st">Status</label><select id="ci-st"><option value="">All</option>' +
+            '<option value="unpaid"' + (fStatus === 'unpaid' ? ' selected' : '') + '>Unpaid</option>' +
+            '<option value="partial"' + (fStatus === 'partial' ? ' selected' : '') + '>Partial</option>' +
+            '<option value="paid"' + (fStatus === 'paid' ? ' selected' : '') + '>Paid</option>' +
+            '</select></div>' +
+            '<button type="button" class="btn small" id="ci-go">Filter</button>' +
+            '<button type="button" class="btn ghost small" id="ci-reset">Reset</button>' +
+            '</div>' +
+            (invoices.length ? '<div class="table-wrap"><table><thead><tr><th>Invoice No &amp; Date</th><th>Items Billed</th><th>GST &amp; Grand Total</th><th>Paid / Balance</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+              invoices.map(function (inv) {
+                var itemSummary = (inv.items || []).map(function (it) {
+                  return (it.part_name || it.model_name || 'Item') + ' × ' + it.qty;
+                }).join(', ');
+                return '<tr>' +
+                  '<td><b class="mono">' + esc(inv.invoice_no) + '</b><div class="sub">' + esc(inv.invoice_date) + '</div></td>' +
+                  '<td>' + esc(itemSummary || '—') + '</td>' +
+                  '<td class="tnum"><b>' + fmtRs(inv.grand_total) + '</b><div class="sub">' + esc(gstBreakdownText(inv)) + '</div></td>' +
+                  '<td class="tnum"><div style="color:var(--green)">Paid: ' + fmtRs(inv.paid_amount) + '</div><div class="sub">Due: <b>' + fmtRs(inv.balance_due) + '</b></div></td>' +
+                  '<td>' + payBadge(inv.payment_status) + '</td>' +
+                  '<td><div style="display:flex;gap:6px">' +
+                  '<button type="button" class="btn secondary small" data-ci-view="' + inv.id + '">Inspect</button>' +
+                  '<button type="button" class="btn ghost small" data-ci-pdf="' + inv.id + '" data-no="' + esc(inv.invoice_no) + '">PDF</button>' +
+                  '</div></td></tr>';
+              }).join('') + '</tbody></table></div>' : '<div class="empty">No purchase invoices billed to your Service Centre yet.</div>') +
+            '</div>';
+        } else {
+          contentHtml = '<div class="card"><div class="toolbar">' +
+            '<div class="field" style="flex:1.5"><label for="cicn-q">Search Credit Notes</label><input id="cicn-q" value="' + esc(cnSearch) + '" placeholder="CN No, Reason, Part"></div>' +
+            '<div class="field"><label for="cicn-st">Status</label><select id="cicn-st"><option value="">All</option>' +
+            '<option value="issued"' + (cnStatus === 'issued' ? ' selected' : '') + '>Issued</option>' +
+            '<option value="cancelled"' + (cnStatus === 'cancelled' ? ' selected' : '') + '>Cancelled</option>' +
+            '</select></div>' +
+            '<button type="button" class="btn small" id="cicn-go">Filter</button>' +
+            '<button type="button" class="btn ghost small" id="cicn-reset">Reset</button>' +
+            '</div>' +
+            (creditNotes.length ? '<div class="table-wrap"><table><thead><tr><th>CN No &amp; Date</th><th>Reason &amp; Remarks</th><th>Items Credited</th><th>GST &amp; Grand Total</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+              creditNotes.map(function (c) {
+                var itemSummary = (c.items || []).map(function (it) {
+                  return (it.part_name || it.model_name || 'Item') + ' × ' + it.qty;
+                }).join(', ');
+                return '<tr>' +
+                  '<td><b class="mono">' + esc(c.cn_no) + '</b><div class="sub">' + esc(c.cn_date) + '</div></td>' +
+                  '<td><div>' + esc(c.reason) + '</div>' + (c.notes ? '<div class="sub">' + esc(c.notes) + '</div>' : '') + '</td>' +
+                  '<td>' + esc(itemSummary || '—') + '</td>' +
+                  '<td class="tnum"><b>' + fmtRs(c.grand_total) + '</b><div class="sub">' + fmtRs(c.subtotal) + ' + GST ' + fmtRs(c.gst_total) + '</div></td>' +
+                  '<td>' + noteStatusBadge(c.status) + '</td>' +
+                  '<td><div style="display:flex;gap:6px">' +
+                  '<button type="button" class="btn secondary small" data-cicn-view="' + c.id + '">Inspect</button>' +
+                  '<button type="button" class="btn ghost small" data-cicn-pdf="' + c.id + '" data-no="' + esc(c.cn_no) + '">PDF</button>' +
+                  '</div></td></tr>';
+              }).join('') + '</tbody></table></div>' : '<div class="empty">No credit notes issued to your Service Centre yet.</div>') +
+            '</div>';
+        }
+
+        body.innerHTML = note + kpis + tabsHtml + contentHtml;
+        body.querySelectorAll('[data-citab]').forEach(function (t) {
+          t.onclick = function () { curTab = t.dataset.citab; load(); };
         });
-        body.querySelectorAll('[data-ci-pdf]').forEach(function (b) {
-          b.onclick = function () {
-            Api.download('/api/v1/sales/' + b.dataset.ciPdf + '/pdf', null, (b.dataset.no || 'invoice') + '.pdf')
-              .then(function () { toast('Tax Invoice PDF downloaded', 'success'); })
-              .catch(function (e) { toast(e.message, 'error'); });
+
+        if (curTab === 'invoices') {
+          body.querySelector('#ci-go').onclick = function () {
+            fSearch = body.querySelector('#ci-q').value.trim();
+            fStatus = body.querySelector('#ci-st').value;
+            load();
           };
-        });
+          body.querySelector('#ci-reset').onclick = function () { fSearch = ''; fStatus = ''; load(); };
+          body.querySelectorAll('[data-ci-view]').forEach(function (b) {
+            b.onclick = function () { openSalesDetailModal(Number(b.dataset.ciView), { readOnly: true }); };
+          });
+          body.querySelectorAll('[data-ci-pdf]').forEach(function (b) {
+            b.onclick = function () {
+              Api.download('/api/v1/sales/' + b.dataset.ciPdf + '/pdf', null, (b.dataset.no || 'invoice') + '.pdf')
+                .then(function () { toast('Tax Invoice PDF downloaded', 'success'); })
+                .catch(function (e) { toast(e.message, 'error'); });
+            };
+          });
+        } else {
+          body.querySelector('#cicn-go').onclick = function () {
+            cnSearch = body.querySelector('#cicn-q').value.trim();
+            cnStatus = body.querySelector('#cicn-st').value;
+            load();
+          };
+          body.querySelector('#cicn-reset').onclick = function () { cnSearch = ''; cnStatus = ''; load(); };
+          body.querySelectorAll('[data-cicn-view]').forEach(function (b) {
+            b.onclick = function () { openCreditNoteDetailModal(Number(b.dataset.cicnView), { readOnly: true }); };
+          });
+          body.querySelectorAll('[data-cicn-pdf]').forEach(function (b) {
+            b.onclick = function () {
+              Api.download('/api/v1/credit-notes/' + b.dataset.cicnPdf + '/pdf', null, (b.dataset.no || 'credit-note') + '.pdf')
+                .then(function () { toast('Credit Note PDF downloaded', 'success'); })
+                .catch(function (e) { toast(e.message, 'error'); });
+            };
+          });
+        }
       } catch (e) {
         showAlert(body, e.message || 'Unable to load invoices.', 'error');
       }

@@ -222,10 +222,8 @@ test('PIN auto-routing assigns complaints directly to centre, centre manager com
     assert.ok(createdPay);
     assert.equal(createdPay.amount, 180);
     assert.equal(createdPay.gross_amount, 180);
-    assert.equal(createdPay.technician_id, sureshUser.id);
-    assert.equal(createdPay.technician_deduction, 0);
+    assert.equal(createdPay.spare_part_deduction, 0);
     assert.equal(createdPay.net_centre_amount, 180);
-    assert.equal(createdPay.tech_payout_status, 'pending');
 
     // Outside PIN complaint (map 414201 to Ahilyanagar as outside -> Rs.300 gross, 0 deduction, Rs.300 net)
     const addOutPin = await apiJson(baseUrl, `/api/v1/centres/${regLocal.body.centre_id}/pins`, {
@@ -288,9 +286,8 @@ test('PIN auto-routing assigns complaints directly to centre, centre manager com
     });
     const outPay = db.payments.find((p) => p.complaint_id === regOutside.body.id)!;
     assert.equal(outPay.gross_amount, 300);
-    assert.equal(outPay.technician_deduction, 0);
+    assert.equal(outPay.spare_part_deduction, 0);
     assert.equal(outPay.net_centre_amount, 300);
-    assert.equal(outPay.tech_payout_status, 'pending');
 
     // 3. Closure WITHOUT assigned technician (direct centre walk-in service report + owner override) -> 0 deduction, 'na'
     const regNoTech = await apiJson(baseUrl, '/api/v1/public/complaint/register', {
@@ -345,9 +342,8 @@ test('PIN auto-routing assigns complaints directly to centre, centre manager com
     assert.equal(closeOverride.status, 200);
     const noTechPay = db.payments.find((p) => p.complaint_id === regNoTech.body.id)!;
     assert.equal(noTechPay.gross_amount, 180);
-    assert.equal(noTechPay.technician_deduction, 0);
+    assert.equal(noTechPay.spare_part_deduction, 0);
     assert.equal(noTechPay.net_centre_amount, 180);
-    assert.equal(noTechPay.tech_payout_status, 'na');
 
     // 4. Approve outPay
     const approveOut = await apiJson(baseUrl, `/api/v1/payments/${outPay.id}/approve`, {
