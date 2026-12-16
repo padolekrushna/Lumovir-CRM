@@ -11,7 +11,7 @@ import {
 } from './logic.js';
 import { isSupabaseConfigured, isSupabaseNetworkError } from './db/supabase.js';
 import { buildSnapshotPayload } from './db/supabaseSync.js';
-import { db, seedDemoData } from './store.js';
+import { db, nextId, seedDemoData } from './store.js';
 
 async function withServer(fn: (baseUrl: string) => Promise<void>) {
   seedDemoData();
@@ -384,4 +384,196 @@ test('Unmapped complaint requires Target Time & Fee update before assigning Serv
     assert.ok(tracked.body.events.some((ev: any) => ev.step === 'Centre Assigned'));
   });
 });
+
+test('Owner to Service Centre live sync: older unmapped assignment surfaces at top, cross-centre reassign resets to New Complaints, stock/replacement/settlement/deactivation reflect immediately', async () => {
+  await withServer(async (baseUrl) => {
+    const ownerToken = await loginStaff(baseUrl, 'owner', 'LUM-OWN-001', 'Owner@Lumovir2026');
+    const sc1Token = await loginStaff(baseUrl, 'centre_admin', 'LUM-SC-001', 'AhilyaSC@2026');
+    const sc2Token = await loginStaff(baseUrl, 'centre_admin', 'LUM-SC-002', 'PuneSC@2026');
+    const ownerAuth = { Authorization: `Bearer ${ownerToken}` };
+    const sc1Auth = { Authorization: `Bearer ${sc1Token}` };
+    const sc2Auth = { Authorization: `Bearer ${sc2Token}` };
+
+    // Seed 35 newer closed complaints on Centre 1 so pagination/sorting would hide older tickets if broken
+    const templateComp = db.complaints[0];
+    for (let i = 0; i < 35; i++) {
+      const id = nextId('complaints');
+      db.complaints.push({
+        ...templateComp,
+        id,
+        complaint_no: `LUM-CMP-2027-90${String(i).padStart(3, '0')}`,
+        centre_id: 1,
+        technician_id: null,
+        status: 'closed',
+        created_at: '2026-12-12T10:00:00.000Z',
+        closed_at: '2026-12-12T15:00:00.000Z',
+      });
+    }
+
+    // Check /auth/me includes live centre_name
+    const sc1Me = await apiJson(baseUrl, '/api/v1/auth/me', { headers: sc1Auth });
+    assert.equal(sc1Me.status, 200);
+    assert.ok(sc1Me.body.centre_name);
+
+    const sc1DashBefore = await apiJson(baseUrl, '/api/v1/centre/dashboard', { headers: sc1Auth });
+    assert.equal(sc1DashBefore.status, 200);
+
+    // 1. Register an unmapped complaint with an OLDER created_at timestamp than the 35 closed ones
+    const unusedSerial = db.serials.find((s) => !db.complaints.some((c) => c.serial_id === s.id));
+    assert.ok(unusedSerial);
+    const reg = await apiJson(baseUrl, '/api/v1/public/complaint/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        serial_no: unusedSerial.serial_no,
+        customer_name: 'Older Unmapped Customer',
+        mobile: '9800011223',
+        service_address: 'Remote Hamlet',
+        city: 'Parner',
+        district: 'Ahilyanagar',
+        state: 'Maharashtra',
+        pin_code: '414999',
+        dealer_name: 'Rural Store',
+        dealer_location: 'Parner',
+        purchase_date: '2026-11-10',
+        problem_text: 'Motor stalled',
+      }),
+    });
+    assert.equal(reg.status, 200);
+    const cid = reg.body.id;
+    const compRecord = db.complaints.find((c) => c.id === cid)!;
+    compRecord.created_at = '2026-12-01T08:00:00.000Z';
+
+    // Owner Step 1 & Step 2 -> Assign Unmapped Complaint to Centre 1
+    const slaRes = await apiJson(baseUrl, `/api/v1/complaints/${cid}/sla`, {
+      method: 'POST',
+      headers: ownerAuth,
+      body: JSON.stringify({ distance_band: 'outside', sla_hours: 72 }),
+    });
+    assert.equal(slaRes.status, 200);
+
+    const assignRes = await apiJson(baseUrl, `/api/v1/complaints/${cid}/reassign`, {
+      method: 'POST',
+      headers: ownerAuth,
+      body: JSON.stringify({ centre_id: 1 }),
+    });
+    assert.equal(assignRes.status, 200);
+    assert.equal(assignRes.body.centre_id, 1);
+    assert.equal(assignRes.body.status, 'centre_assigned');
+
+    // Service Centre 1 immediately sees incremented new_complaints, pending_complaints, unassigned_jobs, AND sees it at page 1 top
+    const sc1DashAfter = await apiJson(baseUrl, '/api/v1/centre/dashboard', { headers: sc1Auth });
+    assert.equal(sc1DashAfter.body.new_complaints, sc1DashBefore.body.new_complaints + 1);
+    assert.equal(sc1DashAfter.body.pending_complaints, sc1DashBefore.body.pending_complaints + 1);
+    assert.equal(sc1DashAfter.body.unassigned_jobs, sc1DashBefore.body.unassigned_jobs + 1);
+
+    const sc1NewList = await apiJson(baseUrl, '/api/v1/centre/complaints?status=centre_assigned&page_size=20', {
+      headers: sc1Auth,
+    });
+    assert.equal(sc1NewList.status, 200);
+    assert.ok(sc1NewList.body.items.some((x: any) => x.id === cid));
+
+    const sc1TopList = await apiJson(baseUrl, '/api/v1/centre/complaints?page_size=20', {
+      headers: sc1Auth,
+    });
+    assert.equal(sc1TopList.status, 200);
+    assert.equal(sc1TopList.body.items[0].id, cid);
+
+    // 2. Centre 1 assigns a technician -> Owner reassigns complaint across centres to Centre 2
+    const tech1 = db.staffUsers.find((u) => u.centre_id === 1 && u.role === 'technician')!;
+    const assignTech = await apiJson(baseUrl, `/api/v1/centre/complaints/${cid}/assign-technician`, {
+      method: 'POST',
+      headers: sc1Auth,
+      body: JSON.stringify({ technician_id: tech1.id }),
+    });
+    assert.equal(assignTech.status, 200);
+    assert.equal(assignTech.body.status, 'technician_assigned');
+
+    const sc2DashBefore = await apiJson(baseUrl, '/api/v1/centre/dashboard', { headers: sc2Auth });
+    const crossReassign = await apiJson(baseUrl, `/api/v1/complaints/${cid}/reassign`, {
+      method: 'POST',
+      headers: ownerAuth,
+      body: JSON.stringify({ centre_id: 2 }),
+    });
+    assert.equal(crossReassign.status, 200);
+    assert.equal(crossReassign.body.centre_id, 2);
+    assert.equal(crossReassign.body.technician_id, null);
+    assert.equal(crossReassign.body.status, 'centre_assigned');
+
+    const sc1AfterMove = await apiJson(baseUrl, '/api/v1/centre/complaints?page_size=100', { headers: sc1Auth });
+    assert.equal(sc1AfterMove.body.items.some((x: any) => x.id === cid), false);
+
+    const sc2DashAfter = await apiJson(baseUrl, '/api/v1/centre/dashboard', { headers: sc2Auth });
+    assert.equal(sc2DashAfter.body.new_complaints, sc2DashBefore.body.new_complaints + 1);
+    const sc2NewList = await apiJson(baseUrl, '/api/v1/centre/complaints?status=centre_assigned', {
+      headers: sc2Auth,
+    });
+    assert.ok(sc2NewList.body.items.some((x: any) => x.id === cid));
+
+    // 3. Centre 1 Stock Request -> Owner Fulfill -> Centre 1 Stock & Dashboard immediately reflect Good qty
+    const part = db.parts[0];
+    const whPart = db.warehouseStock.find((w) => w.part_id === part.id)!;
+    whPart.good_qty += 20;
+    const sc1GoodBefore = db.centreStock.find((cs) => cs.centre_id === 1 && cs.part_id === part.id)!.good_qty;
+    const stockReqRes = await apiJson(baseUrl, '/api/v1/centre/stock/request', {
+      method: 'POST',
+      headers: sc1Auth,
+      body: JSON.stringify({ part_id: part.id, qty: 4 }),
+    });
+    assert.equal(stockReqRes.status, 200);
+
+    const fulfillRes = await apiJson(baseUrl, `/api/v1/stock/requests/${stockReqRes.body.id}/fulfill`, {
+      method: 'POST',
+      headers: ownerAuth,
+      body: JSON.stringify({ qty: 4 }),
+    });
+    assert.equal(fulfillRes.status, 200);
+
+    const sc1StockCheck = await apiJson(baseUrl, '/api/v1/stock/centre/1', { headers: sc1Auth });
+    const updatedPartRow = sc1StockCheck.body.items.find((x: any) => x.part_id === part.id);
+    assert.equal(updatedPartRow.good_qty, sc1GoodBefore + 4);
+
+    // 4. Centre 2 Replacement Request -> Owner Approves -> Centre 2 Dashboard & Complaint reflect issued
+    const repReq = await apiJson(baseUrl, '/api/v1/centre/replacements', {
+      method: 'POST',
+      headers: sc2Auth,
+      body: JSON.stringify({
+        complaint_id: cid,
+        old_serial_no: unusedSerial.serial_no,
+        reason: 'Armature burnt completely',
+        inspection: 'Checked at workshop',
+      }),
+    });
+    assert.equal(repReq.status, 200);
+    const repId = repReq.body.id;
+
+    const batchGen = await apiJson(baseUrl, '/api/v1/serials/generate', {
+      method: 'POST',
+      headers: ownerAuth,
+      body: JSON.stringify({ model_id: unusedSerial.model_id, quantity: 2 }),
+    });
+    assert.equal(batchGen.status, 200);
+    const repApprove = await apiJson(baseUrl, `/api/v1/replacements/${repId}/approve`, {
+      method: 'POST',
+      headers: ownerAuth,
+      body: JSON.stringify({ new_serial_no: batchGen.body.serials[0] }),
+    });
+    assert.equal(repApprove.status, 200);
+
+    const sc2DashRep = await apiJson(baseUrl, '/api/v1/centre/dashboard', { headers: sc2Auth });
+    assert.ok(sc2DashRep.body.replacement_issued >= 1);
+    const sc2CompDetail = await apiJson(baseUrl, `/api/v1/complaints/${cid}`, { headers: sc2Auth });
+    assert.equal(sc2CompDetail.body.replacement.status, 'issued');
+
+    // 5. Owner deactivates a centre -> open complaints on that centre return to Owner unassigned queue
+    const deactRes = await apiJson(baseUrl, '/api/v1/centres/2', {
+      method: 'PUT',
+      headers: ownerAuth,
+      body: JSON.stringify({ active: false }),
+    });
+    assert.equal(deactRes.status, 200);
+    const unassignedOwner = await apiJson(baseUrl, '/api/v1/complaints/unassigned', { headers: ownerAuth });
+    assert.ok(unassignedOwner.body.items.some((x: any) => x.id === cid));
+  });
+});
+
 

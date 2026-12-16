@@ -44,7 +44,7 @@
 
     var res;
     try {
-      res = await fetch(base() + path, Object.assign({}, opts, { headers: headers }));
+      res = await fetch(base() + path, Object.assign({ cache: 'no-store' }, opts, { headers: headers }));
     } catch (e) {
       throw new ApiError(0, 'Unable to connect to the LUMOVIR server. Please retry.');
     }

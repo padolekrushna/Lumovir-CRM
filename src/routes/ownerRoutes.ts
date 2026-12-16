@@ -1390,6 +1390,28 @@ ownerRouter.put('/centres/:cid', ownerOnly, (req: AuthRequest, res) => {
       actorName: req.user!.name,
       actorRole: req.user!.role,
     });
+    if (!c.active) {
+      for (const comp of db.complaints) {
+        if (
+          comp.centre_id === c.id &&
+          (comp.status === 'centre_assigned' ||
+            comp.status === 'technician_assigned' ||
+            comp.status === 'reopened')
+        ) {
+          comp.centre_id = null;
+          comp.technician_id = null;
+          comp.status = 'registered';
+          db.complaintEvents.push({
+            id: nextId('complaint_events'),
+            complaint_id: comp.id,
+            step: 'Registered',
+            note: `Service centre ${c.name} deactivated — returned to Unassigned Queue`,
+            actor_name: req.user!.name,
+            created_at: nowIso(),
+          });
+        }
+      }
+    }
   }
   logActivity(req.user!.name, req.user!.role, `Updated service centre ${c.name}`, 'centre', c.id);
   res.json(c);
@@ -1936,8 +1958,14 @@ ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res)
       return;
     }
     c.centre_id = nextCid;
-    if (old !== nextCid) c.technician_id = null;
-    if (c.status === 'registered') c.status = 'centre_assigned';
+    if (old !== nextCid) {
+      c.technician_id = null;
+      if (c.status !== 'closed' && c.status !== 'cancelled') {
+        c.status = 'centre_assigned';
+      }
+    } else if (c.status === 'registered') {
+      c.status = 'centre_assigned';
+    }
     if (req.body?.distance_band) {
       c.distance_band = req.body.distance_band;
       c.sla_hours = slaHoursForBand(c.distance_band);

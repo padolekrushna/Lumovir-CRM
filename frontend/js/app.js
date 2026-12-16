@@ -1627,7 +1627,7 @@
     async function loadList(silent) {
       try {
       var endpoint = ws.role === 'centre_admin' ? '/api/v1/centre/complaints' : '/api/v1/complaints';
-      var q = { page_size: 100 };
+      var q = { page_size: 200 };
       if (curStatus) q.status = curStatus;
       if (curCentre && isOwner) q.centre_id = curCentre;
       if (curProd) q.product_id = curProd;
@@ -3431,7 +3431,7 @@
     var reqNewBtn = document.getElementById('rep-new');
     if (reqNewBtn) reqNewBtn.onclick = async function () {
       try {
-        var comps = Api.itemsOf(await Api.get('/api/v1/centre/complaints', { page_size: 50 })).items
+        var comps = Api.itemsOf(await Api.get('/api/v1/centre/complaints', { page_size: 200 })).items
           .filter(function (c) { return c.status !== 'closed' && c.status !== 'cancelled' && c.serial_no; });
         if (!comps.length) { toast('No open branch complaints with serial numbers available.', 'error'); return; }
         var m = openModal('Request Unit Replacement',
@@ -4611,7 +4611,7 @@
     var queueFilter = 'all';
     async function load(silent) {
       try {
-      var [d, cRes] = await Promise.all([Api.get('/api/v1/centre/dashboard'), Api.get('/api/v1/centre/complaints', { page_size: 50 })]);
+      var [d, cRes] = await Promise.all([Api.get('/api/v1/centre/dashboard'), Api.get('/api/v1/centre/complaints', { page_size: 200 })]);
       var allComps = Api.itemsOf(cRes).items;
       var r = d.rating || {};
       var ps = d.payout_summary || { pending_amount: 0, paid_amount: 0, pending_count: d.pending_payments || 0, approved_count: 0, paid_count: 0 };
@@ -4833,6 +4833,15 @@
           qb.innerHTML = '<tr><td colspan="6"><div class="empty small">No complaints in this view.</div></td></tr>';
           return;
         }
+        filtered.sort(function (a, b) {
+          var aClosed = (a.status === 'closed' || a.status === 'cancelled') ? 1 : 0;
+          var bClosed = (b.status === 'closed' || b.status === 'cancelled') ? 1 : 0;
+          if (aClosed !== bClosed) return aClosed - bClosed;
+          var aNew = (a.status === 'centre_assigned' || a.status === 'registered' || !a.technician_id) ? 0 : 1;
+          var bNew = (b.status === 'centre_assigned' || b.status === 'registered' || !b.technician_id) ? 0 : 1;
+          if (aNew !== bNew) return aNew - bNew;
+          return 0;
+        });
         qb.innerHTML = filtered.slice(0, 30).map(function (c) {
           var actLbl = c.status === 'closed' || c.status === 'cancelled'
             ? 'View'
@@ -7040,6 +7049,23 @@
     if (!Api.getToken() || !u || (u.role !== 'owner' && u.role !== 'centre_admin')) {
       location.hash = '#/staff-login';
       return renderStaffLogin();
+    }
+    if (!STATE.lastMeCheck || (Date.now() - STATE.lastMeCheck) > 4000) {
+      STATE.lastMeCheck = Date.now();
+      try {
+        var me = await Api.get('/api/v1/auth/me');
+        if (me && me.role) {
+          Api.setSession(Api.getToken(), me);
+          u = me;
+        }
+      } catch (meErr) {
+        if (meErr && (meErr.status === 401 || meErr.status === 403)) {
+          Api.clearSession();
+          toast(meErr.message || 'Session expired. Please sign in again.', 'error');
+          location.hash = '#/staff-login';
+          return renderStaffLogin();
+        }
+      }
     }
     if (path === '#/app' || path === '#/app/tech-jobs' || path === '#/app/care') {
       location.hash = roleHome(u.role);

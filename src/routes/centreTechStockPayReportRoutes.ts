@@ -14,6 +14,7 @@ import {
   assignPinsToCentre,
   centreRating,
   centreReturnDefectiveToOwner,
+  complaintCentreArrivalTime,
   computeCentrePaymentSummaries,
   computeSparePartDeductionForComplaint,
   createModelSparePart,
@@ -225,7 +226,9 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
   res.json({
     centre_id: cid,
     centre_name: centre?.name || null,
-    new_complaints: openComps.filter((c) => c.status === 'centre_assigned').length,
+    new_complaints: openComps.filter(
+      (c) => c.status === 'centre_assigned' || c.status === 'registered'
+    ).length,
     pending_complaints: openComps.length,
     unassigned_jobs: unassignedJobs,
     overdue_sla: overdueSla,
@@ -367,6 +370,8 @@ centreRouter.get('/complaints', centreOnly, (req: AuthRequest, res) => {
   if (req.query.status) {
     if (req.query.status === 'pending') {
       rows = rows.filter((c) => OPEN_STATUSES.includes(c.status));
+    } else if (req.query.status === 'centre_assigned') {
+      rows = rows.filter((c) => c.status === 'centre_assigned' || c.status === 'registered');
     } else {
       rows = rows.filter((c) => c.status === String(req.query.status));
     }
@@ -406,7 +411,13 @@ centreRouter.get('/complaints', centreOnly, (req: AuthRequest, res) => {
       rows = rows.filter((c) => c.created_at <= toIso);
     }
   }
-  rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  rows.sort((a, b) => {
+    const aOpen = OPEN_STATUSES.includes(a.status) ? 0 : 1;
+    const bOpen = OPEN_STATUSES.includes(b.status) ? 0 : 1;
+    if (aOpen !== bOpen) return aOpen - bOpen;
+    const cmp = complaintCentreArrivalTime(b).localeCompare(complaintCentreArrivalTime(a));
+    return cmp !== 0 ? cmp : b.id - a.id;
+  });
   res.json(
     paginate(
       rows.map(enrichComplaint),

@@ -58,6 +58,20 @@ export const OPEN_STATUSES = [
   'reopened',
 ];
 
+export function complaintCentreArrivalTime(c: Complaint): string {
+  let latest = c.created_at || '';
+  for (const ev of db.complaintEvents) {
+    if (
+      ev.complaint_id === c.id &&
+      (ev.step === 'Centre Assigned' || ev.step === 'Reopened') &&
+      ev.created_at > latest
+    ) {
+      latest = ev.created_at;
+    }
+  }
+  return latest;
+}
+
 export class HttpError extends Error {
   status: number;
   payload: Record<string, unknown>;
@@ -2154,7 +2168,10 @@ export function syncComplaintsByPinRouting(params?: {
           c.technician_id = null;
         }
         c.centre_id = mapping.centre_id;
-        if (c.status === 'registered' || (changedCentre && c.status === 'technician_assigned')) {
+        if (
+          c.status === 'registered' ||
+          (changedCentre && c.status !== 'closed' && c.status !== 'cancelled')
+        ) {
           c.status = 'centre_assigned';
         }
         c.distance_band = band;
