@@ -774,10 +774,10 @@ td .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .btn-link { background: none; border: 0; padding: 0; margin: 0; color: var(--navy); font-weight: 700; font-size: inherit; font-family: inherit; cursor: pointer; text-align: left; text-decoration: underline; text-underline-offset: 2px; }
 .btn-link:hover { color: var(--navy-dark); }
 
-/* ---------- Guided 5-Step Service Centre Repair Stepper ---------- */
+/* ---------- Guided 6-Step Service Centre Repair Stepper ---------- */
 .step-bar {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   gap: 8px;
   margin-bottom: 14px;
 }
@@ -814,6 +814,7 @@ td .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
 @media (max-width: 960px) {
   .crm-hero, .login-split, .panel-row { grid-template-columns: 1fr; }
   .grid.cols-3, .grid.cols-4, .stat-grid, .rating-pillars, .lifecycle-grid { grid-template-columns: repeat(2, 1fr); }
+  .step-bar { grid-template-columns: repeat(3, 1fr); }
   .lifecycle-item { border-bottom: 1px solid var(--line); }
   .sidebar { width: 224px; }
   .pub-header-inner { gap: 16px; padding: 0 16px; }

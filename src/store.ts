@@ -242,6 +242,7 @@ export interface Complaint {
   pin_code: string | null;
   service_address?: string | null;
   no_spare_reason?: string | null;
+  replacement_decision?: 'needed' | 'not_needed' | null;
   created_at: string;
   closed_at: string | null;
   delay_reason: string | null;
@@ -1310,6 +1311,19 @@ export function enrichComplaint(c: Complaint) {
         part_code: part?.code || null,
       };
     });
+  const replacements = db.replacements
+    .filter((r) => r.complaint_id === c.id)
+    .sort((a, b) => b.id - a.id)
+    .map((r) => {
+      const oldS = db.serials.find((s) => s.id === r.old_serial_id);
+      const newS = r.new_serial_id ? db.serials.find((s) => s.id === r.new_serial_id) : null;
+      return {
+        ...r,
+        old_serial_no: oldS?.serial_no || null,
+        new_serial_no: newS?.serial_no || null,
+      };
+    });
+  const latestReplacement = replacements[0] || null;
 
   const { happy_code_hash: _hidden, ...rest } = c;
   const nowMs = Date.now();
@@ -1332,6 +1346,9 @@ export function enrichComplaint(c: Complaint) {
         .join(', ') ||
       null,
     no_spare_reason: c.no_spare_reason || null,
+    replacement_decision: c.replacement_decision ?? null,
+    replacement: latestReplacement,
+    replacements,
     serial_no: serial?.serial_no || null,
     product_id: product?.id || null,
     product_code: product?.code || null,

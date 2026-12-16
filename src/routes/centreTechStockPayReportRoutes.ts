@@ -17,6 +17,7 @@ import {
   computeCentrePaymentSummaries,
   computeSparePartDeductionForComplaint,
   createModelSparePart,
+  createPaymentOnClosure,
   deletePinFromCentre,
   generateHappyCodeFor,
   getCentrePaymentHistory,
@@ -83,6 +84,9 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
   ).length;
   const centre = db.centres.find((ce) => ce.id === cid) || null;
   const rating = centreRating(cid);
+  const paySum = computeCentrePaymentSummaries(cid);
+  const branchCompIds = new Set(comps.map((c) => c.id));
+  const branchReplacements = db.replacements.filter((r) => branchCompIds.has(r.complaint_id));
 
   const branchPayments = db.payments.filter((p) => p.centre_id === cid);
   const compById = new Map(db.complaints.map((c) => [c.id, c]));
@@ -107,6 +111,9 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
     technician_deduction_total: 0,
     net_centre_total: netTotal,
     total_amount: netTotal,
+    defective_stock_value: paySum.defective_stock_value,
+    centre_balance: paySum.centre_balance,
+    total_centre_balance: paySum.total_centre_balance,
     tech_pending_amount: branchPayments
       .filter((p) => p.technician_id && p.tech_payout_status === 'pending')
       .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
@@ -218,10 +225,17 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
   res.json({
     centre_id: cid,
     centre_name: centre?.name || null,
+    new_complaints: openComps.filter((c) => c.status === 'centre_assigned').length,
     pending_complaints: openComps.length,
     unassigned_jobs: unassignedJobs,
     overdue_sla: overdueSla,
     closed_complaints: comps.filter((c) => c.status === 'closed').length,
+    replacement_requests: branchReplacements.length,
+    replacement_pending: branchReplacements.filter((r) => r.status === 'requested').length,
+    replacement_issued: branchReplacements.filter((r) => r.status === 'issued').length,
+    defective_stock_value: paySum.defective_stock_value,
+    centre_balance: paySum.centre_balance,
+    total_centre_balance: paySum.total_centre_balance,
     technicians: branchTechs.filter((t) => !t.is_blocked).length,
     technician_workload: branchTechs,
     pending_payments: payoutSummary.pending_count,
@@ -647,6 +661,47 @@ centreRouter.post('/complaints/:cid/no-spare', centreOnly, (req: AuthRequest, re
   res.json({ ok: true, complaint: enrichComplaint(c) });
 });
 
+centreRouter.post('/complaints/:cid/replacement-decision', centreOnly, (req: AuthRequest, res) => {
+  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+  if (!c) {
+    res.status(404).json({ detail: 'Complaint not found' });
+    return;
+  }
+  const err = assertCentreAccess(req.user!, c.centre_id);
+  if (err) {
+    res.status(403).json({ detail: err });
+    return;
+  }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}` });
+    return;
+  }
+  if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
+    res.status(409).json({ detail: 'Mark site visit In Progress (Step 2) before Unit Replacement check' });
+    return;
+  }
+  const needed = Boolean(req.body?.needed);
+  c.replacement_decision = needed ? 'needed' : 'not_needed';
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: c.id,
+    step: 'Replacement Check',
+    note: needed
+      ? 'Full unit replacement needed — proceed to replacement request'
+      : 'No unit replacement needed — proceed to Spares & Defective check (Step 4)',
+    actor_name: req.user!.name,
+    created_at: nowIso(),
+  });
+  logActivity(
+    req.user!.name,
+    req.user!.role,
+    `Replacement decision for ${c.complaint_no}: ${c.replacement_decision}`,
+    'complaint',
+    c.id
+  );
+  res.json({ ok: true, complaint: enrichComplaint(c) });
+});
+
 centreRouter.post('/complaints/:cid/service-report', centreOnly, (req: AuthRequest, res, next) => {
   try {
     const c = db.complaints.find((x) => x.id === Number(req.params.cid));
@@ -674,9 +729,12 @@ centreRouter.post('/complaints/:cid/service-report', centreOnly, (req: AuthReque
     const hasNoSpareConfirmation = Boolean(
       c.no_spare_reason || (b.no_spare_reason && String(b.no_spare_reason).trim())
     );
-    if (!hasSpares && !hasNoSpareConfirmation) {
+    const hasIssuedReplacement = db.replacements.some(
+      (r) => r.complaint_id === c.id && r.status === 'issued'
+    );
+    if (!hasSpares && !hasNoSpareConfirmation && !hasIssuedReplacement) {
       res.status(409).json({
-        detail: 'Log spare part usage or confirm "No Spare Part Replaced" in Step 3 before Service Report',
+        detail: 'Complete Step 3/4 (Spares & Defective check or approved unit replacement) before Service Report',
       });
       return;
     }
@@ -753,7 +811,7 @@ centreRouter.post('/complaints/:cid/happy-code', centreOnly, (req: AuthRequest, 
     }
     if (c.status !== 'service_completed') {
       res.status(409).json({
-        detail: 'Submit the Service Report (Step 4) before verifying the 6-digit Happy Code',
+        detail: 'Submit the Service Report (Step 5) before verifying the 6-digit Happy Code',
       });
       return;
     }
@@ -763,6 +821,56 @@ centreRouter.post('/complaints/:cid/happy-code', centreOnly, (req: AuthRequest, 
   } catch (err) {
     next(err);
   }
+});
+
+centreRouter.post('/complaints/:cid/happy-code/override', centreOnly, (req: AuthRequest, res) => {
+  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+  if (!c) {
+    res.status(404).json({ detail: 'Complaint not found' });
+    return;
+  }
+  const err = assertCentreAccess(req.user!, c.centre_id);
+  if (err) {
+    res.status(403).json({ detail: err });
+    return;
+  }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}` });
+    return;
+  }
+  if (c.status !== 'service_completed') {
+    res.status(409).json({
+      detail: 'Submit the Service Report (Step 5) before closing the complaint',
+    });
+    return;
+  }
+  const reason = String(req.body?.reason || '').trim() || 'Direct closure without Happy Code by Service Centre';
+  c.status = 'closed';
+  c.closed_at = nowIso();
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: c.id,
+    step: 'Closed',
+    note: `Direct close without Happy Code: ${reason}`,
+    actor_name: req.user!.name,
+    created_at: nowIso(),
+  });
+  const payment = createPaymentOnClosure(c);
+  notifyCustomer(
+    c,
+    'Closed',
+    `Your complaint ${c.complaint_no} is closed. Thank you for choosing LUMOVIR.`
+  );
+  logActivity(
+    req.user!.name,
+    req.user!.role,
+    `Complaint ${c.complaint_no} closed directly without Happy Code (${reason})`,
+    'complaint',
+    c.id,
+    null,
+    reason
+  );
+  res.json({ complaint: enrichComplaint(c), payment, closed: true });
 });
 
 centreRouter.post('/complaints/:cid/happy-code/reset', centreOnly, (req: AuthRequest, res) => {
@@ -973,6 +1081,7 @@ centreRouter.post('/replacements', centreOnly, upload.any(), (req: AuthRequest, 
     decided_by: null,
     created_at: nowIso(),
   };
+  c.replacement_decision = 'needed';
   db.replacements.push(r);
   db.alerts.push({
     id: nextId('alerts'),

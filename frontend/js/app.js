@@ -22,6 +22,14 @@
     invTab: 'catalog',
     centreDetailId: null
   };
+  var replacementPollTimer = null;
+  var complaintModalPollTimer = null;
+  function clearReplacementPoll() {
+    if (replacementPollTimer) { clearInterval(replacementPollTimer); replacementPollTimer = null; }
+  }
+  function clearComplaintModalPoll() {
+    if (complaintModalPollTimer) { clearInterval(complaintModalPollTimer); complaintModalPollTimer = null; }
+  }
 
   function esc(v) {
     if (v === null || v === undefined) return '';
@@ -391,7 +399,7 @@
     }
   });
 
-  function closeModal() { modalRoot.innerHTML = ''; }
+  function closeModal() { clearComplaintModalPoll(); modalRoot.innerHTML = ''; }
   function openModal(title, bodyHtml, wide) {
     modalRoot.innerHTML =
       '<div class="modal-backdrop" role="dialog" aria-modal="true">' +
@@ -528,7 +536,7 @@
       links.push({ h: '#/app/sales', t: 'Sales & Credit Notes' });
       links.push({ h: '#/app/centres', t: 'Centres, PINs & Dealers' });
       links.push({ h: '#/app/users', t: 'Staff & Technicians' });
-      links.push({ h: '#/app/payments', t: 'Centre Payments' });
+      links.push({ h: '#/app/payments', t: 'Centre Balance' });
       links.push({ h: '#/app/reports', t: 'Reports (12)' });
       links.push({ sec: 'Governance' });
       links.push({ h: '#/app/backups', t: 'Data Backups' });
@@ -541,7 +549,7 @@
       links.push({ h: '#/app/centre-techs', t: 'My Technicians' });
       links.push({ h: '#/app/stock', t: 'Centre Stock & Returns' });
       links.push({ h: '#/app/replacements', t: 'Replacement Requests' });
-      links.push({ h: '#/app/payments', t: 'Payouts & Statements' });
+      links.push({ h: '#/app/payments', t: 'Centre Balance & Statements' });
       links.push({ h: '#/app/centre-invoices', t: 'HQ Invoices & Credit Notes' });
     }
 
@@ -1353,14 +1361,18 @@
           }).join('') + '</svg>';
 
       var psSum = dash.purchase_sales || {};
+      var cp = dash.centre_payments || {};
+      var cpNet = cp.total_amount != null ? cp.total_amount : (cp.gross_total || 0);
+      var cpDef = cp.defective_stock_value || 0;
+      var cpTotBal = cp.total_centre_balance != null ? cp.total_centre_balance : (cpNet - cpDef);
       var cards = [
         { lbl: 'Warranty Registrations', val: dash.todays_warranty_registrations + ' / ' + dash.total_warranties, hint: 'Period / Total filtered', h: '#/app/warranties' },
         { lbl: 'New Complaints', val: dash.new_complaints, hint: 'Auto-routed by PIN to Centres', h: '#/app/complaints' },
         { lbl: 'Open at Centres', val: dash.pending_complaints, hint: 'Managed by Service Centres', h: '#/app/complaints?status=pending' },
         { lbl: 'Unmapped PIN Queue', val: dash.unassigned_complaints, hint: 'PINs needing Centre mapping', h: '#/app/complaints?status=unassigned' },
-        { lbl: 'Resolved by Centres', val: dash.closed_complaints, hint: 'Happy Code verified closures', h: '#/app/complaints?status=closed' },
+        { lbl: 'Resolved by Centres', val: dash.closed_complaints, hint: 'Happy Code / direct closures', h: '#/app/complaints?status=closed' },
         { lbl: 'Replacement Requests', val: dash.replacement_requests, hint: 'Awaiting Owner decision', h: '#/app/replacements' },
-        { lbl: 'Centre Payouts', val: 'Rs. ' + (dash.centre_payments.total_amount != null ? dash.centre_payments.total_amount : (dash.centre_payments.gross_total || 0)), hint: 'Paid Rs.' + (dash.centre_payments.paid_amount || 0) + ' · Due Rs.' + ((dash.centre_payments.pending_amount || 0) + (dash.centre_payments.approved_amount || 0)), h: '#/app/payments' },
+        { lbl: 'Total Centre Balance', val: 'Rs. ' + cpTotBal, hint: 'Payments Rs.' + cpNet + ' - Defective Stock Rs.' + cpDef + ' · Due Rs.' + ((cp.pending_amount || 0) + (cp.approved_amount || 0)), h: '#/app/payments' },
         { lbl: 'Warehouse / Centre Good', val: dash.warehouse_stock.good + ' / ' + dash.centre_stock.good, hint: 'Pending Def -> Owner: ' + (dash.total_defective_pending_owner != null ? dash.total_defective_pending_owner : dash.centre_stock.defective) + ' · Returned: ' + (dash.total_defective_returned_owner != null ? dash.total_defective_returned_owner : (dash.centre_stock.defective_returned_owner || 0)) + ' · WH Def: ' + dash.warehouse_stock.defective, h: '#/app/inventory' },
         { lbl: 'Purchases & Payables', val: 'Rs. ' + Math.round(Number(psSum.purchase_total || 0)).toLocaleString('en-IN'), hint: 'Bills: ' + (psSum.purchase_bills_count || 0) + ' · Debit Notes: ' + (psSum.debit_notes_count || 0) + ' · Paid Rs.' + Math.round(Number(psSum.purchase_paid || 0)).toLocaleString('en-IN') + ' · Due Rs.' + Math.round(Number(psSum.purchase_due || 0)).toLocaleString('en-IN'), h: '#/app/purchases' },
         { lbl: 'Sales & Receivables', val: 'Rs. ' + Math.round(Number(psSum.sales_total || 0)).toLocaleString('en-IN'), hint: 'Invoices: ' + (psSum.sales_invoices_count || 0) + ' · Credit Notes: ' + (psSum.credit_notes_count || 0) + ' · Recd Rs.' + Math.round(Number(psSum.sales_collected || 0)).toLocaleString('en-IN') + ' · Due Rs.' + Math.round(Number(psSum.sales_due || 0)).toLocaleString('en-IN'), h: '#/app/sales' }
@@ -1553,11 +1565,11 @@
       var centreTabs = !isOwner ? '<div class="tabs">' +
         [
           ['', 'All Branch Tickets'],
-          ['centre_assigned', '1. Arrived (Needs Tech)'],
+          ['centre_assigned', '1. New (Needs Tech)'],
           ['technician_assigned', '2. Tech Assigned'],
-          ['in_progress', '3. In Progress / Spares'],
-          ['service_completed', '4. Awaiting Happy Code'],
-          ['closed', '5. Closed']
+          ['in_progress', '3-4. Visit / Replacement / Spares'],
+          ['service_completed', '5-6. Ready to Close'],
+          ['closed', 'Closed']
         ].map(function (t) {
           return '<button type="button" class="' + (curStatus === t[0] ? 'active' : '') + '" data-cs-tab="' + t[0] + '">' + esc(t[1]) + '</button>';
         }).join('') + '</div>' : '';
@@ -1598,7 +1610,7 @@
         rows.map(function (c) {
           var btnLbl = isOwner
             ? (c.centre_id ? 'Inspect' : 'Assign Centre')
-            : (c.status === 'centre_assigned' ? 'Assign Tech' : c.status === 'service_completed' ? 'Verify Happy Code' : c.status === 'closed' ? 'View' : 'Update Repair');
+            : (c.status === 'centre_assigned' ? 'Assign Tech' : c.status === 'service_completed' ? 'Verify / Close' : c.status === 'closed' ? 'View' : 'Update Repair');
           var addrLine = c.service_address || [c.house, c.area, c.city].filter(Boolean).join(', ');
           var feeAmt = c.fee_amount || ((c.distance_band === 'outside' || c.distance_band === 'far') ? 300 : 180);
           var slaHrs = c.sla_hours || (feeAmt >= 300 ? 72 : 48);
@@ -1658,6 +1670,8 @@
     var ws = currentWorkspace();
     var role = ws.role;
     var activeStep = null;
+    var lastRepStatus = null;
+    clearComplaintModalPoll();
     var m = openModal('Complaint Detail', '<div class="loading"><div class="spinner"></div>Loading complaint workflow…</div>', true);
 
     async function renderDetail() {
@@ -1716,7 +1730,7 @@
         var partsUsedHtml = (c.part_usages || []).length
           ? c.part_usages.map(function (u) {
               var defTxt = u.defective_collected === false
-                ? 'No defective'
+                ? 'Not given to centre'
                 : (u.defective_submitted_to_centre === false ? 'Defective w/ Tech' : 'Defective at Centre');
               return '<div style="margin-bottom:4px">' + badge((u.part_code ? u.part_code + ' ' : '') + (u.part_name || '') + ' x' + u.qty + ' · ' + defTxt, u.defective_submitted_to_centre === false ? 'amber' : 'green') + '</div>';
             }).join('')
@@ -1724,18 +1738,46 @@
             ? badge('No spare replaced: ' + c.no_spare_reason, 'green')
             : '<span class="muted">None logged yet</span>');
 
+        var rep = c.replacement || null;
+        var repApproved = Boolean(rep && rep.status === 'issued');
+        var repPending = Boolean(rep && rep.status === 'requested');
+        var repRejected = Boolean(rep && rep.status === 'rejected');
+
         var isClosedOrCancelled = c.status === 'closed' || c.status === 'cancelled';
         var s1Done = Boolean(c.technician_id);
         var s2Done = ['in_progress', 'service_completed', 'closed'].indexOf(c.status) !== -1;
-        var s3Done = (c.part_usages || []).length > 0 || Boolean(c.no_spare_reason);
-        var s4Done = Boolean(c.service_report) || ['service_completed', 'closed'].indexOf(c.status) !== -1;
-        var s5Done = c.status === 'closed';
-        var maxUnlockedStep = !s1Done ? 1 : !s2Done ? 2 : !s3Done ? 3 : !s4Done ? 4 : 5;
+        var s3Done = repApproved || c.replacement_decision === 'not_needed' || (c.part_usages || []).length > 0 || Boolean(c.no_spare_reason);
+        var s4Done = repApproved || (c.part_usages || []).length > 0 || Boolean(c.no_spare_reason);
+        var s5Done = Boolean(c.service_report) || ['service_completed', 'closed'].indexOf(c.status) !== -1;
+        var s6Done = c.status === 'closed';
+        var maxUnlockedStep = !s1Done ? 1 : !s2Done ? 2 : !s3Done ? 3 : !s4Done ? 4 : !s5Done ? 5 : 6;
+
+        // If Owner just approved replacement while modal is open (or on initial open), jump directly to Step 5 (Service Report)
+        if (lastRepStatus === 'requested' && rep && rep.status === 'issued' && !s5Done) {
+          activeStep = 5;
+          toast('Unit Replacement Approved by Owner — jumped to Step 5 (Service Report)', 'success');
+          if (onDone) onDone();
+        }
+        lastRepStatus = rep ? rep.status : null;
 
         if (!activeStep && role === 'centre_admin' && !isClosedOrCancelled) {
           activeStep = maxUnlockedStep;
         }
         if (activeStep && activeStep > maxUnlockedStep) activeStep = maxUnlockedStep;
+
+        if (role === 'centre_admin' && !isClosedOrCancelled && repPending) {
+          if (!complaintModalPollTimer) {
+            complaintModalPollTimer = setInterval(function () {
+              if (!modalRoot || !modalRoot.innerHTML || !m.isConnected) {
+                clearComplaintModalPoll();
+                return;
+              }
+              renderDetail();
+            }, 5000);
+          }
+        } else {
+          clearComplaintModalPoll();
+        }
 
         var visitAddr = c.service_address || [c.house, c.area, c.city, c.taluka ? 'Taluka ' + c.taluka : '', c.district, c.state, c.pin_code].filter(Boolean).join(', ');
         var extraMedia = (c.media_urls || []).filter(function (u) {
@@ -1761,10 +1803,11 @@
               extraMedia.map(function (u, idx) { return renderMediaPreview(u, 'Fault Media ' + (idx + 1)); }).join('') +
               '</div>'
             : '') + '</dd>' +
+          (rep ? '<dt>Unit Replacement</dt><dd>' + statusBadge(rep.status) + (rep.new_serial_no ? ' · New Serial: <b class="mono" style="color:var(--green)">' + esc(rep.new_serial_no) + '</b>' : (rep.reason ? ' · ' + esc(rep.reason) : '')) + '</dd>' : '') +
           '<dt>Spares &amp; Defectives</dt><dd>' + partsUsedHtml + '</dd>' +
           (c.service_report ? '<dt>Service Report</dt><dd>' + esc(c.service_report.problem_found + ' -> ' + c.service_report.work_done) + (c.service_report.remarks ? ' (' + esc(c.service_report.remarks) + ')' : '') + '</dd>' : '') +
           (c.status === 'closed' || c.payment || (c.part_usages && c.part_usages.length)
-            ? '<dt>Centre Payout</dt><dd class="tnum"><b>Rs.' + esc(c.net_centre_payout != null ? c.net_centre_payout : c.fee_amount) + '</b> Net ' +
+            ? '<dt>Centre Balance</dt><dd class="tnum"><b>Rs.' + esc(c.net_centre_payout != null ? c.net_centre_payout : c.fee_amount) + '</b> Net ' +
               '(Gross Rs.' + esc(c.gross_payout != null ? c.gross_payout : c.fee_amount) +
               ((c.spare_part_deduction || 0) > 0 ? ' · Spare Part Ded: <b style="color:var(--amber)">-Rs.' + c.spare_part_deduction + '</b>' : ' · Zero spare deduction') +
               (c.payment ? ' · Status: ' + badge(c.payment.status, c.payment.status === 'paid' ? 'green' : 'amber') : '') + ')</dd>'
@@ -1776,20 +1819,21 @@
         if (role === 'centre_admin') {
           if (isClosedOrCancelled) {
             html += '<div class="alert-box success"><b>Repair Completed &amp; Closed.</b> ' +
-              (c.status === 'closed' ? 'Happy Code verified and centre payout generated (net after spare part deduction). Pending defective parts at Centre can be returned to Owner under <b>Centre Stock &amp; Returns</b>.' : 'Ticket cancelled.') +
+              (c.status === 'closed' ? 'Complaint closed and Centre Balance entry recorded. Pending defective parts at Centre can be returned to Owner under <b>Centre Stock &amp; Returns</b>.' : 'Ticket cancelled.') +
               '</div>';
           } else {
             var stepsDef = [
               { n: 1, lbl: 'Assign Tech', done: s1Done },
               { n: 2, lbl: 'Site Visit', done: s2Done },
-              { n: 3, lbl: 'Spares & Defective', done: s3Done },
-              { n: 4, lbl: 'Service Report', done: s4Done },
-              { n: 5, lbl: 'Happy Code Close', done: s5Done }
+              { n: 3, lbl: 'Unit Replacement', done: s3Done },
+              { n: 4, lbl: 'Spares & Defective', done: s4Done },
+              { n: 5, lbl: 'Service Report', done: s5Done },
+              { n: 6, lbl: 'Close / Happy Code', done: s6Done }
             ];
             html += '<div class="card" style="margin-bottom:0">' +
               '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">' +
-              '<h4 style="margin:0">Guided Service Centre Workflow (Sequential Lock Enforced)</h4>' +
-              '<span class="small muted">Complete current step to unlock next · previous steps editable</span></div>' +
+              '<h4 style="margin:0">Guided Service Centre Workflow (6 Steps)</h4>' +
+              '<span class="small muted">Complete current step to unlock next · approved replacements skip to Step 5</span></div>' +
               '<div class="step-bar">' +
               stepsDef.map(function (st) {
                 var isLocked = st.n > maxUnlockedStep;
@@ -1806,7 +1850,7 @@
           }
         } else {
           html += '<div class="card" style="background:#F8FAFC;margin-bottom:0"><h4>Complaint Arrival &amp; Resolution Oversight</h4>' +
-            '<div class="small muted" style="margin-bottom:6px">Technician dispatch, repair updates, spare usage, and Happy Code closure are managed by the assigned Service Centre Manager. Owner can update SLA &amp; fee band (48h/Rs.180 or 72h/Rs.300) or manage exceptions below.</div>' +
+            '<div class="small muted" style="margin-bottom:6px">Technician dispatch, repair updates, spare usage, and closure are managed by the assigned Service Centre Manager. Owner can update SLA &amp; fee band (48h/Rs.180 or 72h/Rs.300) or manage exceptions below.</div>' +
             '<div class="modal-actions" style="justify-content:flex-start;margin-top:8px">';
           if (!isClosedOrCancelled) {
             html += '<button type="button" class="btn small secondary" id="cd-sla">Update SLA &amp; Fee Band</button>';
@@ -1891,81 +1935,125 @@
                 } catch (e) { showAlert(msg, e.message, 'error'); }
               };
             } else if (activeStep === 3) {
+              var repHtml = '<div class="small muted mb">Step 3: Does this unit require a <b>Full Unit Replacement</b>? Select <b>No</b> to proceed to Spares &amp; Defective check (Step 4), or submit a replacement request to the Owner.</div>';
+              if (repApproved) {
+                repHtml += '<div class="alert-box success" style="margin-bottom:10px"><b>Unit Replacement Approved by Owner!</b> New Serial: <b class="mono">' + esc(rep.new_serial_no || 'Issued') + '</b>. Step 4 (Spares) is automatically skipped.</div>' +
+                  '<button type="button" class="btn small" id="rep-jump-5">Continue to Step 5 (Service Report) &rarr;</button>';
+              } else if (repPending) {
+                repHtml += '<div class="alert-box info" style="margin-bottom:10px"><b>Replacement Request Pending Owner Approval</b> (Reason: ' + esc(rep.reason || 'Requested') + '). Auto-refreshing every 5 seconds — once approved, workflow jumps directly to Step 5 (Service Report).</div>' +
+                  '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+                  '<button type="button" class="btn small secondary" id="rep-refresh-now">Check Status Now</button>' +
+                  '<button type="button" class="btn ghost small" id="rep-no-btn">Proceed Without Replacement &rarr; Step 4</button>' +
+                  '</div>';
+              } else {
+                if (repRejected) {
+                  repHtml += '<div class="alert-box error" style="margin-bottom:10px"><b>Previous Replacement Rejected:</b> ' + esc(rep.decided_by || 'Owner') + ' declined replacement. Proceed to Step 4 to repair with spares, or submit a revised request.</div>';
+                }
+                repHtml += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">' +
+                  '<button type="button" class="btn small" id="rep-no-btn">No Replacement Needed &rarr; Go to Step 4</button>' +
+                  '<button type="button" class="btn small secondary" id="cd-req-rep">Yes — Request Full Unit Replacement</button>' +
+                  '</div>' +
+                  '<div id="cd-rep-panel"' + (repRejected ? '' : ' style="display:none"') + '>' +
+                  '<div class="mt" style="padding:12px;background:#FFFFFF;border:1px solid var(--line);border-radius:7px">' +
+                  '<div class="form-row"><div class="field"><label for="rr-r">Replacement Reason *</label><input id="rr-r" type="text" placeholder="e.g. Motor housing cracked beyond repair"></div>' +
+                  '<div class="field"><label for="rr-ins">Technician Inspection Notes *</label><input id="rr-ins" type="text" placeholder="Verified unrepairable at site"></div></div>' +
+                  '<div class="field"><label for="rr-ph">Inspection Photos (Optional)</label><input id="rr-ph" type="file" accept="image/*" multiple></div>' +
+                  '<button type="button" class="btn small" id="rr-go">Submit Replacement Request to Owner</button></div></div>';
+              }
+              stepBody.innerHTML = repHtml;
+
+              var jump5 = stepBody.querySelector('#rep-jump-5');
+              if (jump5) jump5.onclick = function () {
+                activeStep = 5;
+                modalBodyStart.querySelectorAll('[data-cd-step]').forEach(function (b) {
+                  b.classList.toggle('active', Number(b.dataset.cdStep) === 5);
+                });
+                renderStepPane();
+              };
+              var refBtn = stepBody.querySelector('#rep-refresh-now');
+              if (refBtn) refBtn.onclick = function () { renderDetail(); };
+              var noRepBtn = stepBody.querySelector('#rep-no-btn');
+              if (noRepBtn) noRepBtn.onclick = async function () {
+                try {
+                  await Api.post('/api/v1/centre/complaints/' + cid + '/replacement-decision', { needed: false });
+                  await afterStepSuccess('Proceeding to Step 4 (Spares & Defective)', 4);
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              };
+              var reqRepBtn = stepBody.querySelector('#cd-req-rep');
+              if (reqRepBtn) reqRepBtn.onclick = function () {
+                var panel = stepBody.querySelector('#cd-rep-panel');
+                if (panel) panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+              };
+              var rrGo = stepBody.querySelector('#rr-go');
+              if (rrGo) rrGo.onclick = async function () {
+                try {
+                  var reasonVal = stepBody.querySelector('#rr-r').value.trim();
+                  var inspVal = stepBody.querySelector('#rr-ins').value.trim();
+                  var filesEl = stepBody.querySelector('#rr-ph');
+                  if (filesEl && filesEl.files && filesEl.files.length) {
+                    var fd = new FormData();
+                    fd.append('complaint_id', String(cid));
+                    fd.append('old_serial_no', String(c.serial_no || ''));
+                    fd.append('reason', reasonVal);
+                    fd.append('inspection', inspVal);
+                    for (var i = 0; i < filesEl.files.length; i++) fd.append('photos', filesEl.files[i]);
+                    await Api.post('/api/v1/centre/replacements', fd);
+                  } else {
+                    await Api.post('/api/v1/centre/replacements', {
+                      complaint_id: cid,
+                      old_serial_no: c.serial_no,
+                      reason: reasonVal,
+                      inspection: inspVal
+                    });
+                  }
+                  await afterStepSuccess('Replacement request sent to Owner (live 5s sync active)', 3);
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              };
+            } else if (activeStep === 4) {
+              if (repApproved) {
+                stepBody.innerHTML =
+                  '<div class="alert-box info" style="margin-bottom:10px"><b>Unit Replacement Approved:</b> No spare parts are required because full unit replacement (New Serial <b class="mono">' + esc(rep.new_serial_no || '') + '</b>) was approved by Owner.</div>' +
+                  '<button type="button" class="btn small" id="s4-to-5">Continue to Step 5 (Service Report) &rarr;</button>';
+                stepBody.querySelector('#s4-to-5').onclick = function () {
+                  activeStep = 5;
+                  modalBodyStart.querySelectorAll('[data-cd-step]').forEach(function (b) {
+                    b.classList.toggle('active', Number(b.dataset.cdStep) === 5);
+                  });
+                  renderStepPane();
+                };
+                return;
+              }
               var availParts = centreStock.filter(function (p) { return (p.total_avail || p.good_qty || 0) > 0; });
               var optParts = (availParts.length ? availParts : centreStock);
               stepBody.innerHTML =
-                '<div style="padding:10px 12px;background:#FFFFFF;border:1px solid var(--line);border-radius:7px;margin-bottom:12px">' +
-                '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">' +
-                '<div class="small"><b>Unit Replacement Option</b> — If the unit cannot be repaired with spare parts, request full unit replacement first.</div>' +
-                '<button type="button" class="btn small secondary" id="cd-req-rep">Request Unit Replacement</button>' +
-                '</div><div id="cd-rep-panel"></div></div>' +
-                '<div class="small muted mb">Step 3: Log spare part(s) replaced at site (deducts Tech held stock first, then Centre Good stock) and record defective collection, OR confirm that no spare part was replaced below to unlock Step 4.</div>' +
+                '<div class="small muted mb">Step 4: Select the spare part used (cuts Centre/Tech Good stock) and check whether the defective part was given to the Service Centre (increases Centre Defective stock by qty), OR confirm No Spare Part Replaced to unlock Step 5.</div>' +
                 '<div class="form-row"><div class="field"><label for="up-pid">Spare Part Consumed *</label><select id="up-pid">' +
                 optParts.map(function (p) {
                   return '<option value="' + p.part_id + '">' + esc((p.part_code ? p.part_code + ' ' : '') + p.part_name + ' (Tech: ' + (p.tech_held || 0) + ' · Centre Good: ' + (p.branch_good || 0) + ')') + '</option>';
                 }).join('') +
                 '</select></div><div class="field"><label for="up-qty">Quantity *</label><input id="up-qty" type="number" min="1" value="1"></div></div>' +
                 '<div class="form-row mb">' +
-                '<label class="checkbox-row"><input id="up-def" type="checkbox" checked> <span>Defective part collected from customer appliance</span></label>' +
-                '<label class="checkbox-row"><input id="up-sub" type="checkbox" checked> <span>Defective submitted straight to Centre Stock (ready to return to Owner)</span></label>' +
+                '<label class="checkbox-row"><input id="up-sub" type="checkbox" checked> <span><b>Yes, defective part given to Centre</b> (reduces Good stock &amp; increases Centre Defective stock by qty)</span></label>' +
                 '</div>' +
                 '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">' +
-                '<button type="button" class="btn small" id="up-go">Deduct Good &amp; Log Defective Part</button>' +
+                '<button type="button" class="btn small" id="up-go">Deduct Good &amp; Save Defective Entry &rarr; Step 5</button>' +
                 '</div>' +
                 '<div style="padding-top:12px;border-top:1px solid var(--line)">' +
                 '<div class="small strong mb">No Spare Part Replaced?</div>' +
                 '<div class="form-row"><div class="field"><label for="up-nospr-reason">Confirmation Note *</label><input id="up-nospr-reason" type="text" value="' + esc(c.no_spare_reason || '') + '" placeholder="e.g. Loose terminal re-wired / adjustment only, no part replaced"></div>' +
-                '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small secondary" id="up-nospr-btn">No Spare Part Replaced (Confirm to Unlock Step 4)</button></div></div>' +
+                '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small secondary" id="up-nospr-btn">No Spare Part Replaced &rarr; Step 5</button></div></div>' +
                 '</div>';
 
-              var repBtn = stepBody.querySelector('#cd-req-rep');
-              if (repBtn) repBtn.onclick = function () {
-                var repPane = stepBody.querySelector('#cd-rep-panel');
-                repPane.innerHTML = '<div class="mt" style="padding-top:10px;border-top:1px solid var(--line)">' +
-                  '<div class="form-row"><div class="field"><label for="rr-r">Replacement Reason *</label><input id="rr-r" type="text" placeholder="e.g. Motor housing cracked beyond repair"></div>' +
-                  '<div class="field"><label for="rr-ins">Technician Inspection Notes *</label><input id="rr-ins" type="text" placeholder="Verified unrepairable at site"></div></div>' +
-                  '<div class="field"><label for="rr-ph">Inspection Photos (Optional)</label><input id="rr-ph" type="file" accept="image/*" multiple></div>' +
-                  '<button type="button" class="btn small" id="rr-go">Submit Replacement Request to Owner</button></div>';
-                repPane.querySelector('#rr-go').onclick = async function () {
-                  try {
-                    var reasonVal = repPane.querySelector('#rr-r').value.trim();
-                    var inspVal = repPane.querySelector('#rr-ins').value.trim();
-                    var filesEl = repPane.querySelector('#rr-ph');
-                    if (filesEl && filesEl.files && filesEl.files.length) {
-                      var fd = new FormData();
-                      fd.append('complaint_id', String(cid));
-                      fd.append('old_serial_no', String(c.serial_no || ''));
-                      fd.append('reason', reasonVal);
-                      fd.append('inspection', inspVal);
-                      for (var i = 0; i < filesEl.files.length; i++) fd.append('photos', filesEl.files[i]);
-                      await Api.post('/api/v1/centre/replacements', fd);
-                    } else {
-                      await Api.post('/api/v1/centre/replacements', {
-                        complaint_id: cid,
-                        old_serial_no: c.serial_no,
-                        reason: reasonVal,
-                        inspection: inspVal
-                      });
-                    }
-                    await afterStepSuccess('Replacement request sent to Owner', 3);
-                  } catch (e) { showAlert(msg, e.message, 'error'); }
-                };
-              };
-
-              stepBody.querySelector('#up-def').onchange = function () {
-                var subCb = stepBody.querySelector('#up-sub');
-                if (!this.checked) { subCb.checked = false; subCb.disabled = true; }
-                else { subCb.disabled = false; subCb.checked = true; }
-              };
               stepBody.querySelector('#up-go').onclick = async function () {
                 try {
+                  var givenToCentre = stepBody.querySelector('#up-sub').checked;
                   await Api.post('/api/v1/centre/complaints/' + cid + '/use-parts', {
                     part_id: Number(stepBody.querySelector('#up-pid').value),
                     qty: Number(stepBody.querySelector('#up-qty').value),
-                    collect_defective: stepBody.querySelector('#up-def').checked,
-                    submit_defective_to_centre: stepBody.querySelector('#up-sub').checked
+                    collect_defective: givenToCentre,
+                    submit_defective_to_centre: givenToCentre
                   });
-                  await afterStepSuccess('Spare part deducted & defective logged — Step 4 unlocked', 4);
+                  await afterStepSuccess('Good stock deducted & spare usage saved — Step 5 unlocked', 5);
                 } catch (e) { showAlert(msg, e.message, 'error'); }
               };
               stepBody.querySelector('#up-nospr-btn').onclick = async function () {
@@ -1973,52 +2061,67 @@
                   await Api.post('/api/v1/centre/complaints/' + cid + '/no-spare', {
                     reason: stepBody.querySelector('#up-nospr-reason').value.trim()
                   });
-                  await afterStepSuccess('No spare part replacement confirmed — Step 4 unlocked', 4);
+                  await afterStepSuccess('No spare part replacement confirmed — Step 5 unlocked', 5);
                 } catch (e) { showAlert(msg, e.message, 'error'); }
               };
-            } else if (activeStep === 4) {
+            } else if (activeStep === 5) {
               stepBody.innerHTML =
-                '<div class="small muted mb">Step 4: Enter the field repair report on behalf of the technician. Submitting this automatically generates &amp; sends the 6-digit Happy Code to the customer.</div>' +
-                '<div class="form-row"><div class="field"><label for="sr-pf">Problem Found *</label><input id="sr-pf" type="text" value="' + esc(c.service_report ? c.service_report.problem_found : '') + '" placeholder="e.g. Burnt capacitor or faulty motor coil"></div>' +
-                '<div class="field"><label for="sr-wd">Work Done *</label><input id="sr-wd" type="text" value="' + esc(c.service_report ? c.service_report.work_done : '') + '" placeholder="e.g. Replaced capacitor, tested running speed"></div></div>' +
-                '<div class="form-row"><div class="field"><label for="sr-part">Additional Spare Part Used Now (Optional)</label><select id="sr-part"><option value="">No additional part consumed</option>' +
+                '<div class="small muted mb">Step 5: Enter the field service report on behalf of the technician. Submitting this saves completion and advances to Step 6 (Close / Happy Code).</div>' +
+                '<div class="form-row"><div class="field"><label for="sr-pf">Problem Found *</label><input id="sr-pf" type="text" value="' + esc(c.service_report ? c.service_report.problem_found : (repApproved ? 'Unrepairable unit — approved for full replacement' : '')) + '" placeholder="e.g. Burnt capacitor or faulty motor coil"></div>' +
+                '<div class="field"><label for="sr-wd">Work Done *</label><input id="sr-wd" type="text" value="' + esc(c.service_report ? c.service_report.work_done : (repApproved ? ('Replaced unit with new serial ' + (rep.new_serial_no || '')) : '')) + '" placeholder="e.g. Replaced capacitor, tested running speed"></div></div>' +
+                '<div class="form-row">' +
+                (!repApproved ? '<div class="field"><label for="sr-part">Additional Spare Part Used Now (Optional)</label><select id="sr-part"><option value="">No additional part consumed</option>' +
                 centreStock.map(function (p) {
                   return '<option value="' + p.part_id + '">' + esc((p.part_code ? p.part_code + ' ' : '') + p.part_name + ' (Avail: ' + p.total_avail + ')') + '</option>';
-                }).join('') +
-                '</select></div><div class="field"><label for="sr-rem">Technician Remarks</label><input id="sr-rem" type="text" value="' + esc(c.service_report ? (c.service_report.remarks || '') : '') + '" placeholder="Verified voltage & speed at customer site"></div></div>' +
-                '<button type="button" class="btn small" id="sr-go">Submit Service Report &amp; Send Happy Code</button>';
+                }).join('') + '</select></div>' : '') +
+                '<div class="field"><label for="sr-rem">Technician Remarks</label><input id="sr-rem" type="text" value="' + esc(c.service_report ? (c.service_report.remarks || '') : '') + '" placeholder="Verified operation at customer site"></div></div>' +
+                '<button type="button" class="btn small" id="sr-go">Submit Service Report &rarr; Step 6</button>';
               stepBody.querySelector('#sr-go').onclick = async function () {
                 try {
-                  var pid = stepBody.querySelector('#sr-part').value;
+                  var partEl = stepBody.querySelector('#sr-part');
+                  var pid = partEl ? partEl.value : '';
                   await Api.post('/api/v1/centre/complaints/' + cid + '/service-report', {
                     problem_found: stepBody.querySelector('#sr-pf').value.trim(),
                     work_done: stepBody.querySelector('#sr-wd').value.trim(),
                     remarks: stepBody.querySelector('#sr-rem').value.trim(),
                     parts: pid ? [{ part_id: Number(pid), qty: 1, collect_defective: true, submit_defective_to_centre: true }] : []
                   });
-                  await afterStepSuccess('Service report saved & 6-digit Happy Code sent to customer', 5);
+                  await afterStepSuccess('Service report saved — ready to close in Step 6', 6);
                 } catch (e) { showAlert(msg, e.message, 'error'); }
               };
-            } else if (activeStep === 5) {
+            } else if (activeStep === 6) {
               stepBody.innerHTML =
-                '<div class="callout" style="margin-top:0">Ask the customer for the 6-digit Happy Code sent via SMS/WhatsApp after the service report was submitted. <b>Security:</b> 3 wrong attempts lock verification for 30 minutes (' + (c.happy_code_attempts || 0) + '/3 used).</div>' +
-                '<div class="form-row"><div class="field"><label for="hc-v">Customer 6-Digit Happy Code *</label><input id="hc-v" type="text" maxlength="6" placeholder="e.g. 482916"></div>' +
+                '<div class="callout" style="margin-top:0">Step 6: Verify the customer\'s 6-digit Happy Code (' + (c.happy_code_attempts || 0) + '/3 attempts used), OR use <b>Close Without Happy Code</b> below if a Happy Code is unavailable.</div>' +
+                '<div class="form-row"><div class="field"><label for="hc-v">Customer 6-Digit Happy Code</label><input id="hc-v" type="text" maxlength="6" placeholder="e.g. 482916"></div>' +
                 '<div class="field" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap">' +
                 '<button type="button" class="btn amber small" id="hc-go">Verify Happy Code &amp; Close Job</button>' +
                 '<button type="button" class="btn ghost small" id="hc-res">Resend Code</button>' +
-                '</div></div>';
+                '</div></div>' +
+                '<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">' +
+                '<div class="small strong mb">Close Without Happy Code (Override)</div>' +
+                '<div class="form-row"><div class="field"><label for="hc-ov-r">Closure Note / Reason (Optional)</label><input id="hc-ov-r" type="text" placeholder="Customer confirmed closure offline / Happy Code unavailable"></div>' +
+                '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn danger small" id="hc-ov-go">Close Without Happy Code</button></div></div>' +
+                '</div>';
               stepBody.querySelector('#hc-go').onclick = async function () {
                 try {
                   await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code', {
                     code: stepBody.querySelector('#hc-v').value.trim()
                   });
-                  await afterStepSuccess('Happy Code verified — Complaint closed & centre payout generated (net after spare part deduction)!');
+                  await afterStepSuccess('Happy Code verified — Complaint closed & Centre Balance updated!');
                 } catch (e) { showAlert(msg, e.message, 'error'); }
               };
               stepBody.querySelector('#hc-res').onclick = async function () {
                 try {
                   await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code/reset', {});
-                  await afterStepSuccess('New 6-digit Happy Code sent to customer', 5);
+                  await afterStepSuccess('New 6-digit Happy Code sent to customer', 6);
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              };
+              stepBody.querySelector('#hc-ov-go').onclick = async function () {
+                try {
+                  await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code/override', {
+                    reason: stepBody.querySelector('#hc-ov-r').value.trim() || 'Direct closure without Happy Code by Service Centre'
+                  });
+                  await afterStepSuccess('Complaint closed directly without Happy Code — Centre Balance updated!');
                 } catch (e) { showAlert(msg, e.message, 'error'); }
               };
             }
@@ -2272,6 +2375,7 @@
               '<td>' + statusBadge(p.active ? 'active' : 'inactive') + '</td>' +
               '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
               '<button type="button" class="btn small secondary" data-pick-prod="' + p.id + '">Open Ranges</button>' +
+              '<button type="button" class="btn small" data-edit-p="' + p.id + '">Edit</button>' +
               '<button type="button" class="btn ghost small" data-toggle-p="' + p.id + '" data-act="' + (p.active ? '0' : '1') + '">' + (p.active ? 'Disable' : 'Enable') + '</button>' +
               '</td></tr>';
           }).join('');
@@ -2342,7 +2446,8 @@
                   '<td><button type="button" class="btn ghost small" data-pick-range="' + r.id + '" style="font-weight:700;color:var(--navy)">' + esc(r.name) + ' &rsaquo;</button></td>' +
                   '<td class="tnum">' + (r.models_count || 0) + '</td>' +
                   '<td>' + statusBadge(r.active ? 'active' : 'inactive') + '</td>' +
-                  '<td style="display:flex;gap:6px"><button type="button" class="btn small secondary" data-pick-range="' + r.id + '">Open Models</button>' +
+                  '<td style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn small secondary" data-pick-range="' + r.id + '">Open Models</button>' +
+                  '<button type="button" class="btn small" data-edit-r="' + r.id + '">Edit</button>' +
                   '<button type="button" class="btn ghost small" data-toggle-r="' + r.id + '" data-act="' + (r.active ? '0' : '1') + '">' + (r.active ? 'Disable' : 'Enable') + '</button></td></tr>';
               }).join('') + '</tbody></table></div>' : '<div class="empty small">No ranges created under this product yet. Click "+ Add Range" above.</div>') +
             '</div>' +
@@ -2352,7 +2457,9 @@
             (prodProblems.length ? '<div class="table-wrap"><table><thead><tr><th>Fault Description</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
               prodProblems.map(function (pr) {
                 return '<tr><td><b>' + esc(pr.label) + '</b></td><td>' + statusBadge(pr.active ? 'active' : 'inactive') + '</td>' +
-                  '<td><button type="button" class="btn ghost small" data-toggle-pr="' + pr.id + '" data-act="' + (pr.active ? '0' : '1') + '">' + (pr.active ? 'Disable' : 'Enable') + '</button></td></tr>';
+                  '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
+                  '<button type="button" class="btn small" data-edit-pr="' + pr.id + '">Edit</button>' +
+                  '<button type="button" class="btn ghost small" data-toggle-pr="' + pr.id + '" data-act="' + (pr.active ? '0' : '1') + '">' + (pr.active ? 'Disable' : 'Enable') + '</button></td></tr>';
               }).join('') + '</tbody></table></div>' : '<div class="empty small">No predefined faults yet for this product.</div>') +
             '</div>';
 
@@ -2375,7 +2482,8 @@
                   '<td class="tnum">' + (m.batches_count || 0) + '</td>' +
                   '<td class="tnum"><span class="small">On Hand: <b>' + (m.finished_good_qty || 0) + '</b><div class="sub">Sold: ' + (m.finished_sold_qty || 0) + '</div></span></td>' +
                   '<td>' + statusBadge(m.active ? 'active' : 'inactive') + '</td>' +
-                  '<td style="display:flex;gap:6px"><button type="button" class="btn small secondary" data-pick-model="' + m.id + '">Spare Parts &amp; Batches</button>' +
+                  '<td style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn small secondary" data-pick-model="' + m.id + '">Spare Parts &amp; Batches</button>' +
+                  '<button type="button" class="btn small" data-edit-m="' + m.id + '">Edit</button>' +
                   '<button type="button" class="btn ghost small" data-toggle-m="' + m.id + '" data-act="' + (m.active ? '0' : '1') + '">' + (m.active ? 'Disable' : 'Enable') + '</button></td></tr>';
               }).join('') + '</tbody></table></div>' : '<div class="empty small">No models in this range yet. Click "+ Add Model" to create one.</div>') +
             '</div>';
@@ -2409,6 +2517,7 @@
                   '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
                   '<button type="button" class="btn small" data-issue-part="' + pt.id + '" data-pname="' + esc(pt.name) + '" data-wh="' + pt.warehouse_good + '">Issue Good</button>' +
                   '<button type="button" class="btn secondary small" data-restock-part="' + pt.id + '" data-pname="' + esc(pt.name) + '">+ WH Good</button>' +
+                  '<button type="button" class="btn ghost small" data-edit-part="' + pt.id + '">Edit</button>' +
                   '</div></td></tr>';
               }).join('') + '</tbody></table></div>' : '<div class="empty small">No spare parts created for this model yet. Click "+ Spare Part" to add one.</div>') +
             '</div>' +
@@ -2480,7 +2589,7 @@
           };
         });
 
-        // Toggles
+        // Toggles & Edits
         body.querySelectorAll('[data-toggle-p]').forEach(function (b) {
           b.onclick = async function () { await Api.put('/api/v1/products/' + b.dataset.toggleP, { active: b.dataset.act === '1' }); load(); };
         });
@@ -2492,6 +2601,146 @@
         });
         body.querySelectorAll('[data-toggle-pr]').forEach(function (b) {
           b.onclick = async function () { await Api.put('/api/v1/problems/' + b.dataset.togglePr, { active: b.dataset.act === '1' }); load(); };
+        });
+
+        body.querySelectorAll('[data-edit-p]').forEach(function (b) {
+          b.onclick = function () {
+            var p = products.find(function (x) { return x.id === Number(b.dataset.editP); });
+            if (!p) return;
+            var m = openModal('Edit Product — ' + p.code,
+              '<div class="form-row"><div class="field"><label for="ep-c">2-Letter Product Code *</label><input id="ep-c" maxlength="2" value="' + esc(p.code) + '" style="text-transform:uppercase"></div>' +
+              '<div class="field"><label for="ep-n">Product Name *</label><input id="ep-n" value="' + esc(p.name) + '"></div></div>' +
+              '<div class="form-row cols-3"><div class="field"><label for="ep-dm">Default Warranty (Months)</label><input id="ep-dm" type="number" min="1" value="' + esc(p.default_warranty_months || 24) + '"></div>' +
+              '<div class="field"><label for="ep-mm">Motor Warranty (Months)</label><input id="ep-mm" type="number" min="1" value="' + esc(p.motor_warranty_months || '') + '"></div>' +
+              '<div class="field"><label for="ep-em">Electrical Warranty (Months)</label><input id="ep-em" type="number" min="1" value="' + esc(p.electrical_warranty_months || '') + '"></div></div>' +
+              '<div class="modal-actions"><button type="button" class="btn" id="ep-go">Save Changes</button></div>'
+            );
+            m.querySelector('#ep-go').onclick = async function () {
+              try {
+                await Api.put('/api/v1/products/' + p.id, {
+                  code: m.querySelector('#ep-c').value.trim().toUpperCase(),
+                  name: m.querySelector('#ep-n').value.trim(),
+                  default_warranty_months: Number(m.querySelector('#ep-dm').value || 24),
+                  motor_warranty_months: m.querySelector('#ep-mm').value ? Number(m.querySelector('#ep-mm').value) : null,
+                  electrical_warranty_months: m.querySelector('#ep-em').value ? Number(m.querySelector('#ep-em').value) : null
+                });
+                toast('Product updated', 'success');
+                closeModal(); load();
+              } catch (e) { toast(e.message, 'error'); }
+            };
+          };
+        });
+
+        body.querySelectorAll('[data-edit-r]').forEach(function (b) {
+          b.onclick = function () {
+            var r = ranges.find(function (x) { return x.id === Number(b.dataset.editR); });
+            if (!r) return;
+            var m = openModal('Edit Range / Series — ' + r.code,
+              '<div class="form-row"><div class="field"><label for="er-c">2-Letter Range Code *</label><input id="er-c" maxlength="2" value="' + esc(r.code) + '" style="text-transform:uppercase"></div>' +
+              '<div class="field"><label for="er-n">Range Name *</label><input id="er-n" value="' + esc(r.name) + '"></div></div>' +
+              '<div class="modal-actions"><button type="button" class="btn" id="er-go">Save Changes</button></div>'
+            );
+            m.querySelector('#er-go').onclick = async function () {
+              try {
+                await Api.put('/api/v1/ranges/' + r.id, {
+                  code: m.querySelector('#er-c').value.trim().toUpperCase(),
+                  name: m.querySelector('#er-n').value.trim()
+                });
+                toast('Range updated', 'success');
+                closeModal(); load();
+              } catch (e) { toast(e.message, 'error'); }
+            };
+          };
+        });
+
+        body.querySelectorAll('[data-edit-pr]').forEach(function (b) {
+          b.onclick = function () {
+            var pr = problems.find(function (x) { return x.id === Number(b.dataset.editPr); });
+            if (!pr) return;
+            var m = openModal('Edit Predefined Problem',
+              '<div class="field"><label for="epr-l">Fault Description *</label><input id="epr-l" value="' + esc(pr.label) + '"></div>' +
+              '<div class="modal-actions"><button type="button" class="btn" id="epr-go">Save Changes</button></div>'
+            );
+            m.querySelector('#epr-go').onclick = async function () {
+              try {
+                await Api.put('/api/v1/problems/' + pr.id, { label: m.querySelector('#epr-l').value.trim() });
+                toast('Problem updated', 'success');
+                closeModal(); load();
+              } catch (e) { toast(e.message, 'error'); }
+            };
+          };
+        });
+
+        body.querySelectorAll('[data-edit-m]').forEach(function (b) {
+          b.onclick = function () {
+            var mod = models.find(function (x) { return x.id === Number(b.dataset.editM); });
+            if (!mod) return;
+            function rngOpts(pid, curRid) {
+              return ranges.filter(function (r) { return r.product_id === pid; }).map(function (r) {
+                return '<option value="' + r.id + '"' + (r.id === curRid ? ' selected' : '') + '>' + esc(r.name + ' (' + r.code + ')') + '</option>';
+              }).join('');
+            }
+            var m = openModal('Edit Model — ' + mod.code,
+              '<div class="form-row"><div class="field"><label for="em-p">Product *</label><select id="em-p">' +
+              products.map(function (p) { return '<option value="' + p.id + '"' + (p.id === mod.product_id ? ' selected' : '') + '>' + esc(p.name + ' (' + p.code + ')') + '</option>'; }).join('') +
+              '</select></div><div class="field"><label for="em-r">Range / Series *</label><select id="em-r">' + rngOpts(mod.product_id, mod.range_id) + '</select></div></div>' +
+              '<div class="form-row"><div class="field"><label for="em-c">Model Code *</label><input id="em-c" value="' + esc(mod.code) + '" style="text-transform:uppercase"></div>' +
+              '<div class="field"><label for="em-n">Model Name *</label><input id="em-n" value="' + esc(mod.name) + '"></div></div>' +
+              '<div class="form-row"><div class="field"><label for="em-sz">Size</label><input id="em-sz" value="' + esc(mod.size || '') + '"></div>' +
+              '<div class="field"><label for="em-cl">Colour</label><input id="em-cl" value="' + esc(mod.colour || '') + '"></div></div>' +
+              '<div class="modal-actions"><button type="button" class="btn" id="em-go">Save Changes</button></div>'
+            );
+            m.querySelector('#em-p').onchange = function () {
+              m.querySelector('#em-r').innerHTML = rngOpts(Number(m.querySelector('#em-p').value), null);
+            };
+            m.querySelector('#em-go').onclick = async function () {
+              try {
+                var rid = m.querySelector('#em-r').value;
+                var updated = await Api.put('/api/v1/models/' + mod.id, {
+                  product_id: Number(m.querySelector('#em-p').value),
+                  range_id: rid ? Number(rid) : null,
+                  code: m.querySelector('#em-c').value.trim().toUpperCase(),
+                  name: m.querySelector('#em-n').value.trim(),
+                  size: m.querySelector('#em-sz').value.trim() || null,
+                  colour: m.querySelector('#em-cl').value.trim() || null
+                });
+                STATE.inv = { productId: updated.product_id, rangeId: updated.range_id || null, modelId: STATE.inv.modelId };
+                toast('Model updated', 'success');
+                closeModal(); load();
+              } catch (e) { toast(e.message, 'error'); }
+            };
+          };
+        });
+
+        body.querySelectorAll('[data-edit-part]').forEach(function (b) {
+          b.onclick = function () {
+            var pt = spareParts.find(function (x) { return x.id === Number(b.dataset.editPart); });
+            if (!pt) return;
+            var modOpts = models.map(function (mObj) {
+              return '<option value="' + mObj.id + '"' + (pt.model_id === mObj.id ? ' selected' : '') + '>' + esc((mObj.product_code || '') + ' / ' + (mObj.range_code || '') + ' — ' + mObj.name + ' (' + mObj.code + ')') + '</option>';
+            }).join('');
+            var m = openModal('Edit Spare Part — ' + pt.name,
+              '<div class="field"><label for="ept-m">Model *</label><select id="ept-m">' + modOpts + '</select></div>' +
+              '<div class="form-row"><div class="field"><label for="ept-n">Spare Part Name *</label><input id="ept-n" value="' + esc(pt.name) + '"></div>' +
+              '<div class="field"><label for="ept-c">Part Code</label><input id="ept-c" value="' + esc(pt.code || '') + '" style="text-transform:uppercase"></div></div>' +
+              '<div class="form-row"><div class="field"><label for="ept-g">Warehouse Good Qty</label><input id="ept-g" type="number" min="0" value="' + esc(pt.warehouse_good || 0) + '"></div>' +
+              '<div class="field"><label for="ept-d">Warehouse Defective Qty</label><input id="ept-d" type="number" min="0" value="' + esc(pt.warehouse_defective || 0) + '"></div></div>' +
+              '<div class="modal-actions"><button type="button" class="btn" id="ept-go">Save Changes</button></div>'
+            );
+            m.querySelector('#ept-go').onclick = async function () {
+              try {
+                await Api.put('/api/v1/inventory/parts/' + pt.id, {
+                  model_id: Number(m.querySelector('#ept-m').value),
+                  name: m.querySelector('#ept-n').value.trim(),
+                  code: m.querySelector('#ept-c').value.trim().toUpperCase(),
+                  warehouse_good: Number(m.querySelector('#ept-g').value || 0),
+                  warehouse_defective: Number(m.querySelector('#ept-d').value || 0)
+                });
+                toast('Spare part updated', 'success');
+                closeModal(); load();
+              } catch (e) { toast(e.message, 'error'); }
+            };
+          };
         });
 
         // Inline Modal 1: + Product
@@ -2922,19 +3171,22 @@
 
   // ---------- 12. REPLACEMENTS (APPROVAL & NEW SERIAL ISSUANCE) ----------
   async function renderReplacements() {
+    clearReplacementPoll();
     var ws = currentWorkspace();
     var isOwner = ws.role === 'owner';
     renderStaffShell('#/app/replacements', 'Unit Replacement Requests', '<div class="loading"><div class="spinner"></div>Loading replacement requests…</div>',
+      '<span class="badge green" id="rep-live-badge" title="Automatically refreshes every 5 seconds">Live 5s Sync</span>' +
       (ws.role === 'centre_admin' ? '<button type="button" class="btn small" id="rep-new">+ Request Replacement</button>' : '')
     );
     var body = document.getElementById('main-body');
     var curStatus = '';
 
-    async function load() {
+    async function load(silent) {
       try {
         var q = {};
         if (curStatus) q.status = curStatus;
         var data = await Api.get('/api/v1/replacements', q);
+        if (location.hash.indexOf('#/app/replacements') !== 0) { clearReplacementPoll(); return; }
         var items = Api.itemsOf(data).items;
 
         var flowGuide =
@@ -3005,9 +3257,18 @@
           };
         });
       } catch (e) {
-        showAlert(body, e.message || 'Unable to load replacement requests.', 'error');
+        if (!silent) showAlert(body, e.message || 'Unable to load replacement requests.', 'error');
       }
     }
+
+    replacementPollTimer = setInterval(function () {
+      if (location.hash.indexOf('#/app/replacements') !== 0) {
+        clearReplacementPoll();
+        return;
+      }
+      if (modalRoot && modalRoot.innerHTML) return;
+      load(true);
+    }, 5000);
 
     var reqNewBtn = document.getElementById('rep-new');
     if (reqNewBtn) reqNewBtn.onclick = async function () {
@@ -3329,12 +3590,12 @@
           '<div class="callout" style="margin-top:0"><b>' + esc(ce.name) + '</b> · ' + esc([ce.city, ce.district, ce.pin_code].filter(Boolean).join(', ')) +
           (ce.mobile ? ' · ' + esc(ce.mobile) : '') + ' · Status: ' + statusBadge(ce.active ? 'active' : 'inactive') +
           ' · Stock On Hand: <b class="tnum">' + esc(ps.good_on_hand || 0) + ' Good / ' + esc(ps.defective_pending_owner || 0) + ' Defective</b>' +
-          '<div class="small" style="margin-top:4px">Any PIN added, moved, updated, or deleted here automatically synchronizes matching open complaints and full centre payout totals (Rs.180 Local / Rs.300 Outside, zero deductions).</div></div>' +
+          '<div class="small" style="margin-top:4px">Any PIN added, moved, updated, or deleted here automatically synchronizes matching open complaints and Centre Balance totals (Payments - Defective Stock = Total Centre Balance).</div></div>' +
           '<div class="stat-grid">' +
           '<div class="stat"><div class="label">Assigned PINs</div><div class="value">' + (ce.pins_count || cePins.length) + '</div><div class="hint">Auto-routes new complaints</div></div>' +
           '<button type="button" class="stat" id="ce-kpi-open"><div class="label">Open Complaints</div><div class="value">' + (ce.open_complaints_count || 0) + '</div><div class="hint">Click to inspect resolution tracker</div></button>' +
-          '<div class="stat"><div class="label">Resolved Complaints</div><div class="value">' + (ce.closed_complaints_count || 0) + '</div><div class="hint">Happy Code verified</div></div>' +
-          '<button type="button" class="stat" id="ce-kpi-pay"><div class="label">Centre Payouts</div><div class="value">Rs. ' + esc(ps.total_amount || 0) + '</div><div class="hint">Paid Rs.' + esc(ps.paid_amount || 0) + ' · Due Rs.' + esc(ps.balance_due != null ? ps.balance_due : (ps.pending_amount || 0)) + '</div></button>' +
+          '<div class="stat"><div class="label">Resolved Complaints</div><div class="value">' + (ce.closed_complaints_count || 0) + '</div><div class="hint">Completed &amp; closed</div></div>' +
+          '<button type="button" class="stat" id="ce-kpi-pay"><div class="label">Total Centre Balance</div><div class="value">Rs. ' + esc(ps.total_centre_balance != null ? ps.total_centre_balance : ((ps.total_amount || 0) - (ps.centre_spare_balance || 0))) + '</div><div class="hint">Payments Rs.' + esc(ps.total_amount || 0) + ' - Defective Stock Rs.' + esc(ps.centre_spare_balance || 0) + '</div></button>' +
           '</div>' +
           '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">' +
           '<h3 style="margin:0">Serviceable PIN Codes (' + cePins.length + ')</h3>' +
@@ -3441,7 +3702,7 @@
         '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">' +
         '<div><h3 style="margin:0">Service Centres (' + centres.length + ')</h3><p class="small muted mb-0">Click any Service Centre name to add, move, or delete its serviceable PINs and manage branch credentials.</p></div>' +
         '<button type="button" class="btn small" id="c-add">+ Add Centre &amp; Credentials</button></div>' +
-        '<div class="table-wrap"><table><thead><tr><th>Service Centre &amp; Assigned Logins</th><th>City &amp; Assigned PINs</th><th>Queue &amp; Payouts</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+        '<div class="table-wrap"><table><thead><tr><th>Service Centre &amp; Assigned Logins</th><th>City &amp; Assigned PINs</th><th>Queue &amp; Centre Balance</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
         centres.map(function (c) {
           var accts = (c.accounts || []).map(function (a) {
             return '<div class="sub"><span class="mono">' + esc(a.user_code || '') + '</span> · ' + esc(a.email) + ' · ' + (a.has_password ? 'Password Active' : 'Password Pending') + '</div>';
@@ -3450,12 +3711,13 @@
           var pinPreview = pinList.length
             ? '<div class="sub mono">' + esc(pinList.slice(0, 4).join(', ')) + (pinList.length > 4 ? ' +' + (pinList.length - 4) + ' more' : '') + '</div>'
             : '<div class="sub">No PINs mapped</div>';
-          var ps = c.payments_summary || { pending_amount: 0, total_amount: 0 };
+          var ps = c.payments_summary || { pending_amount: 0, total_amount: 0, centre_spare_balance: 0 };
+          var cTotBal = ps.total_centre_balance != null ? ps.total_centre_balance : ((ps.total_amount || 0) - (ps.centre_spare_balance || 0));
           return '<tr><td><button type="button" class="btn-link" data-open-centre="' + c.id + '">' + esc(c.name) + '</button>' +
             '<div class="sub">' + esc(c.mobile || '') + '</div>' + accts + '</td>' +
             '<td><b>' + esc(c.city || '—') + '</b> · <span class="tnum small muted">' + (c.pins_count || pinList.length) + ' PINs</span>' + pinPreview + '</td>' +
             '<td><b>' + (c.open_complaints_count || 0) + ' open</b> · ' + (c.closed_complaints_count || 0) + ' closed' +
-            '<div class="sub">Payouts: Rs.' + esc(ps.total_amount || 0) + ' (Pending Rs.' + esc(ps.pending_amount || 0) + ')</div></td>' +
+            '<div class="sub">Centre Balance: Rs.' + esc(cTotBal) + ' (Pay Rs.' + esc(ps.total_amount || 0) + ' - Def Rs.' + esc(ps.centre_spare_balance || 0) + ')</div></td>' +
             '<td>' + statusBadge(c.active ? 'active' : 'inactive') + '</td>' +
             '<td style="display:flex;gap:5px;flex-wrap:wrap">' +
             '<button type="button" class="btn small" data-open-centre="' + c.id + '">Manage PINs</button>' +
@@ -3665,15 +3927,15 @@
     load();
   }
 
-  // ---------- 15. PAYMENTS (TWO-TIER FLOW: OWNER -> SERVICE CENTRES; CENTRES -> TECHNICIANS) ----------
+  // ---------- 15. CENTRE BALANCE (OWNER <-> SERVICE CENTRES; CENTRES -> TECHNICIANS) ----------
   async function renderPayments() {
     var ws = currentWorkspace();
     var isOwner = ws.role === 'owner';
     var isCentreAdmin = ws.role === 'centre_admin';
     renderStaffShell(
       '#/app/payments',
-      isOwner ? 'Centre Payments & Stock Settlement' : 'Branch Payouts & Technician Settlement',
-      '<div class="loading"><div class="spinner"></div>Loading payments…</div>',
+      isOwner ? 'Centre Balance & Stock Settlement' : 'Centre Balance & Technician Settlement',
+      '<div class="loading"><div class="spinner"></div>Loading centre balance…</div>',
       '<button type="button" class="btn secondary small" id="pay-stmt">Download Statement PDF</button>'
     );
     var body = document.getElementById('main-body');
@@ -3694,24 +3956,28 @@
         var byTech = data.technician_summary || [];
         var history = data.payment_history || [];
         var stockParts = data.centre_stock_parts || [];
+        var sumNetPay = summary.total_amount != null ? summary.total_amount : 0;
+        var sumDefVal = summary.defective_stock_value != null ? summary.defective_stock_value : (summary.centre_spare_balance || 0);
+        var sumTotBal = summary.total_centre_balance != null ? summary.total_centre_balance : (sumNetPay - sumDefVal);
 
         var flowNote =
           '<div class="callout" style="margin-top:0">' +
+          '<b>Centre Balance Formula:</b> <span class="tnum">Centre Payments (<b>Rs.' + esc(sumNetPay) + '</b>) &minus; Defective Stock Value (<b>Rs.' + esc(sumDefVal) + '</b>) = <b>Total Centre Balance Rs.' + esc(sumTotBal) + '</b></span>. ' +
           (isOwner
-            ? '<b>Two-Tier Settlement Policy:</b> Owner settles 100% of closed warranty payouts directly with Service Centres (<b class="tnum">Rs.180</b> Local / <b class="tnum">Rs.300</b> Outside — zero deductions). Each Service Centre independently pays its field Technicians; Technician payout status below is read-only for Owner review.'
-            : '<b>Branch Settlement Policy:</b> Owner pays 100% of closed warranty payouts to your Service Centre (<b class="tnum">Rs.180</b> Local / <b class="tnum">Rs.300</b> Outside — zero deductions). Manage and record payouts to your branch Technicians directly below.') +
+            ? 'Returning defective spares back to Owner Warehouse reduces Defective Stock Value and updates the Centre Balance.'
+            : 'Returning pending defective spares to Owner clears your Defective Stock Value and updates your Total Centre Balance.') +
           '</div>';
 
         var topBox = isOwner
           ? '<div class="stat-grid">' +
             '<div class="stat"><div class="label">Total Paid by Owner</div><div class="value" style="color:var(--green)">Rs. ' + esc(summary.paid_amount || 0) + '</div><div class="hint tnum">' + (summary.paid_count || 0) + ' complaint(s) settled · ' + history.length + ' transaction(s)</div></div>' +
-            '<div class="stat"><div class="label">Pending Balance Due</div><div class="value" style="color:' + ((summary.balance_due || 0) > 0 ? 'var(--amber)' : 'var(--navy-ink)') + '">Rs. ' + esc(summary.balance_due || 0) + '</div><div class="hint tnum">' + (summary.unpaid_count || 0) + ' unpaid complaint(s) across centres</div></div>' +
-            '<div class="stat"><div class="label">Total Centre Payouts</div><div class="value">Rs. ' + esc(summary.total_amount || 0) + '</div><div class="hint tnum">Approved Rs.' + esc(summary.approved_amount || 0) + ' · Pending Rs.' + esc(summary.pending_amount || 0) + '</div></div>' +
+            '<div class="stat"><div class="label">Unpaid Centre Payments</div><div class="value" style="color:' + ((summary.balance_due || 0) > 0 ? 'var(--amber)' : 'var(--navy-ink)') + '">Rs. ' + esc(summary.balance_due || 0) + '</div><div class="hint tnum">' + (summary.unpaid_count || 0) + ' unpaid · Defective Stock Rs.' + esc(sumDefVal) + '</div></div>' +
+            '<div class="stat"><div class="label">Total Centre Balance</div><div class="value">Rs. ' + esc(sumTotBal) + '</div><div class="hint tnum">Payments Rs.' + esc(sumNetPay) + ' - Defective Stock Rs.' + esc(sumDefVal) + '</div></div>' +
             '<div class="stat"><div class="label">Centre Stock (Good + Defective)</div><div class="value">' + esc(summary.total_stock_at_centres || 0) + ' pcs</div><div class="hint tnum">' + esc(summary.total_good_on_hand || 0) + ' Good · ' + esc(summary.total_defective_pending_owner || 0) + ' Defective · ' + esc(summary.total_defective_returned_owner || 0) + ' Returned</div></div>' +
             '</div>'
           : '<div class="stat-grid">' +
-            '<div class="stat"><div class="label">Received from Owner</div><div class="value" style="color:var(--green)">Rs. ' + esc(summary.paid_amount || 0) + '</div><div class="hint tnum">' + (summary.paid_count || 0) + ' settled · Total Earned Rs.' + esc(summary.total_amount || 0) + '</div></div>' +
-            '<div class="stat"><div class="label">Balance Due from Owner</div><div class="value" style="color:' + ((summary.balance_due || 0) > 0 ? 'var(--amber)' : 'var(--navy-ink)') + '">Rs. ' + esc(summary.balance_due || 0) + '</div><div class="hint tnum">' + (summary.unpaid_count || 0) + ' complaint(s) awaiting Owner payout</div></div>' +
+            '<div class="stat"><div class="label">Received from Owner</div><div class="value" style="color:var(--green)">Rs. ' + esc(summary.paid_amount || 0) + '</div><div class="hint tnum">' + (summary.paid_count || 0) + ' settled · Centre Payments Rs.' + esc(sumNetPay) + '</div></div>' +
+            '<div class="stat"><div class="label">Total Centre Balance</div><div class="value" style="color:' + (sumTotBal < 0 ? 'var(--amber)' : 'var(--navy-ink)') + '">Rs. ' + esc(sumTotBal) + '</div><div class="hint tnum">Payments Rs.' + esc(sumNetPay) + ' - Defective Stock Rs.' + esc(sumDefVal) + ' · Due Rs.' + esc(summary.balance_due || 0) + '</div></div>' +
             '<div class="stat"><div class="label">Paid to Technicians</div><div class="value">Rs. ' + esc(summary.tech_paid_amount || 0) + '</div><div class="hint tnum">Due to Technicians: Rs.' + esc(summary.tech_pending_amount || 0) + '</div></div>' +
             '<div class="stat"><div class="label">Branch Stock (Good + Defective)</div><div class="value">' + esc(summary.total_stock_at_centres || 0) + ' pcs</div><div class="hint tnum">' + esc(summary.total_good_on_hand || 0) + ' Good · ' + esc(summary.total_defective_pending_owner || 0) + ' Defective · ' + esc(summary.total_defective_returned_owner || 0) + ' Returned</div></div>' +
             '</div>';
@@ -3728,44 +3994,47 @@
 
         if (isOwner && !activeCentre) {
           centreOverviewHtml =
-            '<div class="card"><div class="section-header" style="margin-bottom:10px"><h3>Service Centres Overview — Payments &amp; Stock (Good + Defective)</h3><span class="small muted">Click any centre to open its full review</span></div>' +
-            '<div class="table-wrap"><table><thead><tr><th>Service Centre</th><th>PINs &amp; Jobs</th><th>Stock &amp; Defective Balance</th><th style="text-align:right">Gross Payouts</th><th style="text-align:right">Defective Spare Deductions</th><th style="text-align:right">Net Payout</th><th style="text-align:right">Paid</th><th style="text-align:right">Balance Due</th><th>Actions</th></tr></thead><tbody>' +
+            '<div class="card"><div class="section-header" style="margin-bottom:10px"><h3>Service Centres Overview — Centre Balance &amp; Stock</h3><span class="small muted">Centre Payments &minus; Defective Stock = Total Centre Balance · click any centre to review</span></div>' +
+            '<div class="table-wrap"><table><thead><tr><th>Service Centre</th><th>PINs &amp; Jobs</th><th>Defective Stock</th><th style="text-align:right">Centre Payments</th><th style="text-align:right">Total Centre Balance</th><th style="text-align:right">Paid</th><th style="text-align:right">Balance Due</th><th>Actions</th></tr></thead><tbody>' +
             (byCentre.length ? byCentre.map(function (r) {
+              var rDefVal = r.defective_stock_value != null ? r.defective_stock_value : (r.centre_spare_balance || 0);
+              var rTotBal = r.total_centre_balance != null ? r.total_centre_balance : ((r.net_centre_total || 0) - rDefVal);
               return '<tr>' +
                 '<td><button type="button" class="btn-link" data-pay-cid="' + r.centre_id + '">' + esc(r.centre_name) + '</button>' +
                 '<div class="sub">' + esc([r.city, r.district].filter(Boolean).join(', ') || '—') + '</div></td>' +
                 '<td class="tnum">' + r.pins_count + ' PINs<div class="sub">' + r.open_complaints + ' open · ' + r.closed_complaints + ' closed</div></td>' +
-                '<td class="tnum"><b>' + (r.stock_total || 0) + ' pcs</b>' +
-                '<div class="sub" style="color:var(--amber)">Defective Balance: Rs.' + (r.centre_spare_balance || 0) + '</div></td>' +
-                '<td class="tnum" style="text-align:right">Rs.' + (r.gross_total || 0) + '</td>' +
-                '<td class="tnum" style="text-align:right;color:var(--amber)">-Rs.' + (r.spare_deduction_total || 0) + '</td>' +
-                '<td class="tnum strong" style="text-align:right">Rs.' + (r.net_centre_total || 0) + '</td>' +
+                '<td class="tnum"><b>' + (r.defective_pending_owner || 0) + ' def pcs</b>' +
+                '<div class="sub" style="color:var(--amber)">Defective Stock: Rs.' + rDefVal + '</div></td>' +
+                '<td class="tnum" style="text-align:right">Rs.' + (r.net_centre_total || 0) + '<div class="sub">Gross Rs.' + (r.gross_total || 0) + '</div></td>' +
+                '<td class="tnum strong" style="text-align:right">Rs.' + rTotBal + '</td>' +
                 '<td class="tnum" style="text-align:right;color:var(--green)">Rs.' + (r.paid_amount || 0) + '</td>' +
                 '<td class="tnum strong" style="text-align:right;color:' + ((r.balance_due || 0) > 0 ? 'var(--amber)' : 'var(--muted)') + '">Rs.' + (r.balance_due || 0) + '</td>' +
                 '<td><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
                 '<button type="button" class="btn small secondary" data-pay-cid="' + r.centre_id + '">Review</button>' +
                 ((r.balance_due || 0) > 0 ? '<button type="button" class="btn small" data-settle-cid="' + r.centre_id + '" data-settle-name="' + esc(r.centre_name) + '" data-settle-amt="' + esc(r.balance_due) + '" data-settle-cnt="' + esc(r.unpaid_count || 0) + '">Pay Balance</button>' : '') +
                 '</div></td></tr>';
-            }).join('') : '<tr><td colspan="9"><div class="empty small">No service centres found.</div></td></tr>') +
+            }).join('') : '<tr><td colspan="8"><div class="empty small">No service centres found.</div></td></tr>') +
             '</tbody></table></div></div>';
         }
 
         if (isOwner && activeCentre) {
+          var acDefVal = activeCentre.defective_stock_value != null ? activeCentre.defective_stock_value : (activeCentre.centre_spare_balance || 0);
+          var acTotBal = activeCentre.total_centre_balance != null ? activeCentre.total_centre_balance : ((activeCentre.net_centre_total || 0) - acDefVal);
           centreReviewHtml =
             '<div class="crumb-bar">' +
             '<button type="button" class="crumb-btn" id="pay-all-centres">All Service Centres</button>' +
             '<span class="crumb-sep">&rsaquo;</span>' +
-            '<button type="button" class="crumb-btn current" aria-current="page">' + esc(activeCentre.centre_name) + ' — Full Review</button>' +
+            '<button type="button" class="crumb-btn current" aria-current="page">' + esc(activeCentre.centre_name) + ' — Centre Balance Review</button>' +
             '<span style="flex:1"></span>' +
             ((activeCentre.balance_due || 0) > 0
               ? '<button type="button" class="btn small" data-settle-cid="' + activeCentre.centre_id + '" data-settle-name="' + esc(activeCentre.centre_name) + '" data-settle-amt="' + esc(activeCentre.balance_due) + '" data-settle-cnt="' + esc(activeCentre.unpaid_count || 0) + '">Pay Balance Due (Rs.' + esc(activeCentre.balance_due) + ')</button>'
-              : badge('All Centre Payouts Settled', 'green')) +
+              : badge('All Centre Balance Settled', 'green')) +
             '</div>' +
             '<div class="stat-grid">' +
-            '<div class="stat"><div class="label">' + esc(activeCentre.centre_name) + ' Net Payout</div><div class="value">Rs. ' + esc(activeCentre.net_centre_total || 0) + '</div><div class="hint tnum">Gross Rs.' + (activeCentre.gross_total || 0) + ' · Defective Spare Ded: -Rs.' + (activeCentre.spare_deduction_total || 0) + '</div></div>' +
+            '<div class="stat"><div class="label">' + esc(activeCentre.centre_name) + ' Total Centre Balance</div><div class="value">Rs. ' + esc(acTotBal) + '</div><div class="hint tnum">Centre Payments Rs.' + (activeCentre.net_centre_total || 0) + ' - Defective Stock Rs.' + acDefVal + '</div></div>' +
             '<div class="stat"><div class="label">Paid by Owner</div><div class="value" style="color:var(--green)">Rs. ' + esc(activeCentre.paid_amount || 0) + '</div><div class="hint tnum">' + activeCentre.paid_count + ' complaint(s) paid</div></div>' +
             '<div class="stat"><div class="label">Balance Due to Centre</div><div class="value" style="color:' + ((activeCentre.balance_due || 0) > 0 ? 'var(--amber)' : 'var(--navy-ink)') + '">Rs. ' + esc(activeCentre.balance_due || 0) + '</div><div class="hint tnum">' + activeCentre.pending_count + ' pending · ' + activeCentre.approved_count + ' approved</div></div>' +
-            '<div class="stat"><div class="label">Centre Defective Balance</div><div class="value" style="color:var(--amber)">Rs. ' + esc(activeCentre.centre_spare_balance || 0) + '</div><div class="hint tnum">' + (activeCentre.defective_pending_owner || 0) + ' defective parts pending return</div></div>' +
+            '<div class="stat"><div class="label">Defective Stock Value</div><div class="value" style="color:var(--amber)">Rs. ' + esc(acDefVal) + '</div><div class="hint tnum">' + (activeCentre.defective_pending_owner || 0) + ' defective parts pending return</div></div>' +
             '</div>';
         }
 
@@ -3825,10 +4094,10 @@
           (curCentre || curStatus ? '<button type="button" class="btn ghost small" id="pay-clear">Clear</button>' : '') +
           '</div></div>';
 
-        var ledgerTable = '<div class="card"><div class="section-header" style="margin-bottom:10px"><h3>Complaint Payout Ledger (' + items.length + ')</h3><span class="small muted">' +
-          (isOwner ? 'Owner pays Centres only · Defective spare parts cost deducted per complaint' : 'Service Centre complaint payout ledger') +
+        var ledgerTable = '<div class="card"><div class="section-header" style="margin-bottom:10px"><h3>Complaint Centre Balance Ledger (' + items.length + ')</h3><span class="small muted">' +
+          (isOwner ? 'Owner pays Centres · Defective spare cost deducted per complaint' : 'Service Centre complaint balance ledger') +
           '</span></div>' +
-          (items.length ? '<div class="table-wrap"><table><thead><tr><th>Complaint &amp; Address</th><th>PIN / Band</th><th>Assigned Tech</th><th style="text-align:right">Gross Payout</th><th style="text-align:right">Spare Deduction</th><th style="text-align:right">Net Payout</th><th>Owner &rarr; Centre Status</th><th>Actions</th></tr></thead><tbody>' +
+          (items.length ? '<div class="table-wrap"><table><thead><tr><th>Complaint &amp; Address</th><th>PIN / Band</th><th>Assigned Tech</th><th style="text-align:right">Gross Payment</th><th style="text-align:right">Spare Deduction</th><th style="text-align:right">Net Centre Balance</th><th>Owner &rarr; Centre Status</th><th>Actions</th></tr></thead><tbody>' +
             items.map(function (p) {
               var btns = [];
               if (isOwner && p.status === 'pending') {
@@ -4162,15 +4431,20 @@
       var activeTechs = techs.filter(function (t) { return !t.is_blocked; });
       var centrePins = d.centre_pins || [];
 
+      var psNet = ps.total_amount != null ? ps.total_amount : (ps.gross_total || 0);
+      var psDefVal = ps.defective_stock_value != null ? ps.defective_stock_value : (d.defective_stock_value || 0);
+      var psTotBal = ps.total_centre_balance != null ? ps.total_centre_balance : (d.total_centre_balance != null ? d.total_centre_balance : (psNet - psDefVal));
       body.innerHTML =
         '<div class="callout" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:0">' +
-        '<div><b>' + esc(d.centre_name || 'Service Centre') + '</b> · Branch Operations, PIN Coverage, Spare Stock &amp; Payouts</div>' +
-        '<div style="display:flex;gap:8px;flex-wrap:wrap"><a href="#/app/stock" class="btn small secondary">Centre Stock</a><a href="#/app/payments" class="btn small secondary">Payouts &amp; Statement</a></div></div>' +
-        '<div class="stat-grid">' +
-        '<div class="stat" id="cm-kpi-unassigned"><div class="label">Unassigned Dispatch</div><div class="value" style="color:' + ((d.unassigned_jobs || 0) > 0 ? 'var(--orange)' : 'var(--navy)') + '">' + (d.unassigned_jobs || 0) + '</div><div class="hint">Open jobs needing technician</div></div>' +
-        '<div class="stat" id="cm-kpi-open"><div class="label">Open Branch Jobs</div><div class="value">' + d.pending_complaints + '</div><div class="hint">' + (d.overdue_sla || 0) + ' SLA overdue · ' + d.closed_complaints + ' closed</div></div>' +
-        '<div class="stat" id="cm-kpi-pay"><div class="label">Centre Payouts from Owner</div><div class="value">Rs. ' + esc(ps.total_amount || ps.gross_total || 0) + '</div><div class="hint tnum">Received Rs.' + esc(ps.paid_amount || 0) + ' · Due Rs.' + esc(ps.balance_due != null ? ps.balance_due : (ps.pending_amount || 0)) + ' · Tech Due Rs.' + esc(ps.tech_pending_amount || 0) + '</div></div>' +
-        '<div class="stat"><div class="label">Pending Defective &rarr; Owner</div><div class="value">' + (d.total_defective_pending_owner || 0) + ' pcs</div><div class="hint">' + (d.total_defective_pending_tech || 0) + ' pending w/ tech · ' + (d.total_defective_returned_owner || 0) + ' returned · ' + centrePins.length + ' PINs</div></div>' +
+        '<div><b>' + esc(d.centre_name || 'Service Centre') + '</b> · Branch Operations, PIN Coverage, Spare Stock &amp; Centre Balance</div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap"><a href="#/app/stock" class="btn small secondary">Centre Stock</a><a href="#/app/payments" class="btn small secondary">Centre Balance &amp; Statement</a></div></div>' +
+        '<div class="stat-grid" style="grid-template-columns:repeat(3, 1fr)">' +
+        '<button type="button" class="stat" id="cm-kpi-new"><div class="label">New Complaints</div><div class="value" style="color:' + ((d.new_complaints || 0) > 0 ? 'var(--navy)' : 'var(--navy-ink)') + '">' + (d.new_complaints || 0) + '</div><div class="hint">' + (d.unassigned_jobs || 0) + ' needing tech · Click to view</div></button>' +
+        '<button type="button" class="stat" id="cm-kpi-open"><div class="label">Pending Complaints</div><div class="value" style="color:' + ((d.pending_complaints || 0) > 0 ? 'var(--amber)' : 'var(--navy-ink)') + '">' + (d.pending_complaints || 0) + '</div><div class="hint">' + (d.overdue_sla || 0) + ' SLA overdue · Click to view</div></button>' +
+        '<button type="button" class="stat" id="cm-kpi-closed"><div class="label">Closed Complaints</div><div class="value" style="color:var(--green)">' + (d.closed_complaints || 0) + '</div><div class="hint">Completed &amp; closed · Click to view</div></button>' +
+        '<button type="button" class="stat" id="cm-kpi-rep"><div class="label">Replacement Requests</div><div class="value">' + (d.replacement_requests || 0) + '</div><div class="hint">' + (d.replacement_pending || 0) + ' pending · ' + (d.replacement_issued || 0) + ' approved · Click to view</div></button>' +
+        '<button type="button" class="stat" id="cm-kpi-pay"><div class="label">Total Centre Balance</div><div class="value">Rs. ' + esc(psTotBal) + '</div><div class="hint tnum">Payments Rs.' + esc(psNet) + ' - Defective Stock Rs.' + esc(psDefVal) + '</div></button>' +
+        '<button type="button" class="stat" id="cm-kpi-def"><div class="label">Pending Defective &rarr; Owner</div><div class="value">' + (d.total_defective_pending_owner || 0) + ' pcs</div><div class="hint">' + (d.total_defective_pending_tech || 0) + ' w/ tech · ' + (d.total_defective_returned_owner || 0) + ' returned · ' + centrePins.length + ' PINs</div></button>' +
         '</div>' +
         '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">Branch Stock Accountability</h3><span class="small muted">Synchronized live with Owner Warehouse</span></div>' +
         '<div class="rating-pillars" style="grid-template-columns:repeat(6, 1fr)">' +
@@ -4386,7 +4660,7 @@
         qb.innerHTML = filtered.slice(0, 30).map(function (c) {
           var actLbl = c.status === 'closed' || c.status === 'cancelled'
             ? 'View'
-            : (!c.technician_id ? 'Assign Tech' : (c.status === 'service_completed' ? 'Verify Happy Code' : 'Update Repair'));
+            : (!c.technician_id ? 'Assign Tech' : (c.status === 'service_completed' ? 'Verify / Close' : 'Update Repair'));
           var actCls = c.status === 'service_completed' ? 'amber' : (!c.technician_id ? '' : 'secondary');
           var addrLine = [c.area, c.city].filter(Boolean).join(', ');
           return '<tr><td class="mono strong">' + esc(c.complaint_no) + '</td>' +
@@ -4408,13 +4682,18 @@
           renderQueueRows();
         };
       });
-      var kUn = document.getElementById('cm-kpi-unassigned');
-      if (kUn) kUn.onclick = function () {
-        var btn = body.querySelector('[data-qf="unassigned"]');
-        if (btn) btn.click();
-      };
+      var kNew = document.getElementById('cm-kpi-new');
+      if (kNew) kNew.onclick = function () { location.hash = '#/app/complaints?status=centre_assigned'; };
+      var kOpen = document.getElementById('cm-kpi-open');
+      if (kOpen) kOpen.onclick = function () { location.hash = '#/app/complaints?status=pending'; };
+      var kClosed = document.getElementById('cm-kpi-closed');
+      if (kClosed) kClosed.onclick = function () { location.hash = '#/app/complaints?status=closed'; };
+      var kRep = document.getElementById('cm-kpi-rep');
+      if (kRep) kRep.onclick = function () { location.hash = '#/app/replacements'; };
       var kPay = document.getElementById('cm-kpi-pay');
       if (kPay) kPay.onclick = function () { location.hash = '#/app/payments'; };
+      var kDef = document.getElementById('cm-kpi-def');
+      if (kDef) kDef.onclick = function () { location.hash = '#/app/stock'; };
       renderQueueRows();
     } catch (e) {
       showAlert(body, e.message || 'Unable to load centre dashboard.', 'error');
@@ -6510,6 +6789,8 @@
 
   // ---------- Router (Owner & Service Centre Manager Portals Only) ----------
   async function route() {
+    clearReplacementPoll();
+    clearComplaintModalPoll();
     closeLightbox();
     closeModal();
     Api.get('/api/v1/public/settings/contact').then(function (c) {

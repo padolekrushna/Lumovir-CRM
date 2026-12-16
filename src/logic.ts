@@ -538,6 +538,7 @@ export function registerComplaint(params: {
     pin_code: effectivePin || null,
     service_address: resolvedServiceAddress,
     no_spare_reason: null,
+    replacement_decision: null,
     created_at: new Date(now).toISOString(),
     closed_at: null,
     delay_reason: null,
@@ -741,11 +742,11 @@ export function usePartOnJob(
   const collectDef = Boolean(opts?.collect_defective);
   const submitToCentre = collectDef && opts?.submit_defective_to_centre !== false;
   if (collectDef) {
-    if (submitToCentre || !techRow) {
+    if (submitToCentre) {
       centreStock.defective_qty += q;
       centreStock.defective_received_tech += q;
       if (techRow) techRow.defective_handed_back += q;
-    } else {
+    } else if (techRow) {
       techRow.defective_qty = (techRow.defective_qty || 0) + q;
     }
   }
@@ -758,7 +759,7 @@ export function usePartOnJob(
     used_by: usedBy,
     technician_id: techId,
     defective_collected: collectDef,
-    defective_submitted_to_centre: submitToCentre || (collectDef && !techRow),
+    defective_submitted_to_centre: submitToCentre,
     created_at: nowIso(),
   });
 
@@ -769,9 +770,11 @@ export function usePartOnJob(
     note:
       `${q}x ${part?.name || `Part #${partId}`} used from ${consumedFrom}` +
       (collectDef
-        ? submitToCentre || !techRow
+        ? submitToCentre
           ? ' · Defective collected & submitted to Centre Stock'
-          : ' · Defective collected by technician (pending centre handback)'
+          : techRow
+            ? ' · Defective collected by technician (pending centre handback)'
+            : ' · Defective not yet submitted to Centre'
         : ''),
     actor_name: usedBy,
     created_at: nowIso(),
@@ -981,7 +984,12 @@ export function createPaymentOnClosure(complaint: Complaint): Payment | null {
   const warranty = complaint.warranty_id
     ? db.warranties.find((w) => w.id === complaint.warranty_id)
     : null;
-  if (!warranty || warranty.status !== 'active') return null;
+  const hasIssuedReplacement = db.replacements.some(
+    (r) => r.complaint_id === complaint.id && r.status === 'issued'
+  );
+  if (!warranty || (warranty.status !== 'active' && !(warranty.status === 'transferred' && hasIssuedReplacement))) {
+    return null;
+  }
   const payment: Payment = {
     id: nextId('payments'),
     complaint_id: complaint.id,
@@ -2021,6 +2029,16 @@ export function receiveCollectedDefectiveFromTech(params: {
       `Technician has ${pendingDef} pending defective and ${ts.good_qty} good "${part.name}" to hand back`
     );
   }
+  let remainingToMark = qty;
+  for (const u of db.partUsages) {
+    if (remainingToMark <= 0) break;
+    if (u.part_id !== part.id || u.technician_id !== tech.id) continue;
+    if (u.defective_collected === false || u.defective_submitted_to_centre !== false) continue;
+    const comp = db.complaints.find((c) => c.id === u.complaint_id);
+    if (!comp || comp.centre_id !== Number(params.centre_id)) continue;
+    u.defective_submitted_to_centre = true;
+    remainingToMark -= u.qty || 1;
+  }
   logActivity(
     params.actor_name,
     params.actor_role,
@@ -2419,7 +2437,9 @@ export function reconcilePaymentsAndStock(): void {
       const comp = db.complaints.find((c) => c.id === u.complaint_id);
       return comp && comp.centre_id === cs.centre_id;
     });
-    const defCollected = usages.reduce((s, u) => s + (u.qty || 1), 0);
+    const defCollected = usages
+      .filter((u) => u.defective_collected !== false && u.defective_submitted_to_centre !== false)
+      .reduce((s, u) => s + (u.qty || 1), 0);
     const retChallans = db.challans.filter(
       (ch) => ch.type === 'return' && ch.centre_id === cs.centre_id && ch.part_id === cs.part_id && ch.status === 'confirmed'
     );
@@ -2501,6 +2521,9 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
       spare_deduction_total,
       net_centre_total,
       centre_spare_balance,
+      defective_stock_value: centre_spare_balance,
+      centre_balance: balance_due - centre_spare_balance,
+      total_centre_balance: net_centre_total - centre_spare_balance,
       good_on_hand,
       good_received,
       good_issued_tech,
@@ -2522,17 +2545,21 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
   const totalDefectivePendingOwner = by_centre.reduce((s, c) => s + c.defective_pending_owner, 0);
   const totalDefectiveReturnedOwner = by_centre.reduce((s, c) => s + c.defective_returned_owner, 0);
   const totalDefectiveWithTech = by_centre.reduce((s, c) => s + c.defective_with_tech, 0);
+  const totalBalanceDue = totalPending + totalApproved;
 
   return {
     pending_amount: totalPending,
     approved_amount: totalApproved,
-    balance_due: totalPending + totalApproved,
+    balance_due: totalBalanceDue,
     paid_amount: totalPaid,
     total_amount: totalNet,
     gross_total: totalGross,
     spare_deduction_total: totalSpareDeduction,
     net_centre_total: totalNet,
     centre_spare_balance: totalSpareBalance,
+    defective_stock_value: totalSpareBalance,
+    centre_balance: totalBalanceDue - totalSpareBalance,
+    total_centre_balance: totalNet - totalSpareBalance,
     total_good_on_hand: totalGoodOnHand,
     total_defective_pending_owner: totalDefectivePendingOwner,
     total_defective_returned_owner: totalDefectiveReturnedOwner,

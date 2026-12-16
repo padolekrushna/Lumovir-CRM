@@ -194,32 +194,43 @@ ownerRouter.get('/dashboard/owner', ownerOnly, (req, res) => {
     total_good_issued_tech: totalGoodIssuedTech,
     total_defective_pending_owner: totalDefectivePendingOwner,
     total_defective_returned_owner: totalDefectiveReturnedOwner,
-    centre_payments: {
-      pending: filteredPayments.filter((p) => p.status === 'pending').length,
-      approved: filteredPayments.filter((p) => p.status === 'approved').length,
-      paid: filteredPayments.filter((p) => p.status === 'paid').length,
-      pending_amount: filteredPayments
+    centre_payments: (() => {
+      const paySum = computeCentrePaymentSummaries(centreId);
+      const pendingAmt = filteredPayments
         .filter((p) => p.status === 'pending')
-        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
-      approved_amount: filteredPayments
+        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0);
+      const approvedAmt = filteredPayments
         .filter((p) => p.status === 'approved')
-        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
-      paid_amount: filteredPayments
+        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0);
+      const paidAmt = filteredPayments
         .filter((p) => p.status === 'paid')
-        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
-      gross_total: filteredPayments.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
-      spare_deduction_total: filteredPayments.reduce((s, p) => s + (p.spare_part_deduction || 0), 0),
-      technician_deduction_total: 0,
-      net_centre_total: filteredPayments.reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
-      total_amount: filteredPayments.reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
-      tech_pending_amount: filteredPayments
-        .filter((p) => p.technician_id && p.tech_payout_status === 'pending')
-        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
-      tech_paid_amount: filteredPayments
-        .filter((p) => p.technician_id && p.tech_payout_status === 'paid')
-        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
-      by_centre: computeCentrePaymentSummaries(centreId).by_centre,
-    },
+        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0);
+      const netTotal = filteredPayments.reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0);
+      const defVal = paySum.defective_stock_value;
+      return {
+        pending: filteredPayments.filter((p) => p.status === 'pending').length,
+        approved: filteredPayments.filter((p) => p.status === 'approved').length,
+        paid: filteredPayments.filter((p) => p.status === 'paid').length,
+        pending_amount: pendingAmt,
+        approved_amount: approvedAmt,
+        paid_amount: paidAmt,
+        gross_total: filteredPayments.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+        spare_deduction_total: filteredPayments.reduce((s, p) => s + (p.spare_part_deduction || 0), 0),
+        technician_deduction_total: 0,
+        net_centre_total: netTotal,
+        total_amount: netTotal,
+        defective_stock_value: defVal,
+        centre_balance: (pendingAmt + approvedAmt) - defVal,
+        total_centre_balance: netTotal - defVal,
+        tech_pending_amount: filteredPayments
+          .filter((p) => p.technician_id && p.tech_payout_status === 'pending')
+          .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+        tech_paid_amount: filteredPayments
+          .filter((p) => p.technician_id && p.tech_payout_status === 'paid')
+          .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+        by_centre: paySum.by_centre,
+      };
+    })(),
     customer_feedback: db.feedback.filter((f) => !centreId || f.centre_id === centreId).length,
     failed_notifications: db.notifications.filter((n) => n.status === 'failed').length,
     unassigned_complaints: filtered.filter(
@@ -291,7 +302,7 @@ ownerRouter.get('/products/:pid', staffRole, (req, res) => {
   res.json(p);
 });
 
-ownerRouter.put('/products/:pid', ownerOnly, (req, res) => {
+ownerRouter.put('/products/:pid', ownerOnly, (req: AuthRequest, res) => {
   const p = db.products.find((x) => x.id === Number(req.params.pid));
   if (!p) {
     res.status(404).json({ detail: 'Product not found' });
@@ -310,15 +321,25 @@ ownerRouter.put('/products/:pid', ownerOnly, (req, res) => {
     }
     p.code = nextCode;
   }
+  if ('name' in b && b.name !== undefined) {
+    const nextName = String(b.name).trim();
+    if (!nextName) {
+      res.status(400).json({ detail: 'Product name is required' });
+      return;
+    }
+    p.name = nextName;
+  }
   for (const k of [
-    'name',
     'default_warranty_months',
     'motor_warranty_months',
     'electrical_warranty_months',
-    'active',
   ] as const) {
-    if (k in b) (p as any)[k] = b[k];
+    if (k in b && b[k] !== undefined && b[k] !== null && b[k] !== '') {
+      (p as any)[k] = Number(b[k]);
+    }
   }
+  if ('active' in b) p.active = Boolean(b.active);
+  logActivity(req.user!.name, req.user!.role, `Product updated: ${p.code} — ${p.name}`, 'product', p.id);
   res.json(p);
 });
 
@@ -357,15 +378,49 @@ ownerRouter.post('/ranges', ownerOnly, (req: AuthRequest, res, next) => {
   }
 });
 
-ownerRouter.put('/ranges/:rid', ownerOnly, (req, res) => {
+ownerRouter.put('/ranges/:rid', ownerOnly, (req: AuthRequest, res) => {
   const r = db.ranges.find((x) => x.id === Number(req.params.rid));
   if (!r) {
     res.status(404).json({ detail: 'Range not found' });
     return;
   }
   const b = req.body || {};
-  if ('name' in b && b.name) r.name = String(b.name).trim();
+  if ('product_id' in b && b.product_id !== undefined) {
+    const nextPid = Number(b.product_id);
+    if (!db.products.some((p) => p.id === nextPid)) {
+      res.status(404).json({ detail: 'Product not found' });
+      return;
+    }
+    r.product_id = nextPid;
+  }
+  if ('code' in b && b.code !== undefined) {
+    const nextCode = String(b.code).trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(nextCode)) {
+      res.status(400).json({ detail: 'Range/Series code must be exactly 2 uppercase letters' });
+      return;
+    }
+    if (db.ranges.some((x) => x.id !== r.id && x.product_id === r.product_id && x.code.toUpperCase() === nextCode)) {
+      res.status(409).json({ detail: `Range code ${nextCode} already exists for this product` });
+      return;
+    }
+    r.code = nextCode;
+    for (const m of db.models) {
+      if (m.range_id === r.id) {
+        m.series = nextCode;
+        m.product_id = r.product_id;
+      }
+    }
+  }
+  if ('name' in b && b.name !== undefined) {
+    const nextName = String(b.name).trim();
+    if (!nextName) {
+      res.status(400).json({ detail: 'Range name is required' });
+      return;
+    }
+    r.name = nextName;
+  }
   if ('active' in b) r.active = Boolean(b.active);
+  logActivity(req.user!.name, req.user!.role, `Range updated: ${r.code} — ${r.name}`, 'range', r.id);
   res.json(r);
 });
 
@@ -431,28 +486,67 @@ ownerRouter.get('/models/:mid', staffRole, (req, res) => {
   res.json(m);
 });
 
-ownerRouter.put('/models/:mid', ownerOnly, (req, res) => {
+ownerRouter.put('/models/:mid', ownerOnly, (req: AuthRequest, res) => {
   const m = db.models.find((x) => x.id === Number(req.params.mid));
   if (!m) {
     res.status(404).json({ detail: 'Model not found' });
     return;
   }
   const b = req.body || {};
+  if ('product_id' in b && b.product_id !== undefined) {
+    const pid = Number(b.product_id);
+    if (!db.products.some((p) => p.id === pid)) {
+      res.status(404).json({ detail: 'Product not found' });
+      return;
+    }
+    m.product_id = pid;
+  }
+  if ('range_id' in b && b.range_id !== undefined && b.range_id !== null && b.range_id !== '') {
+    const rid = Number(b.range_id);
+    const rng = db.ranges.find((r) => r.id === rid);
+    if (!rng) {
+      res.status(404).json({ detail: 'Range not found' });
+      return;
+    }
+    m.range_id = rng.id;
+    m.product_id = rng.product_id;
+    m.series = rng.code;
+  } else if ('series' in b && b.series !== undefined) {
+    m.series = String(b.series).trim().toUpperCase();
+  }
+  if ('code' in b && b.code !== undefined) {
+    const nextCode = String(b.code).trim().toUpperCase();
+    if (!/^[A-Z0-9]{2,12}$/.test(nextCode)) {
+      res.status(400).json({ detail: 'Model code must be 2-12 uppercase letters/digits' });
+      return;
+    }
+    if (db.models.some((x) => x.id !== m.id && x.code.toUpperCase() === nextCode)) {
+      res.status(409).json({ detail: `Model code ${nextCode} already exists` });
+      return;
+    }
+    m.code = nextCode;
+  }
+  if ('name' in b && b.name !== undefined) {
+    const nextName = String(b.name).trim();
+    if (!nextName) {
+      res.status(400).json({ detail: 'Model name is required' });
+      return;
+    }
+    m.name = nextName;
+  }
+  if ('size' in b) m.size = b.size ? String(b.size).trim() : null;
+  if ('colour' in b) m.colour = b.colour ? String(b.colour).trim() : null;
   for (const k of [
-    'product_id',
-    'range_id',
-    'code',
-    'name',
-    'series',
-    'size',
-    'colour',
     'warranty_months',
     'motor_warranty_months',
     'electrical_warranty_months',
-    'active',
   ] as const) {
-    if (k in b) (m as any)[k] = b[k];
+    if (k in b && b[k] !== undefined && b[k] !== null && b[k] !== '') {
+      (m as any)[k] = Number(b[k]);
+    }
   }
+  if ('active' in b) m.active = Boolean(b.active);
+  logActivity(req.user!.name, req.user!.role, `Model updated: ${m.code} — ${m.name}`, 'model', m.id);
   res.json(m);
 });
 
@@ -484,16 +578,24 @@ ownerRouter.post('/problems', ownerOnly, (req, res) => {
   res.json(p);
 });
 
-ownerRouter.put('/problems/:pid', ownerOnly, (req, res) => {
+ownerRouter.put('/problems/:pid', ownerOnly, (req: AuthRequest, res) => {
   const p = db.problems.find((x) => x.id === Number(req.params.pid));
   if (!p) {
     res.status(404).json({ detail: 'Problem not found' });
     return;
   }
   const b = req.body || {};
-  if ('label' in b && b.label !== undefined) p.label = String(b.label).trim();
+  if ('label' in b && b.label !== undefined) {
+    const lbl = String(b.label).trim();
+    if (!lbl) {
+      res.status(400).json({ detail: 'Problem label is required' });
+      return;
+    }
+    p.label = lbl;
+  }
   if ('product_id' in b && b.product_id !== undefined) p.product_id = Number(b.product_id);
   if ('active' in b && b.active !== undefined) p.active = Boolean(b.active);
+  logActivity(req.user!.name, req.user!.role, `Problem updated: ${p.label}`, 'problem', p.id);
   res.json(p);
 });
 
@@ -608,6 +710,73 @@ ownerRouter.post('/inventory/models/:mid/parts', ownerOnly, (req: AuthRequest, r
   } catch (err) {
     next(err);
   }
+});
+
+ownerRouter.put('/inventory/parts/:pid', ownerOnly, (req: AuthRequest, res) => {
+  const part = db.parts.find((p) => p.id === Number(req.params.pid));
+  if (!part) {
+    res.status(404).json({ detail: 'Spare part not found' });
+    return;
+  }
+  const b = req.body || {};
+  if ('name' in b && b.name !== undefined) {
+    const nextName = String(b.name).trim();
+    if (!nextName) {
+      res.status(400).json({ detail: 'Spare part name is required' });
+      return;
+    }
+    part.name = nextName;
+  }
+  if ('code' in b && b.code !== undefined) {
+    const nextCode = String(b.code).trim().toUpperCase();
+    if (!nextCode) {
+      res.status(400).json({ detail: 'Spare part code is required' });
+      return;
+    }
+    if (db.parts.some((x) => x.id !== part.id && x.code.toUpperCase() === nextCode)) {
+      res.status(409).json({ detail: `Spare part code ${nextCode} already exists` });
+      return;
+    }
+    part.code = nextCode;
+  }
+  if ('model_id' in b && b.model_id !== undefined) {
+    if (b.model_id === null || b.model_id === '') {
+      part.model_id = null;
+    } else {
+      const mid = Number(b.model_id);
+      if (!db.models.some((m) => m.id === mid)) {
+        res.status(404).json({ detail: 'Model not found' });
+        return;
+      }
+      part.model_id = mid;
+    }
+  }
+  if ('unit' in b && b.unit !== undefined) {
+    part.unit = String(b.unit).trim() || 'pcs';
+  }
+  const wh = getWarehouseStock(part.id);
+  if ('warehouse_good' in b && b.warehouse_good !== undefined && b.warehouse_good !== '') {
+    const g = Number(b.warehouse_good);
+    if (!Number.isInteger(g) || g < 0) {
+      res.status(400).json({ detail: 'warehouse_good must be a non-negative whole number' });
+      return;
+    }
+    wh.good_qty = g;
+  }
+  if ('warehouse_defective' in b && b.warehouse_defective !== undefined && b.warehouse_defective !== '') {
+    const d = Number(b.warehouse_defective);
+    if (!Number.isInteger(d) || d < 0) {
+      res.status(400).json({ detail: 'warehouse_defective must be a non-negative whole number' });
+      return;
+    }
+    wh.defective_qty = d;
+  }
+  logActivity(req.user!.name, req.user!.role, `Spare part updated: ${part.code} — ${part.name}`, 'part', part.id);
+  res.json({
+    ...part,
+    warehouse_good: wh.good_qty,
+    warehouse_defective: wh.defective_qty,
+  });
 });
 
 ownerRouter.post('/inventory/parts/:pid/restock', ownerOnly, (req: AuthRequest, res, next) => {
