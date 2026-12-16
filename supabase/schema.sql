@@ -215,6 +215,7 @@ create table if not exists complaints (
   cancel_reason text,
   reopen_reason text,
   no_spare_reason text,
+  replacement_decision text,
   happy_code_hash text,
   happy_code_attempts integer not null default 0,
   happy_code_blocked_until timestamptz,
@@ -357,6 +358,7 @@ create table if not exists payments (
   centre_id bigint not null references centres(id) on delete cascade,
   amount integer not null,
   gross_amount integer not null,
+  spare_part_deduction numeric(12, 2) not null default 0,
   technician_id bigint references staff_users(id) on delete set null,
   technician_deduction integer not null default 0,
   net_centre_amount integer not null default 0,
@@ -656,4 +658,18 @@ create index if not exists idx_credit_note_items_cn on credit_note_items(credit_
 create index if not exists idx_debit_notes_vendor on debit_notes(vendor_id);
 create index if not exists idx_debit_notes_purchase on debit_notes(purchase_id);
 create index if not exists idx_debit_note_items_dn on debit_note_items(debit_note_id);
+
+-- Idempotent additive migrations for existing Supabase deployments
+alter table if exists complaints add column if not exists no_spare_reason text;
+alter table if exists complaints add column if not exists replacement_decision text;
+alter table if exists payments add column if not exists spare_part_deduction numeric(12, 2) not null default 0;
+alter table if exists payments add column if not exists technician_id bigint references staff_users(id) on delete set null;
+alter table if exists payments add column if not exists technician_deduction integer not null default 0;
+alter table if exists payments add column if not exists net_centre_amount integer not null default 0;
+alter table if exists payments add column if not exists tech_payout_status text not null default 'na';
+alter table if exists payments add column if not exists tech_payment_mode text;
+alter table if exists payments add column if not exists tech_reference_id text;
+alter table if exists payments add column if not exists tech_paid_at timestamptz;
+alter table if exists technician_stock add column if not exists defective_qty integer not null default 0;
+
 

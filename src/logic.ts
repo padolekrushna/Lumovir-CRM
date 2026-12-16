@@ -2428,34 +2428,15 @@ export function reconcilePaymentsAndStock(): void {
     }
   }
 
-  // 2. Reconcile Centre Stock: ensure mathematical identity
-  // good_received = good_qty + good_issued_tech + direct_usages
-  // defective_qty = collected_from_jobs - returned_to_owner
+  // 2. Clamp Centre Stock counters non-negative without overwriting transactional ledger movements
+  // (Transfers, Technician issues, Job spare usages, Defective receipts, Return slips, and HQ Sales already update these atomically.)
   for (const cs of db.centreStock) {
-    const usages = db.partUsages.filter((u) => {
-      if (u.part_id !== cs.part_id) return false;
-      const comp = db.complaints.find((c) => c.id === u.complaint_id);
-      return comp && comp.centre_id === cs.centre_id;
-    });
-    const defCollected = usages
-      .filter((u) => u.defective_collected !== false && u.defective_submitted_to_centre !== false)
-      .reduce((s, u) => s + (u.qty || 1), 0);
-    const retChallans = db.challans.filter(
-      (ch) => ch.type === 'return' && ch.centre_id === cs.centre_id && ch.part_id === cs.part_id && ch.status === 'confirmed'
-    );
-    const defReturned = retChallans.reduce((s, ch) => s + ch.qty_defective, 0);
-    cs.defective_returned_owner = defReturned;
-    cs.defective_qty = Math.max(0, defCollected - defReturned);
-    cs.defective_received_tech = defCollected;
-
-    const tStock = db.techStock.filter((ts) => ts.centre_id === cs.centre_id && ts.part_id === cs.part_id);
-    const techGood = tStock.reduce((s, ts) => s + (ts.good_qty || 0), 0);
-    cs.good_issued_tech = techGood;
-
-    const directUsages = usages.filter((u) => !u.technician_id).reduce((s, u) => s + (u.qty || 1), 0);
-    if (cs.good_received > 0) {
-      cs.good_qty = Math.max(0, cs.good_received - cs.good_issued_tech - directUsages);
-    }
+    cs.good_qty = Math.max(0, cs.good_qty || 0);
+    cs.defective_qty = Math.max(0, cs.defective_qty || 0);
+    cs.good_received = Math.max(0, cs.good_received || 0);
+    cs.good_issued_tech = Math.max(0, cs.good_issued_tech || 0);
+    cs.defective_received_tech = Math.max(0, cs.defective_received_tech || 0);
+    cs.defective_returned_owner = Math.max(0, cs.defective_returned_owner || 0);
   }
 }
 
@@ -4015,9 +3996,11 @@ export function createDebitNote(
   if (dn.purchase_id) {
     const bill = db.purchaseInvoices.find((p) => p.id === dn.purchase_id);
     if (bill) {
-      bill.paid_amount = round2(bill.paid_amount + grandTotal);
+      bill.paid_amount = Math.min(bill.grand_total, round2(bill.paid_amount + grandTotal));
       if (bill.paid_amount >= bill.grand_total - 0.01) {
         bill.payment_status = 'paid';
+      } else if (bill.paid_amount > 0.01) {
+        bill.payment_status = 'partial';
       }
     }
   }

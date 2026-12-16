@@ -360,7 +360,13 @@ purchaseSalesRouter.post('/debit-notes/:id/cancel', ownerOnly, (req: AuthRequest
     if (dn.purchase_id) {
       const bill = db.purchaseInvoices.find((p) => p.id === dn.purchase_id);
       if (bill) {
-        bill.paid_amount = Math.max(0, round2(bill.paid_amount - dn.grand_total));
+        const cashPaid = db.purchasePayments
+          .filter((pp) => pp.purchase_id === bill.id)
+          .reduce((s, pp) => s + pp.amount, 0);
+        const activeDnCredits = db.debitNotes
+          .filter((other) => other.purchase_id === bill.id && other.status !== 'cancelled')
+          .reduce((s, other) => s + other.grand_total, 0);
+        bill.paid_amount = Math.min(bill.grand_total, Math.max(0, round2(cashPaid + activeDnCredits)));
         bill.payment_status = bill.paid_amount <= 0.01 ? 'unpaid' : (bill.paid_amount < bill.grand_total - 0.01 ? 'partial' : 'paid');
       }
     }

@@ -45,6 +45,8 @@ function maxIdOf(rows: Array<{ id: number }>): number {
 
 const missingTablesWarned = new Set<string>();
 let serialDispatchUnsupported = false;
+let complaintExtraColsUnsupported = false;
+let paymentSpareDeductionUnsupported = false;
 
 function isMissingRelationOrCacheErr(msg: string): boolean {
   return /does not exist|schema cache|PGRST205|Could not find the table/i.test(msg || '');
@@ -106,6 +108,24 @@ function stripSerialDispatchFields(rows: Array<Record<string, unknown>>): Array<
   });
 }
 
+function stripComplaintExtraFields(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const {
+      no_spare_reason: _ns,
+      replacement_decision: _rd,
+      ...rest
+    } = row;
+    return rest;
+  });
+}
+
+function stripPaymentSpareDeduction(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const { spare_part_deduction: _sp, ...rest } = row;
+    return rest;
+  });
+}
+
 async function upsertChunks(
   client: SupabaseClient,
   table: string,
@@ -117,6 +137,12 @@ async function upsertChunks(
   let payload = talukaUnsupportedTables.has(table) ? stripTalukaField(rows) : rows;
   if (table === 'serials' && serialDispatchUnsupported) {
     payload = stripSerialDispatchFields(payload);
+  }
+  if (table === 'complaints' && complaintExtraColsUnsupported) {
+    payload = stripComplaintExtraFields(payload);
+  }
+  if (table === 'payments' && paymentSpareDeductionUnsupported) {
+    payload = stripPaymentSpareDeduction(payload);
   }
   const chunkSize = 500;
   for (let i = 0; i < payload.length; i += chunkSize) {
@@ -143,6 +169,30 @@ async function upsertChunks(
           `[SupabaseSync] 'serials' invoice dispatch columns not present yet; retrying without them. Apply supabase/schema.sql migration.`
         );
         return upsertChunks(client, table, stripSerialDispatchFields(rows), onConflict, optional);
+      }
+      if (
+        table === 'complaints' &&
+        !complaintExtraColsUnsupported &&
+        /(no_spare_reason|replacement_decision)/i.test(error.message) &&
+        /column|schema cache/i.test(error.message)
+      ) {
+        complaintExtraColsUnsupported = true;
+        console.warn(
+          `[SupabaseSync] 'complaints' extra columns not present yet; retrying without them. Apply supabase/schema.sql migration.`
+        );
+        return upsertChunks(client, table, stripComplaintExtraFields(rows), onConflict, optional);
+      }
+      if (
+        table === 'payments' &&
+        !paymentSpareDeductionUnsupported &&
+        /spare_part_deduction/i.test(error.message) &&
+        /column|schema cache/i.test(error.message)
+      ) {
+        paymentSpareDeductionUnsupported = true;
+        console.warn(
+          `[SupabaseSync] 'payments.spare_part_deduction' column not present yet; retrying without it. Apply supabase/schema.sql migration.`
+        );
+        return upsertChunks(client, table, stripPaymentSpareDeduction(rows), onConflict, optional);
       }
       if (
         !talukaUnsupportedTables.has(table) &&
@@ -183,7 +233,7 @@ async function reconcileDeletedIds(
   }
 }
 
-function buildSnapshotPayload(includePinDirectory: boolean) {
+export function buildSnapshotPayload(includePinDirectory: boolean) {
   const tables: Array<{ table: string; rows: Array<Record<string, unknown>>; onConflict?: string }> =
     [];
 
@@ -432,6 +482,7 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         cancel_reason: c.cancel_reason ?? null,
         reopen_reason: c.reopen_reason ?? null,
         no_spare_reason: c.no_spare_reason ?? null,
+        replacement_decision: c.replacement_decision ?? null,
         happy_code_hash: c.happy_code_hash ?? null,
         happy_code_attempts: c.happy_code_attempts ?? 0,
         happy_code_blocked_until: c.happy_code_blocked_until ?? null,
@@ -601,6 +652,7 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         centre_id: pay.centre_id,
         amount: pay.amount,
         gross_amount: pay.gross_amount,
+        spare_part_deduction: pay.spare_part_deduction ?? 0,
         technician_id: pay.technician_id ?? null,
         technician_deduction: pay.technician_deduction,
         net_centre_amount: pay.net_centre_amount,
@@ -1441,6 +1493,10 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
       cancel_reason: cleanStr(r.cancel_reason),
       reopen_reason: cleanStr(r.reopen_reason),
       no_spare_reason: cleanStr(r.no_spare_reason),
+      replacement_decision:
+        r.replacement_decision === 'needed' || r.replacement_decision === 'not_needed'
+          ? r.replacement_decision
+          : null,
       happy_code_hash: cleanStr(r.happy_code_hash),
       happy_code_attempts: cleanNum(r.happy_code_attempts, 0),
       happy_code_blocked_until: cleanStr(r.happy_code_blocked_until),

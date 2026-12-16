@@ -1006,3 +1006,48 @@ td .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
   .inv-line-grid .field, .inv-line-grid .field.span-6, .inv-line-grid .field.span-2 { grid-column: span 1; }
 }
 
+/* ---------- Plain-English Flow Guides ---------- */
+.flow-guide {
+  background: #F8FAFC;
+  border: 1px solid #DBEAFE;
+  border-left: 4px solid var(--navy);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+  margin-bottom: 14px;
+}
+.flow-guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.flow-guide-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--navy-ink);
+}
+.flow-guide-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+.flow-guide-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+.flow-step {
+  background: #FFFFFF;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px 10px;
+  font-size: 12.2px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+.flow-step b {
+  color: var(--navy);
+}
+
+
