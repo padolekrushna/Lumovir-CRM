@@ -1346,9 +1346,14 @@
           mobile: mobEl.value.trim()
         });
         trackedCompActive = true;
-        var steps = (c.events || []).map(function (ev, i) {
-          var cls = i === c.events.length - 1 && c.status !== 'closed' ? 'current' : 'done';
-          return '<li class="' + cls + '"><div class="t-title">' + esc(ev.step) + '</div><div class="t-date">' + esc(fmtDT(ev.created_at)) + ' · ' + esc(ev.note || '') + '</div></li>';
+        var hiddenTimelineSteps = { 'SLA Updated': 1, 'Alternate Mobile': 1, 'Spares Checked': 1, 'Replacement Check': 1 };
+        var visibleEvents = (c.events || []).filter(function (ev) {
+          return ev && ev.step && !hiddenTimelineSteps[ev.step] && !/\bsla\b/i.test(ev.step);
+        });
+        var steps = visibleEvents.map(function (ev, i) {
+          var cls = i === visibleEvents.length - 1 && c.status !== 'closed' ? 'current' : 'done';
+          var label = ev.step === 'Service Completed' ? 'Service Completed · Happy Code Sent' : ev.step;
+          return '<li class="' + cls + '"><div class="t-title">' + esc(label) + '</div><div class="t-date">' + esc(fmtDT(ev.created_at)) + (ev.note ? ' · ' + esc(ev.note) : '') + '</div></li>';
         }).join('');
         out.innerHTML = '<div style="border:1px solid var(--line);border-radius:8px;padding:16px;background:#FFFFFF">' +
           '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">' +
@@ -1839,8 +1844,12 @@
           return Object.assign({}, p, { tech_held: tHeld, branch_good: bGood, total_avail: tHeld + bGood });
         });
 
-        var eventsHtml = (c.events || []).map(function (ev) {
-          return '<li class="done"><div class="t-title">' + esc(ev.step) + '</div><div class="t-date">' + fmtDT(ev.created_at) + ' · ' + esc(ev.actor_name) + ' · ' + esc(ev.note || '') + '</div></li>';
+        var hiddenDetailSteps = { 'SLA Updated': 1, 'Alternate Mobile': 1, 'Spares Checked': 1, 'Replacement Check': 1 };
+        var eventsHtml = (c.events || []).filter(function (ev) {
+          return ev && ev.step && !hiddenDetailSteps[ev.step] && !/\bsla\b/i.test(ev.step);
+        }).map(function (ev) {
+          var label = ev.step === 'Service Completed' ? 'Service Completed · Happy Code Sent' : ev.step;
+          return '<li class="done"><div class="t-title">' + esc(label) + '</div><div class="t-date">' + fmtDT(ev.created_at) + ' · ' + esc(ev.actor_name) + (ev.note ? ' · ' + esc(ev.note) : '') + '</div></li>';
         }).join('');
 
         var partsUsedHtml = (c.part_usages || []).length
@@ -1966,7 +1975,7 @@
           }
         } else {
           var isUnmapped = !c.centre_id;
-          var hasSlaUpdated = (c.events || []).some(function (ev) { return ev.step === 'SLA Updated'; });
+          var hasSlaUpdated = Boolean(c.target_time_updated) || (c.events || []).some(function (ev) { return ev.step === 'SLA Updated'; });
           var canAssignUnmapped = !isUnmapped || hasSlaUpdated;
           html += '<div class="card" style="background:#F8FAFC;margin-bottom:0"><h4>Complaint Arrival &amp; Resolution Tracking</h4>' +
             '<div class="small muted" style="margin-bottom:6px">' +
@@ -2307,13 +2316,12 @@
           var bReassign = modalBodyStart.querySelector('#cd-reassign');
           if (bReassign) bReassign.onclick = function () {
             if (!canAssignUnmapped) return;
-            sub.innerHTML = '<div class="form-row"><div class="field"><label>Target Service Centre *</label><select id="ra-cid">' +
+            sub.innerHTML = '<div class="form-row"><div class="field"><label for="ra-cid">Target Service Centre *</label><select id="ra-cid">' +
               centres.map(function (ce) { return '<option value="' + ce.id + '">' + esc(ce.name + ' (' + (ce.city || '') + ')') + '</option>'; }).join('') +
-              '</select></div><div class="field"><label>Compulsory Reason *</label><input id="ra-r" type="text" placeholder="e.g. Manual assignment for unmapped PIN"></div></div>' +
-              '<button type="button" class="btn small" id="ra-go">Assign Centre</button>';
+              '</select></div><div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small" id="ra-go">Assign Centre</button></div></div>';
             sub.querySelector('#ra-go').onclick = async function () {
               try {
-                await Api.post('/api/v1/complaints/' + cid + '/reassign', { centre_id: Number(sub.querySelector('#ra-cid').value), reason: sub.querySelector('#ra-r').value });
+                await Api.post('/api/v1/complaints/' + cid + '/reassign', { centre_id: Number(sub.querySelector('#ra-cid').value) });
                 await afterStepSuccess('Service centre assigned');
               } catch (e) { showAlert(msg, e.message, 'error'); }
             };
@@ -3521,7 +3529,6 @@
         panel =
           '<div class="toolbar">' +
           '<button type="button" class="btn small" id="cs-req">+ Request Good Stock</button>' +
-          '<button type="button" class="btn small secondary" id="cs-issue-tech">Issue Good to Technician</button>' +
           '<button type="button" class="btn small amber" id="cs-ret-owner">Return Damaged to Owner</button>' +
           '</div>' +
           '<div class="table-wrap"><table><thead><tr><th>Model</th><th>Spare Part</th><th>Good Received</th><th>Good On Hand</th><th>Issued to Tech</th><th>Damaged &rarr; Owner</th><th>Returned to Owner</th><th>Actions</th></tr></thead><tbody>' +
@@ -3532,8 +3539,7 @@
               '<td class="tnum">' + (s.defective_qty > 0 ? badge(s.defective_qty + ' damaged', 'amber') : '0') + '</td>' +
               '<td class="tnum">' + (s.defective_returned_owner || 0) + '</td>' +
               '<td style="display:flex;gap:5px;flex-wrap:wrap">' +
-              (s.good_qty > 0 && techs.length ? '<button type="button" class="btn small secondary" data-cs-iss="' + s.part_id + '">Issue Tech</button>' : '') +
-              (s.defective_qty > 0 ? '<button type="button" class="btn small amber" data-cs-ret="' + s.part_id + '" data-dq="' + s.defective_qty + '">Return to Owner</button>' : '') +
+              (s.defective_qty > 0 ? '<button type="button" class="btn small amber" data-cs-ret="' + s.part_id + '" data-dq="' + s.defective_qty + '">Return to Owner</button>' : '<span class="small muted">—</span>') +
               '</td></tr>';
           }).join('') + '</tbody></table></div>' +
           (techAllocs.length ? '<div class="card mt"><h3 style="margin-bottom:8px">Technician Held Stock &amp; Damaged Parts Pending Collection</h3>' +
@@ -3580,22 +3586,6 @@
         };
       };
 
-      function openIssueTechDialog(defaultPartId) {
-        if (!techs.length) { toast('Add a Technician first in My Technicians', 'error'); return; }
-        var m = openModal('Issue Good Spare Part to Technician',
-          '<div class="field"><label>Technician *</label><select id="it-t">' + techs.map(function (t) { return '<option value="' + t.id + '">' + esc(t.name + ' (' + t.user_code + ')') + '</option>'; }).join('') + '</select></div>' +
-          '<div class="field"><label>Spare Part *</label><select id="it-p">' + parts.map(function (p) { return '<option value="' + p.id + '"' + (defaultPartId && Number(defaultPartId) === Number(p.id) ? ' selected' : '') + '>' + esc((p.model_name ? p.model_name + ' — ' : '') + p.name) + '</option>'; }).join('') + '</select></div>' +
-          '<div class="field"><label>Good Qty *</label><input id="it-q" type="number" min="1" value="1"></div>' +
-          '<div class="modal-actions"><button type="button" class="btn" id="it-go">Issue to Technician</button></div>'
-        );
-        m.querySelector('#it-go').onclick = async function () {
-          try {
-            await Api.post('/api/v1/centre/parts/issue-tech', { technician_id: Number(m.querySelector('#it-t').value), part_id: Number(m.querySelector('#it-p').value), qty: Number(m.querySelector('#it-q').value) });
-            toast('Good spare part issued to technician', 'success'); closeModal(); load();
-          } catch (e) { toast(e.message, 'error'); }
-        };
-      }
-
       function openReturnOwnerDialog(defaultPartId, maxDef) {
         var m = openModal('Return Defective Spare Part to Owner',
           '<div class="field"><label>Spare Part *</label><select id="ro-p">' + parts.map(function (p) { return '<option value="' + p.id + '"' + (defaultPartId && Number(defaultPartId) === Number(p.id) ? ' selected' : '') + '>' + esc((p.model_name ? p.model_name + ' — ' : '') + p.name) + '</option>'; }).join('') + '</select></div>' +
@@ -3610,11 +3600,8 @@
         };
       }
 
-      var csIss = body.querySelector('#cs-issue-tech');
-      if (csIss) csIss.onclick = function () { openIssueTechDialog(); };
       var csRet = body.querySelector('#cs-ret-owner');
       if (csRet) csRet.onclick = function () { openReturnOwnerDialog(); };
-      body.querySelectorAll('[data-cs-iss]').forEach(function (b) { b.onclick = function () { openIssueTechDialog(b.dataset.csIss); }; });
       body.querySelectorAll('[data-cs-ret]').forEach(function (b) { b.onclick = function () { openReturnOwnerDialog(b.dataset.csRet, b.dataset.dq); }; });
 
       body.querySelectorAll('[data-cs-collect-tid]').forEach(function (b) {
@@ -4692,7 +4679,7 @@
         }).join('') : '<tr><td colspan="5"><div class="empty small">No PINs mapped to this branch yet.</div></td></tr>') +
         '</tbody></table></div></div></div>' +
         '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:10px"><h3 style="margin:0">Branch Stock &amp; Requests</h3>' +
-        '<div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn small" id="cm-req-stock">+ Request Good</button><button type="button" class="btn small secondary" id="cm-issue-tech">Issue to Tech</button><button type="button" class="btn small amber" id="cm-ret-owner">Return Damaged</button></div></div>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn small" id="cm-req-stock">+ Request Good</button><button type="button" class="btn small amber" id="cm-ret-owner">Return Damaged</button></div></div>' +
         '<div class="small muted mb">Pending Warehouse Stock Requests: <b>' + (d.pending_stock_requests || 0) + '</b></div>' +
         '<div class="table-wrap"><table><thead><tr><th>Part</th><th>Good On Hand</th><th>Damaged</th></tr></thead><tbody>' +
         (lowParts.length ? lowParts.map(function (p) {
@@ -4708,8 +4695,7 @@
             '<td class="tnum">' + (p.defective_qty > 0 ? badge(p.defective_qty + ' damaged', 'amber') : '0') + '</td>' +
             '<td class="tnum">' + p.defective_returned_owner + '</td>' +
             '<td style="display:flex;gap:5px;flex-wrap:wrap">' +
-            (p.good_qty > 0 && activeTechs.length ? '<button type="button" class="btn small secondary" data-cmit="' + p.part_id + '" data-pn="' + esc(p.part_name) + '">Issue Tech</button>' : '') +
-            (p.defective_qty > 0 ? '<button type="button" class="btn small amber" data-cmro="' + p.part_id + '" data-pn="' + esc(p.part_name) + '" data-dq="' + p.defective_qty + '">Return Damaged</button>' : '') +
+            (p.defective_qty > 0 ? '<button type="button" class="btn small amber" data-cmro="' + p.part_id + '" data-pn="' + esc(p.part_name) + '" data-dq="' + p.defective_qty + '">Return Damaged</button>' : '<span class="small muted">—</span>') +
             '</td></tr>';
         }).join('') + '</tbody></table></div>' +
         (techAllocs.length ? '<h4 class="mt">Technician Stock Held &amp; Damaged Parts</h4><div class="table-wrap"><table><thead><tr><th>Technician</th><th>Spare Part</th><th>Good Held</th><th>Damaged Pending</th><th>Handed Back</th><th>Action</th></tr></thead><tbody>' +
@@ -4778,22 +4764,6 @@
         };
       });
 
-      function openIssueTechModal(defaultPartId) {
-        if (!activeTechs.length) { toast('Add a Technician first in My Technicians', 'error'); return; }
-        var m = openModal('Issue Good Spare Part to Technician',
-          '<div class="field"><label>Technician *</label><select id="it-t">' + activeTechs.map(function (t) { return '<option value="' + t.id + '">' + esc(t.name + ' (' + t.user_code + ')') + '</option>'; }).join('') + '</select></div>' +
-          '<div class="field"><label>Spare Part *</label><select id="it-p">' + ledger.map(function (p) { return '<option value="' + p.part_id + '"' + (defaultPartId && p.part_id === defaultPartId ? ' selected' : '') + '>' + esc((p.model_name ? p.model_name + ' — ' : '') + p.part_name + ' (' + p.good_qty + ' good)') + '</option>'; }).join('') + '</select></div>' +
-          '<div class="field"><label>Good Qty *</label><input id="it-q" type="number" min="1" value="1"></div>' +
-          '<div class="modal-actions"><button type="button" class="btn" id="it-go">Issue to Technician</button></div>'
-        );
-        m.querySelector('#it-go').onclick = async function () {
-          try {
-            await Api.post('/api/v1/centre/parts/issue-tech', { technician_id: Number(m.querySelector('#it-t').value), part_id: Number(m.querySelector('#it-p').value), qty: Number(m.querySelector('#it-q').value) });
-            toast('Good part issued to technician', 'success'); closeModal(); renderCentreDashboard();
-          } catch (e) { toast(e.message, 'error'); }
-        };
-      }
-
       function openReturnOwnerModal(defaultPartId, maxDef) {
         var m = openModal('Return Defective Spare Part to Owner',
           '<div class="field"><label>Spare Part *</label><select id="ro-p">' + ledger.map(function (p) { return '<option value="' + p.part_id + '"' + (defaultPartId && p.part_id === defaultPartId ? ' selected' : '') + '>' + esc((p.model_name ? p.model_name + ' — ' : '') + p.part_name + ' (' + p.defective_qty + ' defective)') + '</option>'; }).join('') + '</select></div>' +
@@ -4822,11 +4792,8 @@
           } catch (e) { toast(e.message, 'error'); }
         };
       };
-      var cmIssBtn = body.querySelector('#cm-issue-tech');
-      if (cmIssBtn) cmIssBtn.onclick = function () { openIssueTechModal(); };
       var cmRetBtn = body.querySelector('#cm-ret-owner');
       if (cmRetBtn) cmRetBtn.onclick = function () { openReturnOwnerModal(); };
-      body.querySelectorAll('[data-cmit]').forEach(function (b) { b.onclick = function () { openIssueTechModal(Number(b.dataset.cmit)); }; });
       body.querySelectorAll('[data-cmro]').forEach(function (b) { b.onclick = function () { openReturnOwnerModal(Number(b.dataset.cmro), Number(b.dataset.dq || 1)); }; });
 
       body.querySelectorAll('[data-cmcol-tid]').forEach(function (b) {

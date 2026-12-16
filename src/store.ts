@@ -253,6 +253,7 @@ export interface Complaint {
   happy_code_blocked_until: string | null;
   alternate_mobile: string | null;
   alternate_mobile_history?: Array<{ mobile: string; set_by: string; created_at: string }>;
+  target_time_updated?: boolean;
   created_via: string;
 }
 
@@ -1297,8 +1298,18 @@ export function enrichComplaint(c: Complaint) {
   const tech = c.technician_id ? db.staffUsers.find((u) => u.id === c.technician_id) : null;
   const problem = c.problem_id ? db.problems.find((p) => p.id === c.problem_id) : null;
   const warranty = c.warranty_id ? db.warranties.find((w) => w.id === c.warranty_id) : null;
+  const target_time_updated =
+    Boolean(c.target_time_updated) ||
+    db.complaintEvents.some((e) => e.complaint_id === c.id && e.step === 'SLA Updated') ||
+    db.activityLog.some(
+      (l) =>
+        l.related_type === 'complaint' &&
+        l.related_id === c.id &&
+        (l.action.startsWith('Updated target time') || l.action.startsWith('Updated SLA'))
+    );
+  const hiddenSteps = new Set(['SLA Updated', 'Alternate Mobile', 'Spares Checked', 'Replacement Check']);
   const events = db.complaintEvents
-    .filter((e) => e.complaint_id === c.id)
+    .filter((e) => e.complaint_id === c.id && !hiddenSteps.has(e.step) && !/\bsla\b/i.test(e.step))
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
   const report = db.serviceReports.find((r) => r.complaint_id === c.id) || null;
   const usages = db.partUsages
@@ -1366,6 +1377,7 @@ export function enrichComplaint(c: Complaint) {
     technician_name: tech?.name || null,
     technician_mobile: tech?.mobile || null,
     problem: problem ? { id: problem.id, label: problem.label } : null,
+    target_time_updated,
     events,
     service_report: report,
     part_usages: usages,

@@ -1901,11 +1901,10 @@ ownerRouter.post('/complaints/:cid/start', staffPlusTech, (req: AuthRequest, res
 });
 
 ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res) => {
-  const err = requireReason(req.body?.reason);
-  if (err) {
-    res.status(400).json({ detail: err });
-    return;
-  }
+  const reasonText =
+    typeof req.body?.reason === 'string' && req.body.reason.trim()
+      ? req.body.reason.trim()
+      : 'Assigned by Owner';
   const c = db.complaints.find((x) => x.id === Number(req.params.cid));
   if (!c) {
     res.status(404).json({ detail: 'Complaint not found' });
@@ -1913,10 +1912,16 @@ ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res)
   }
   const old = c.centre_id;
   if (old === null && req.body?.centre_id !== undefined && req.body?.centre_id !== null && req.body?.centre_id !== '') {
-    const hasSlaUpdated = db.complaintEvents.some(
-      (ev) => ev.complaint_id === c.id && ev.step === 'SLA Updated'
-    );
-    if (!hasSlaUpdated && !req.body?.distance_band) {
+    const hasTargetTimeUpdated =
+      Boolean(c.target_time_updated) ||
+      db.complaintEvents.some((ev) => ev.complaint_id === c.id && ev.step === 'SLA Updated') ||
+      db.activityLog.some(
+        (l) =>
+          l.related_type === 'complaint' &&
+          l.related_id === c.id &&
+          (l.action.startsWith('Updated target time') || l.action.startsWith('Updated SLA'))
+      );
+    if (!hasTargetTimeUpdated && !req.body?.distance_band) {
       res.status(409).json({
         detail: 'Save Target Time & Fee first before assigning an unmapped complaint to a Service Centre.',
       });
@@ -1950,7 +1955,7 @@ ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res)
     id: nextId('complaint_events'),
     complaint_id: c.id,
     step: 'Centre Assigned',
-    note: `Reassigned to ${db.centres.find((ce) => ce.id === c.centre_id)?.name || c.centre_id} (reason: ${req.body.reason})`,
+    note: `Assigned to ${db.centres.find((ce) => ce.id === c.centre_id)?.name || c.centre_id}${req.body?.reason && String(req.body.reason).trim() ? ` (${reasonText})` : ''}`,
     actor_name: req.user!.name,
     created_at: nowIso(),
   });
@@ -1989,23 +1994,16 @@ ownerRouter.post('/complaints/:cid/sla', ownerOnly, (req: AuthRequest, res) => {
   const oldHours = c.sla_hours ?? slaHoursForBand(oldBand);
   c.distance_band = nextBand;
   c.sla_hours = nextHours;
+  c.target_time_updated = true;
   const createdMs = new Date(c.created_at).getTime() || Date.now();
   c.sla_deadline = new Date(createdMs + nextHours * 3600 * 1000).toISOString();
   recomputePendingPaymentForComplaint(c);
 
   const noteText = b.note ? ` — ${String(b.note).trim()}` : '';
-  db.complaintEvents.push({
-    id: nextId('complaint_events'),
-    complaint_id: c.id,
-    step: 'SLA Updated',
-    note: `SLA updated to ${nextHours}h (${nextBand}, Rs.${nextBand === 'local' ? 180 : 300})${noteText}`,
-    actor_name: req.user!.name,
-    created_at: nowIso(),
-  });
   logActivity(
     req.user!.name,
     req.user!.role,
-    `Updated SLA on ${c.complaint_no} to ${nextHours}h (${nextBand})`,
+    `Updated target time & fee on ${c.complaint_no} to ${nextHours}h (${nextBand})${noteText}`,
     'complaint',
     c.id,
     `${oldBand}/${oldHours}h`,

@@ -361,16 +361,27 @@ test('Unmapped complaint requires Target Time & Fee update before assigning Serv
     assert.equal(slaRes.status, 200);
     assert.equal(slaRes.body.distance_band, 'outside');
     assert.equal(slaRes.body.sla_hours, 72);
+    assert.equal(slaRes.body.target_time_updated, true);
+    assert.equal(slaRes.body.events.some((ev: any) => /sla/i.test(ev.step)), false);
 
-    // Step 2: Assigning Unmapped Centre now succeeds and updates complaint status & centre
+    // Step 2: Assigning Unmapped Centre now succeeds without requiring a reason and updates complaint status & centre
     const okReassign = await apiJson(baseUrl, `/api/v1/complaints/${cid}/reassign`, {
       method: 'POST',
       headers: ownerAuth,
-      body: JSON.stringify({ centre_id: 1, reason: 'Assigned after Target Time & Fee saved' }),
+      body: JSON.stringify({ centre_id: 1 }),
     });
     assert.equal(okReassign.status, 200);
     assert.equal(okReassign.body.centre_id, 1);
     assert.equal(okReassign.body.status, 'centre_assigned');
+
+    const tracked = await apiJson(
+      baseUrl,
+      `/api/v1/public/complaint/track?complaint_no=${encodeURIComponent(reg.body.complaint_no)}&mobile=9811223344`
+    );
+    assert.equal(tracked.status, 200);
+    assert.equal(tracked.body.events.some((ev: any) => /sla/i.test(ev.step)), false);
+    assert.ok(tracked.body.events.some((ev: any) => ev.step === 'Registered'));
+    assert.ok(tracked.body.events.some((ev: any) => ev.step === 'Centre Assigned'));
   });
 });
 

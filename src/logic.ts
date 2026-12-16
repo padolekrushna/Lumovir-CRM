@@ -563,11 +563,12 @@ export function registerComplaint(params: {
     created_at: nowIso(),
   });
   if (centreId) {
+    const assignedCentreName = db.centres.find((ce) => ce.id === centreId)?.name || `Centre #${centreId}`;
     db.complaintEvents.push({
       id: nextId('complaint_events'),
       complaint_id: complaint.id,
       step: 'Centre Assigned',
-      note: 'Centre auto-assigned from PIN mapping',
+      note: `Assigned to ${assignedCentreName}`,
       actor_name: 'System',
       created_at: nowIso(),
     });
