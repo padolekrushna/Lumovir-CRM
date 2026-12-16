@@ -2248,6 +2248,10 @@ export async function initSupabaseSync(): Promise<{
     if (shouldSeed) {
       seedDemoData();
     }
+    try {
+      const { pullLiveCloudData } = await import('../cloudSync.js');
+      await pullLiveCloudData();
+    } catch {}
     return { mode: 'in-memory' };
   }
 
@@ -2298,6 +2302,10 @@ export async function initSupabaseSync(): Promise<{
     if (shouldSeed && db.staffUsers.length === 0) {
       seedDemoData();
     }
+    try {
+      const { pullLiveCloudData } = await import('../cloudSync.js');
+      await pullLiveCloudData();
+    } catch {}
     return { mode: 'in-memory' };
   }
 }

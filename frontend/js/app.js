@@ -341,6 +341,57 @@
     toastWrap.appendChild(d);
     setTimeout(function () { if (d.parentNode) d.remove(); }, 3000);
   }
+
+  function runWithButtonLock(btn, fn, busyText) {
+    if (!btn) return Promise.resolve();
+    if (typeof btn === 'string') btn = document.getElementById(btn);
+    if (!btn || btn.disabled || btn.classList.contains('is-busy')) return Promise.resolve();
+    var origText = btn.textContent;
+    btn.disabled = true;
+    btn.classList.add('is-busy');
+    if (busyText) btn.textContent = busyText;
+    var unlock = function () {
+      btn.disabled = false;
+      btn.classList.remove('is-busy');
+      if (busyText) btn.textContent = origText;
+    };
+    try {
+      var res = fn();
+      if (res && typeof res.then === 'function') {
+        return res.then(function (val) {
+          unlock();
+          return val;
+        }, function (err) {
+          unlock();
+          throw err;
+        });
+      }
+      unlock();
+      return Promise.resolve(res);
+    } catch (err) {
+      unlock();
+      return Promise.reject(err);
+    }
+  }
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('.btn') : null;
+    if (!btn) return;
+    if (btn.disabled || btn.classList.contains('is-busy')) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    var now = Date.now();
+    var last = Number(btn.dataset.crmClickTime || 0);
+    if (last && (now - last) < 450) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    btn.dataset.crmClickTime = String(now);
+  }, true);
+
   function closeLightbox() {
     if (lightboxRoot) lightboxRoot.innerHTML = '';
   }
@@ -638,6 +689,7 @@
       '</aside>' +
       '<main class="main">' +
       '<div class="topbar"><div><div class="topbar-crumb">' + esc(currentSec) + ' / ' + esc(pageTitle) + '</div><h1>' + esc(pageTitle) + '</h1></div><span class="spacer"></span>' +
+      '<div style="display:flex;align-items:center;gap:8px;margin-right:12px;font-size:12px;padding:4px 10px;background:#F1F5F9;border:1px solid #CBD5E1;border-radius:6px;color:#334155"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#10B981"></span><span>Live Cloud Sync</span><button type="button" class="btn ghost small" style="padding:2px 8px;font-size:11px;min-height:24px;line-height:1" id="global-sync-btn" title="Sync live complaints with Cloud Database">Sync</button></div>' +
       (topActionsHtml || '') +
       '</div>' +
       '<div id="main-body">' + innerHtml + '</div>' +
@@ -645,6 +697,23 @@
 
     var logoutBtn = document.getElementById('staff-logout-btn');
     if (logoutBtn) logoutBtn.onclick = function () { signOut('#/staff-login'); };
+    var syncBtn = document.getElementById('global-sync-btn');
+    if (syncBtn) {
+      syncBtn.onclick = async function () {
+        syncBtn.disabled = true;
+        syncBtn.textContent = 'Syncing…';
+        try {
+          var res = await Api.post('/api/v1/sync/pull');
+          toast('Synchronized with Cloud DB' + (res && res.pulledComplaints > 0 ? (' (' + res.pulledComplaints + ' new)') : ''), 'success');
+          route();
+        } catch (e) {
+          toast('Sync error: ' + (e.message || 'Network issue'), 'error');
+        } finally {
+          syncBtn.disabled = false;
+          syncBtn.textContent = 'Sync';
+        }
+      };
+    }
   }
 
   // ---------- 1. PUBLIC ENTERPRISE CRM HOMEPAGE ----------
@@ -1845,9 +1914,46 @@
         });
 
         var hiddenDetailSteps = { 'SLA Updated': 1, 'Alternate Mobile': 1, 'Spares Checked': 1, 'Replacement Check': 1 };
-        var eventsHtml = (c.events || []).filter(function (ev) {
+        var rawEvents = (c.events || []).filter(function (ev) {
           return ev && ev.step && !hiddenDetailSteps[ev.step] && !/\bsla\b/i.test(ev.step);
-        }).map(function (ev) {
+        });
+        var cleanEvents = [];
+        var spareCount = 0;
+        var firstSpareEv = null;
+        var isClosedMet = false;
+        for (var i = 0; i < rawEvents.length; i++) {
+          var ev = rawEvents[i];
+          if (isClosedMet) break;
+          if (ev.step === 'Spare Part Replaced') {
+            spareCount++;
+            if (!firstSpareEv) firstSpareEv = ev;
+            continue;
+          }
+          var existIdx = -1;
+          for (var j = 0; j < cleanEvents.length; j++) {
+            if (cleanEvents[j].step === ev.step) { existIdx = j; break; }
+          }
+          if (existIdx !== -1) {
+            cleanEvents[existIdx] = ev;
+          } else {
+            cleanEvents.push(ev);
+          }
+          if (ev.step === 'Closed') isClosedMet = true;
+        }
+        if (firstSpareEv) {
+          var note = spareCount > 1 ? ('Spare parts replaced (' + spareCount + ' parts logged)') : firstSpareEv.note;
+          var consolidated = Object.assign({}, firstSpareEv, { note: note });
+          var insertIdx = -1;
+          for (var k = 0; k < cleanEvents.length; k++) {
+            if (cleanEvents[k].step === 'Service Completed' || cleanEvents[k].step === 'Closed') {
+              insertIdx = k;
+              break;
+            }
+          }
+          if (insertIdx !== -1) cleanEvents.splice(insertIdx, 0, consolidated);
+          else cleanEvents.push(consolidated);
+        }
+        var eventsHtml = cleanEvents.map(function (ev) {
           var label = ev.step === 'Service Completed' ? 'Service Completed · Happy Code Sent' : ev.step;
           return '<li class="done"><div class="t-title">' + esc(label) + '</div><div class="t-date">' + fmtDT(ev.created_at) + ' · ' + esc(ev.actor_name) + (ev.note ? ' · ' + esc(ev.note) : '') + '</div></li>';
         }).join('');
@@ -2047,13 +2153,16 @@
                     esc(t.name + ' (' + (t.user_code || '') + (t.specialization ? ' · ' + t.specialization : '') + (t.mobile ? ' · ' + t.mobile : '') + ')') + '</option>';
                 }).join('') +
                 '</select></div><div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small" id="at-go">' + (c.technician_id ? 'Update Technician' : 'Assign Technician & Continue') + '</button></div></div>';
-              stepBody.querySelector('#at-go').onclick = async function () {
-                try {
-                  await Api.post('/api/v1/centre/complaints/' + cid + '/assign-technician', {
-                    technician_id: Number(stepBody.querySelector('#at-id').value)
-                  });
-                  await afterStepSuccess('Technician assigned to job', 2);
-                } catch (e) { showAlert(msg, e.message, 'error'); }
+              var atBtn = stepBody.querySelector('#at-go');
+              atBtn.onclick = function () {
+                runWithButtonLock(atBtn, async function () {
+                  try {
+                    await Api.post('/api/v1/centre/complaints/' + cid + '/assign-technician', {
+                      technician_id: Number(stepBody.querySelector('#at-id').value)
+                    });
+                    await afterStepSuccess('Technician assigned to job', 2);
+                  } catch (e) { showAlert(msg, e.message, 'error'); }
+                }, 'Assigning Technician…');
               };
             } else if (activeStep === 2) {
               stepBody.innerHTML =
@@ -2062,13 +2171,16 @@
                 '<div class="field" style="display:flex;align-items:flex-end;gap:8px">' +
                 '<button type="button" class="btn small" id="st-go">Mark Visit In Progress</button>' +
                 '</div></div>';
-              stepBody.querySelector('#st-go').onclick = async function () {
-                try {
-                  await Api.post('/api/v1/centre/complaints/' + cid + '/start', {
-                    note: stepBody.querySelector('#st-note').value.trim() || undefined
-                  });
-                  await afterStepSuccess('Visit marked In Progress', 3);
-                } catch (e) { showAlert(msg, e.message, 'error'); }
+              var stBtn = stepBody.querySelector('#st-go');
+              stBtn.onclick = function () {
+                runWithButtonLock(stBtn, async function () {
+                  try {
+                    await Api.post('/api/v1/centre/complaints/' + cid + '/start', {
+                      note: stepBody.querySelector('#st-note').value.trim() || undefined
+                    });
+                    await afterStepSuccess('Visit marked In Progress', 3);
+                  } catch (e) { showAlert(msg, e.message, 'error'); }
+                }, 'Marking In Progress…');
               };
             } else if (activeStep === 3) {
               var repHtml = '<div class="small muted mb">Step 3: Does this unit require a <b>Full Unit Replacement</b>? Select <b>No</b> to proceed to Spares &amp; Defective check (Step 4), or submit a replacement request to the Owner.</div>';
@@ -2109,11 +2221,13 @@
               var refBtn = stepBody.querySelector('#rep-refresh-now');
               if (refBtn) refBtn.onclick = function () { renderDetail(); };
               var noRepBtn = stepBody.querySelector('#rep-no-btn');
-              if (noRepBtn) noRepBtn.onclick = async function () {
-                try {
-                  await Api.post('/api/v1/centre/complaints/' + cid + '/replacement-decision', { needed: false });
-                  await afterStepSuccess('Proceeding to Step 4 (Spares & Defective)', 4);
-                } catch (e) { showAlert(msg, e.message, 'error'); }
+              if (noRepBtn) noRepBtn.onclick = function () {
+                runWithButtonLock(noRepBtn, async function () {
+                  try {
+                    await Api.post('/api/v1/centre/complaints/' + cid + '/replacement-decision', { needed: false });
+                    await afterStepSuccess('Proceeding to Step 4 (Spares & Defective)', 4);
+                  } catch (e) { showAlert(msg, e.message, 'error'); }
+                }, 'Saving…');
               };
               var reqRepBtn = stepBody.querySelector('#cd-req-rep');
               if (reqRepBtn) reqRepBtn.onclick = function () {
@@ -2121,29 +2235,31 @@
                 if (panel) panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
               };
               var rrGo = stepBody.querySelector('#rr-go');
-              if (rrGo) rrGo.onclick = async function () {
-                try {
-                  var reasonVal = stepBody.querySelector('#rr-r').value.trim();
-                  var inspVal = stepBody.querySelector('#rr-ins').value.trim();
-                  var filesEl = stepBody.querySelector('#rr-ph');
-                  if (filesEl && filesEl.files && filesEl.files.length) {
-                    var fd = new FormData();
-                    fd.append('complaint_id', String(cid));
-                    fd.append('old_serial_no', String(c.serial_no || ''));
-                    fd.append('reason', reasonVal);
-                    fd.append('inspection', inspVal);
-                    for (var i = 0; i < filesEl.files.length; i++) fd.append('photos', filesEl.files[i]);
-                    await Api.post('/api/v1/centre/replacements', fd);
-                  } else {
-                    await Api.post('/api/v1/centre/replacements', {
-                      complaint_id: cid,
-                      old_serial_no: c.serial_no,
-                      reason: reasonVal,
-                      inspection: inspVal
-                    });
-                  }
-                  await afterStepSuccess('Replacement request sent to Owner (live 5s sync active)', 3);
-                } catch (e) { showAlert(msg, e.message, 'error'); }
+              if (rrGo) rrGo.onclick = function () {
+                runWithButtonLock(rrGo, async function () {
+                  try {
+                    var reasonVal = stepBody.querySelector('#rr-r').value.trim();
+                    var inspVal = stepBody.querySelector('#rr-ins').value.trim();
+                    var filesEl = stepBody.querySelector('#rr-ph');
+                    if (filesEl && filesEl.files && filesEl.files.length) {
+                      var fd = new FormData();
+                      fd.append('complaint_id', String(cid));
+                      fd.append('old_serial_no', String(c.serial_no || ''));
+                      fd.append('reason', reasonVal);
+                      fd.append('inspection', inspVal);
+                      for (var i = 0; i < filesEl.files.length; i++) fd.append('photos', filesEl.files[i]);
+                      await Api.post('/api/v1/centre/replacements', fd);
+                    } else {
+                      await Api.post('/api/v1/centre/replacements', {
+                        complaint_id: cid,
+                        old_serial_no: c.serial_no,
+                        reason: reasonVal,
+                        inspection: inspVal
+                      });
+                    }
+                    await afterStepSuccess('Replacement request sent to Owner (live 5s sync active)', 3);
+                  } catch (e) { showAlert(msg, e.message, 'error'); }
+                }, 'Submitting Request…');
               };
             } else if (activeStep === 4) {
               if (repApproved) {
@@ -2161,18 +2277,26 @@
               }
               var availParts = centreStock.filter(function (p) { return (p.total_avail || p.good_qty || 0) > 0; });
               var optParts = (availParts.length ? availParts : centreStock);
+              var loggedSparesHtml = '';
+              if (c.part_usages && c.part_usages.length) {
+                loggedSparesHtml =
+                  '<div class="alert-box info" style="margin-bottom:12px">' +
+                  '<b>Already Consumed Spares (' + c.part_usages.length + '):</b> ' +
+                  c.part_usages.map(function (u) {
+                    var defTag = u.defective_collected === false ? 'No defective' : (u.defective_submitted_to_centre === false ? 'Defective w/ Tech' : 'Defective at Centre');
+                    return '<span class="badge green mr-xs" style="margin-right:6px">' + esc((u.part_code ? u.part_code + ' ' : '') + (u.part_name || 'Part') + ' x' + u.qty + ' · ' + defTag) + '</span>';
+                  }).join('') +
+                  '<div class="small muted mt-xs" style="margin-top:4px">You can add more spare parts below or continue to Step 5.</div>' +
+                  '</div>';
+              }
               stepBody.innerHTML =
-                '<div class="small muted mb">Step 4: Select the spare part used (cuts Centre/Tech Good stock) and check whether the defective part was given to the Service Centre (increases Centre Defective stock by qty), OR confirm No Spare Part Replaced to unlock Step 5.</div>' +
-                '<div class="form-row"><div class="field"><label for="up-pid">Spare Part Consumed *</label><select id="up-pid">' +
-                optParts.map(function (p) {
-                  return '<option value="' + p.part_id + '">' + esc((p.part_code ? p.part_code + ' ' : '') + p.part_name + ' (Tech: ' + (p.tech_held || 0) + ' · Centre Good: ' + (p.branch_good || 0) + ')') + '</option>';
-                }).join('') +
-                '</select></div><div class="field"><label for="up-qty">Quantity *</label><input id="up-qty" type="number" min="1" value="1"></div></div>' +
-                '<div class="form-row mb">' +
-                '<label class="checkbox-row"><input id="up-sub" type="checkbox" checked> <span><b>Yes, defective part given to Centre</b> (reduces Good stock &amp; increases Centre Defective stock by qty)</span></label>' +
-                '</div>' +
-                '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">' +
-                '<button type="button" class="btn small" id="up-go">Deduct Good &amp; Save Defective Entry &rarr; Step 5</button>' +
+                '<div class="small muted mb">Step 4: Select the spare parts used for this repair (deducts Good stock and records Defective parts given to Centre). Use the <b>+ Add Spare Part</b> button if multiple parts were used, OR confirm No Spare Part Replaced below.</div>' +
+                loggedSparesHtml +
+                '<div id="up-parts-list" style="margin-bottom:10px"></div>' +
+                '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px">' +
+                '<button type="button" class="btn small secondary" id="up-add-row"><span style="font-weight:bold;font-size:14px;margin-right:4px">+</span> Add Spare Part</button>' +
+                '<button type="button" class="btn small" id="up-go">Deduct Good &amp; Save Defective Entries &rarr; Step 5</button>' +
+                ((c.part_usages && c.part_usages.length) ? '<button type="button" class="btn ghost small" id="up-skip-to-5">Already Logged Spares &rarr; Continue to Step 5</button>' : '') +
                 '</div>' +
                 '<div style="padding-top:12px;border-top:1px solid var(--line)">' +
                 '<div class="small strong mb">No Spare Part Replaced?</div>' +
@@ -2180,25 +2304,99 @@
                 '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small secondary" id="up-nospr-btn">No Spare Part Replaced &rarr; Step 5</button></div></div>' +
                 '</div>';
 
-              stepBody.querySelector('#up-go').onclick = async function () {
-                try {
-                  var givenToCentre = stepBody.querySelector('#up-sub').checked;
-                  await Api.post('/api/v1/centre/complaints/' + cid + '/use-parts', {
-                    part_id: Number(stepBody.querySelector('#up-pid').value),
-                    qty: Number(stepBody.querySelector('#up-qty').value),
-                    collect_defective: givenToCentre,
-                    submit_defective_to_centre: givenToCentre
-                  });
-                  await afterStepSuccess('Good stock deducted & spare usage saved — Step 5 unlocked', 5);
-                } catch (e) { showAlert(msg, e.message, 'error'); }
+              var partsListEl = stepBody.querySelector('#up-parts-list');
+              function createPartRow() {
+                var row = document.createElement('div');
+                row.className = 'card up-part-row';
+                row.style.cssText = 'padding:10px 12px;margin-bottom:10px;background:#F8FAFC;border:1px solid var(--line);border-radius:6px';
+                row.innerHTML =
+                  '<div class="form-row" style="margin-bottom:6px;gap:10px">' +
+                  '<div class="field" style="flex:3"><label>Spare Part Consumed *</label><select class="up-row-pid">' +
+                  optParts.map(function (p) {
+                    return '<option value="' + p.part_id + '">' + esc((p.part_code ? p.part_code + ' ' : '') + p.part_name + ' (Tech: ' + (p.tech_held || 0) + ' · Centre Good: ' + (p.branch_good || 0) + ')') + '</option>';
+                  }).join('') +
+                  '</select></div>' +
+                  '<div class="field" style="flex:1"><label>Quantity *</label><input class="up-row-qty" type="number" min="1" value="1"></div>' +
+                  '<div class="field" style="flex:0 0 auto;display:flex;align-items:flex-end">' +
+                  '<button type="button" class="btn danger small up-row-del" title="Remove part row" style="padding:6px 10px;min-height:34px">&times; Remove</button>' +
+                  '</div>' +
+                  '</div>' +
+                  '<div class="form-row" style="margin-bottom:0">' +
+                  '<label class="checkbox-row"><input class="up-row-def" type="checkbox" checked> <span><b>Defective part given to Centre</b> (cuts Good stock &amp; increases Centre Defective stock by qty)</span></label>' +
+                  '</div>';
+                row.querySelector('.up-row-del').onclick = function () {
+                  row.remove();
+                  updateRowDeleteVisibility();
+                };
+                partsListEl.appendChild(row);
+                updateRowDeleteVisibility();
+              }
+
+              function updateRowDeleteVisibility() {
+                var allRows = partsListEl.querySelectorAll('.up-part-row');
+                allRows.forEach(function (r) {
+                  var delBtn = r.querySelector('.up-row-del');
+                  if (delBtn) delBtn.style.display = allRows.length > 1 ? 'inline-block' : 'none';
+                });
+              }
+
+              // Initialize with 1 empty row
+              createPartRow();
+
+              stepBody.querySelector('#up-add-row').onclick = function () {
+                createPartRow();
               };
-              stepBody.querySelector('#up-nospr-btn').onclick = async function () {
-                try {
-                  await Api.post('/api/v1/centre/complaints/' + cid + '/no-spare', {
-                    reason: stepBody.querySelector('#up-nospr-reason').value.trim()
+
+              var skip5Btn = stepBody.querySelector('#up-skip-to-5');
+              if (skip5Btn) {
+                skip5Btn.onclick = function () {
+                  activeStep = 5;
+                  modalBodyStart.querySelectorAll('[data-cd-step]').forEach(function (b) {
+                    b.classList.toggle('active', Number(b.dataset.cdStep) === 5);
                   });
-                  await afterStepSuccess('No spare part replacement confirmed — Step 5 unlocked', 5);
-                } catch (e) { showAlert(msg, e.message, 'error'); }
+                  renderStepPane();
+                };
+              }
+
+              var upGo = stepBody.querySelector('#up-go');
+              upGo.onclick = function () {
+                runWithButtonLock(upGo, async function () {
+                  try {
+                    var rows = partsListEl.querySelectorAll('.up-part-row');
+                    var items = [];
+                    for (var i = 0; i < rows.length; i++) {
+                      var pid = Number(rows[i].querySelector('.up-row-pid').value);
+                      var qty = Number(rows[i].querySelector('.up-row-qty').value || 1);
+                      var isDef = rows[i].querySelector('.up-row-def').checked;
+                      if (pid && qty > 0) {
+                        items.push({
+                          part_id: pid,
+                          qty: qty,
+                          collect_defective: isDef,
+                          submit_defective_to_centre: isDef
+                        });
+                      }
+                    }
+                    if (!items.length) {
+                      showAlert(msg, 'Please select at least one spare part or confirm No Spare Part Replaced below.', 'error');
+                      return;
+                    }
+                    await Api.post('/api/v1/centre/complaints/' + cid + '/use-parts', { parts: items });
+                    await afterStepSuccess(items.length + ' spare part(s) deducted from stock & saved — Step 5 unlocked', 5);
+                  } catch (e) { showAlert(msg, e.message, 'error'); }
+                }, 'Deducting Stock…');
+              };
+
+              var noSprBtn = stepBody.querySelector('#up-nospr-btn');
+              noSprBtn.onclick = function () {
+                runWithButtonLock(noSprBtn, async function () {
+                  try {
+                    await Api.post('/api/v1/centre/complaints/' + cid + '/no-spare', {
+                      reason: stepBody.querySelector('#up-nospr-reason').value.trim()
+                    });
+                    await afterStepSuccess('No spare part replacement confirmed — Step 5 unlocked', 5);
+                  } catch (e) { showAlert(msg, e.message, 'error'); }
+                }, 'Saving…');
               };
             } else if (activeStep === 5) {
               stepBody.innerHTML =
@@ -2212,18 +2410,28 @@
                 }).join('') + '</select></div>' : '') +
                 '<div class="field"><label for="sr-rem">Technician Remarks</label><input id="sr-rem" type="text" value="' + esc(c.service_report ? (c.service_report.remarks || '') : '') + '" placeholder="Verified operation at customer site"></div></div>' +
                 '<button type="button" class="btn small" id="sr-go">Submit Service Report &rarr; Step 6</button>';
-              stepBody.querySelector('#sr-go').onclick = async function () {
-                try {
-                  var partEl = stepBody.querySelector('#sr-part');
-                  var pid = partEl ? partEl.value : '';
-                  await Api.post('/api/v1/centre/complaints/' + cid + '/service-report', {
-                    problem_found: stepBody.querySelector('#sr-pf').value.trim(),
-                    work_done: stepBody.querySelector('#sr-wd').value.trim(),
-                    remarks: stepBody.querySelector('#sr-rem').value.trim(),
-                    parts: pid ? [{ part_id: Number(pid), qty: 1, collect_defective: true, submit_defective_to_centre: true }] : []
-                  });
-                  await afterStepSuccess('Service report saved — ready to close in Step 6', 6);
-                } catch (e) { showAlert(msg, e.message, 'error'); }
+              var srGo = stepBody.querySelector('#sr-go');
+              srGo.onclick = function () {
+                runWithButtonLock(srGo, async function () {
+                  try {
+                    var pf = stepBody.querySelector('#sr-pf').value.trim();
+                    var wd = stepBody.querySelector('#sr-wd').value.trim();
+                    if (!pf || !wd) {
+                      showAlert(msg, 'Please enter both Problem Found and Work Done to submit the service report.', 'error');
+                      return;
+                    }
+                    var partEl = stepBody.querySelector('#sr-part');
+                    var pid = partEl ? partEl.value : '';
+                    await Api.post('/api/v1/centre/complaints/' + cid + '/service-report', {
+                      problem_found: pf,
+                      work_done: wd,
+                      remarks: stepBody.querySelector('#sr-rem').value.trim(),
+                      no_spare_reason: (!c.part_usages || !c.part_usages.length) && !pid ? (c.no_spare_reason || 'Repaired without spare part replacement') : undefined,
+                      parts: pid ? [{ part_id: Number(pid), qty: 1, collect_defective: true, submit_defective_to_centre: true }] : []
+                    });
+                    await afterStepSuccess('Service report saved — ready to close in Step 6', 6);
+                  } catch (e) { showAlert(msg, e.message, 'error'); }
+                }, 'Submitting Report…');
               };
             } else if (activeStep === 6) {
               stepBody.innerHTML =
@@ -2238,27 +2446,39 @@
                 '<div class="form-row"><div class="field"><label for="hc-ov-r">Closure Note / Reason (Optional)</label><input id="hc-ov-r" type="text" placeholder="Customer confirmed closure offline / Happy Code unavailable"></div>' +
                 '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn danger small" id="hc-ov-go">Close Without Happy Code</button></div></div>' +
                 '</div>';
-              stepBody.querySelector('#hc-go').onclick = async function () {
-                try {
-                  await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code', {
-                    code: stepBody.querySelector('#hc-v').value.trim()
-                  });
-                  await afterStepSuccess('Happy Code verified — Complaint closed & Centre Balance updated!');
-                } catch (e) { showAlert(msg, e.message, 'error'); }
+              var hcGo = stepBody.querySelector('#hc-go');
+              hcGo.onclick = function () {
+                runWithButtonLock(hcGo, async function () {
+                  try {
+                    await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code', {
+                      code: stepBody.querySelector('#hc-v').value.trim()
+                    });
+                    await afterStepSuccess('Happy Code verified — Complaint closed & Centre Balance updated!');
+                  } catch (e) { showAlert(msg, e.message, 'error'); }
+                }, 'Verifying Code…');
               };
-              stepBody.querySelector('#hc-res').onclick = async function () {
-                try {
-                  await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code/reset', {});
-                  await afterStepSuccess('New 6-digit Happy Code sent to customer', 6);
-                } catch (e) { showAlert(msg, e.message, 'error'); }
+              var hcRes = stepBody.querySelector('#hc-res');
+              hcRes.onclick = function () {
+                runWithButtonLock(hcRes, async function () {
+                  try {
+                    await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code/reset', {});
+                    await afterStepSuccess('New 6-digit Happy Code sent to customer', 6);
+                  } catch (e) { showAlert(msg, e.message, 'error'); }
+                }, 'Resending Code…');
               };
-              stepBody.querySelector('#hc-ov-go').onclick = async function () {
-                try {
-                  await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code/override', {
-                    reason: stepBody.querySelector('#hc-ov-r').value.trim() || 'Direct closure without Happy Code by Service Centre'
-                  });
-                  await afterStepSuccess('Complaint closed directly without Happy Code — Centre Balance updated!');
-                } catch (e) { showAlert(msg, e.message, 'error'); }
+              var hcOvGo = stepBody.querySelector('#hc-ov-go');
+              hcOvGo.onclick = function () {
+                runWithButtonLock(hcOvGo, async function () {
+                  try {
+                    var ovReason = stepBody.querySelector('#hc-ov-r').value.trim() || 'Direct closure without Happy Code by Service Centre';
+                    await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code/override', {
+                      reason: ovReason,
+                      problem_found: c.service_report ? c.service_report.problem_found : (c.problem_text || 'Inspection completed'),
+                      work_done: c.service_report ? c.service_report.work_done : ovReason
+                    });
+                    await afterStepSuccess('Complaint closed directly without Happy Code — Centre Balance updated!');
+                  } catch (e) { showAlert(msg, e.message, 'error'); }
+                }, 'Closing Complaint…');
               };
             }
           }
@@ -2268,11 +2488,14 @@
           if (bDelay) bDelay.onclick = function () {
             sub.innerHTML = '<div class="form-row"><div class="field"><label>Reason for Delay *</label><input id="dl-r" type="text" placeholder="e.g. Spare motor awaited from warehouse"></div>' +
               '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small" id="dl-go">Save Delay Note</button></div></div>';
-            sub.querySelector('#dl-go').onclick = async function () {
-              try {
-                await Api.post('/api/v1/complaints/' + cid + '/delay-reason', { reason: sub.querySelector('#dl-r').value.trim() });
-                await afterStepSuccess('Delay reason saved');
-              } catch (e) { showAlert(msg, e.message, 'error'); }
+            var dlGo = sub.querySelector('#dl-go');
+            dlGo.onclick = function () {
+              runWithButtonLock(dlGo, async function () {
+                try {
+                  await Api.post('/api/v1/complaints/' + cid + '/delay-reason', { reason: sub.querySelector('#dl-r').value.trim() });
+                  await afterStepSuccess('Delay reason saved');
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              }, 'Saving Note…');
             };
           };
         } else {
@@ -2296,20 +2519,23 @@
             bandSel.onchange = function () {
               hrsInp.value = bandSel.value === 'local' ? '48' : '72';
             };
-            sub.querySelector('#sla-go').onclick = async function () {
-              try {
-                await Api.post('/api/v1/complaints/' + cid + '/sla', {
-                  distance_band: bandSel.value,
-                  sla_hours: Number(hrsInp.value),
-                  note: sub.querySelector('#sla-note').value.trim()
-                });
-                autoOpenReassign = isUnmapped;
-                await afterStepSuccess(
-                  isUnmapped
-                    ? 'Target Time & Fee saved — Assign Unmapped Centre is now unlocked!'
-                    : 'Target repair time & complaint fee updated'
-                );
-              } catch (e) { showAlert(msg, e.message, 'error'); }
+            var slaGo = sub.querySelector('#sla-go');
+            slaGo.onclick = function () {
+              runWithButtonLock(slaGo, async function () {
+                try {
+                  await Api.post('/api/v1/complaints/' + cid + '/sla', {
+                    distance_band: bandSel.value,
+                    sla_hours: Number(hrsInp.value),
+                    note: sub.querySelector('#sla-note').value.trim()
+                  });
+                  autoOpenReassign = isUnmapped;
+                  await afterStepSuccess(
+                    isUnmapped
+                      ? 'Target Time & Fee saved — Assign Unmapped Centre is now unlocked!'
+                      : 'Target repair time & complaint fee updated'
+                  );
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              }, 'Saving Target Time…');
             };
           };
 
@@ -2319,11 +2545,14 @@
             sub.innerHTML = '<div class="form-row"><div class="field"><label for="ra-cid">Target Service Centre *</label><select id="ra-cid">' +
               centres.map(function (ce) { return '<option value="' + ce.id + '">' + esc(ce.name + ' (' + (ce.city || '') + ')') + '</option>'; }).join('') +
               '</select></div><div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small" id="ra-go">Assign Centre</button></div></div>';
-            sub.querySelector('#ra-go').onclick = async function () {
-              try {
-                await Api.post('/api/v1/complaints/' + cid + '/reassign', { centre_id: Number(sub.querySelector('#ra-cid').value) });
-                await afterStepSuccess('Service centre assigned');
-              } catch (e) { showAlert(msg, e.message, 'error'); }
+            var raGo = sub.querySelector('#ra-go');
+            raGo.onclick = function () {
+              runWithButtonLock(raGo, async function () {
+                try {
+                  await Api.post('/api/v1/complaints/' + cid + '/reassign', { centre_id: Number(sub.querySelector('#ra-cid').value) });
+                  await afterStepSuccess('Service centre assigned');
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              }, 'Assigning Centre…');
             };
           };
           if (autoOpenReassign) {
@@ -2335,9 +2564,14 @@
           if (bHcO) bHcO.onclick = function () {
             sub.innerHTML = '<div class="form-row"><div class="field"><label>Compulsory Override Reason *</label><input id="ho-r" type="text" placeholder="Customer phone unavailable after verbal confirmation"></div>' +
               '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn danger small" id="ho-go">Confirm Override Close</button></div></div>';
-            sub.querySelector('#ho-go').onclick = async function () {
-              try { await Api.post('/api/v1/complaints/' + cid + '/happy-code/override', { reason: sub.querySelector('#ho-r').value }); await afterStepSuccess('Complaint closed via Owner override'); }
-              catch (e) { showAlert(msg, e.message, 'error'); }
+            var hoGo = sub.querySelector('#ho-go');
+            hoGo.onclick = function () {
+              runWithButtonLock(hoGo, async function () {
+                try {
+                  await Api.post('/api/v1/complaints/' + cid + '/happy-code/override', { reason: sub.querySelector('#ho-r').value });
+                  await afterStepSuccess('Complaint closed via Owner override');
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              }, 'Closing Complaint…');
             };
           };
 
@@ -2345,9 +2579,14 @@
           if (bReopen) bReopen.onclick = function () {
             sub.innerHTML = '<div class="form-row"><div class="field"><label>Reopen Reason *</label><input id="ro-r" type="text" placeholder="Customer reported issue recurred"></div>' +
               '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn danger small" id="ro-go">Reopen Complaint</button></div></div>';
-            sub.querySelector('#ro-go').onclick = async function () {
-              try { await Api.post('/api/v1/complaints/' + cid + '/reopen', { reason: sub.querySelector('#ro-r').value }); await afterStepSuccess('Complaint reopened'); }
-              catch (e) { showAlert(msg, e.message, 'error'); }
+            var roGo = sub.querySelector('#ro-go');
+            roGo.onclick = function () {
+              runWithButtonLock(roGo, async function () {
+                try {
+                  await Api.post('/api/v1/complaints/' + cid + '/reopen', { reason: sub.querySelector('#ro-r').value });
+                  await afterStepSuccess('Complaint reopened');
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              }, 'Reopening Complaint…');
             };
           };
 
@@ -2355,9 +2594,14 @@
           if (bCancel) bCancel.onclick = function () {
             sub.innerHTML = '<div class="form-row"><div class="field"><label>Cancellation Reason *</label><input id="ca-r" type="text" placeholder="Duplicate request by customer"></div>' +
               '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn danger small" id="ca-go">Confirm Cancel</button></div></div>';
-            sub.querySelector('#ca-go').onclick = async function () {
-              try { await Api.post('/api/v1/complaints/' + cid + '/cancel', { reason: sub.querySelector('#ca-r').value }); await afterStepSuccess('Complaint cancelled'); }
-              catch (e) { showAlert(msg, e.message, 'error'); }
+            var caGo = sub.querySelector('#ca-go');
+            caGo.onclick = function () {
+              runWithButtonLock(caGo, async function () {
+                try {
+                  await Api.post('/api/v1/complaints/' + cid + '/cancel', { reason: sub.querySelector('#ca-r').value });
+                  await afterStepSuccess('Complaint cancelled');
+                } catch (e) { showAlert(msg, e.message, 'error'); }
+              }, 'Cancelling Complaint…');
             };
           };
         }

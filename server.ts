@@ -1,6 +1,7 @@
 import './src/env.js';
 import { createApp } from './src/app.js';
 import { flushSupabaseSync, initSupabaseSync } from './src/db/supabaseSync.js';
+import { startCloudSyncPoller } from './src/cloudSync.js';
 
 const PORT = 3000;
 
@@ -10,6 +11,7 @@ async function start() {
   const app = createApp();
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`LUMOVIR CRM running on http://0.0.0.0:${PORT}`);
+    startCloudSyncPoller();
   });
 
   // Keep-alive self-ping for Render free tier (pings /health every 4 mins)

@@ -897,15 +897,20 @@ export function submitServiceReport(
       );
     }
   }
+  const hasExistingServiceCompletedEvent = db.complaintEvents.some(
+    (ev) => ev.complaint_id === complaint.id && ev.step === 'Service Completed'
+  );
   complaint.status = 'service_completed';
-  db.complaintEvents.push({
-    id: nextId('complaint_events'),
-    complaint_id: complaint.id,
-    step: 'Service Completed',
-    note: params.work_done || '',
-    actor_name: params.entered_by,
-    created_at: nowIso(),
-  });
+  if (!hasExistingServiceCompletedEvent) {
+    db.complaintEvents.push({
+      id: nextId('complaint_events'),
+      complaint_id: complaint.id,
+      step: 'Service Completed',
+      note: params.work_done || '',
+      actor_name: params.entered_by,
+      created_at: nowIso(),
+    });
+  }
   recomputePendingPaymentForComplaint(complaint);
   const code = generateHappyCodeFor(complaint);
   notifyCustomer(
@@ -1031,6 +1036,9 @@ export function verifyHappyCodeAndClose(
   actorName: string,
   actorRole: string
 ): { complaint: Complaint; payment: Payment | null } {
+  if (complaint.status === 'closed' || complaint.status === 'cancelled') {
+    throw new HttpError(409, `Complaint is already ${complaint.status}. All actions are locked.`);
+  }
   const { ok, msg } = verifyHappyCode(complaint, code);
   if (!ok) {
     if (complaint.happy_code_attempts >= 3 && complaint.happy_code_blocked_until) {
@@ -1047,15 +1055,20 @@ export function verifyHappyCodeAndClose(
     throw new HttpError(400, msg);
   }
   complaint.status = 'closed';
-  complaint.closed_at = nowIso();
-  db.complaintEvents.push({
-    id: nextId('complaint_events'),
-    complaint_id: complaint.id,
-    step: 'Closed',
-    note: 'Happy Code verified',
-    actor_name: actorName,
-    created_at: nowIso(),
-  });
+  complaint.closed_at = complaint.closed_at || nowIso();
+  const hasExistingClosedEvent = db.complaintEvents.some(
+    (ev) => ev.complaint_id === complaint.id && ev.step === 'Closed'
+  );
+  if (!hasExistingClosedEvent) {
+    db.complaintEvents.push({
+      id: nextId('complaint_events'),
+      complaint_id: complaint.id,
+      step: 'Closed',
+      note: 'Happy Code verified',
+      actor_name: actorName,
+      created_at: nowIso(),
+    });
+  }
   const payment = createPaymentOnClosure(complaint);
   notifyCustomer(
     complaint,

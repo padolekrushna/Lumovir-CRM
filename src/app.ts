@@ -83,6 +83,26 @@ export function createApp() {
   app.use('/api/v1', purchaseSalesRouter);
   app.use('/api/v1', ownerRouter);
 
+  // Cloud sync status & on-demand sync for multi-device parity
+  app.get('/api/v1/sync/status', async (_req, res) => {
+    try {
+      const { getCloudSyncStatus } = await import('./cloudSync.js');
+      res.json(getCloudSyncStatus());
+    } catch (e: any) {
+      res.status(500).json({ error: e?.message || 'Sync status error' });
+    }
+  });
+
+  app.post('/api/v1/sync/pull', async (_req, res) => {
+    try {
+      const { pullLiveCloudData } = await import('./cloudSync.js');
+      const result = await pullLiveCloudData();
+      res.json(result);
+    } catch (e: any) {
+      res.status(500).json({ error: e?.message || 'Sync pull error' });
+    }
+  });
+
   const uploadDir = getUploadDir();
   if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });

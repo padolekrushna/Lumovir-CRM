@@ -575,6 +575,10 @@ centreRouter.post('/complaints/:cid/assign-technician', centreOnly, (req: AuthRe
     res.status(403).json({ detail: err });
     return;
   }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+    return;
+  }
   const tech = db.staffUsers.find(
     (u) => u.id === Number(req.body?.technician_id) && u.role === 'technician'
   );
@@ -584,6 +588,10 @@ centreRouter.post('/complaints/:cid/assign-technician', centreOnly, (req: AuthRe
   }
   if (tech.is_blocked) {
     res.status(409).json({ detail: 'Cannot assign job to a deactivated technician' });
+    return;
+  }
+  if (c.technician_id === tech.id && c.status === 'technician_assigned') {
+    res.json(enrichComplaint(c));
     return;
   }
   c.technician_id = tech.id;
@@ -614,7 +622,11 @@ centreRouter.post('/complaints/:cid/start', centreOnly, (req: AuthRequest, res) 
     return;
   }
   if (c.status === 'closed' || c.status === 'cancelled') {
-    res.status(409).json({ detail: `Complaint is already ${c.status}` });
+    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+    return;
+  }
+  if (c.status === 'in_progress') {
+    res.json(enrichComplaint(c));
     return;
   }
   if (!c.technician_id && req.body?.walk_in !== true) {
@@ -757,7 +769,7 @@ centreRouter.post('/complaints/:cid/service-report', centreOnly, (req: AuthReque
       entered_by: req.user!.name,
       entered_by_role: 'centre_admin',
       technician_id: b.technician_id ? Number(b.technician_id) : c.technician_id,
-      no_spare_reason: b.no_spare_reason ? String(b.no_spare_reason).trim() : null,
+      no_spare_reason: b.no_spare_reason ? String(b.no_spare_reason).trim() : c.no_spare_reason,
       parts: b.parts,
     });
     res.json({
@@ -791,17 +803,42 @@ centreRouter.post('/complaints/:cid/use-parts', centreOnly, (req: AuthRequest, r
       return;
     }
     const b = req.body || {};
-    usePartOnJob(
-      c,
-      Number(b.part_id),
-      Number(b.qty || 1),
-      req.user!.name,
-      b.technician_id ? Number(b.technician_id) : c.technician_id,
-      {
-        collect_defective: b.collect_defective !== false,
-        submit_defective_to_centre: b.submit_defective_to_centre !== false,
-      }
-    );
+    const items: Array<{
+      part_id: number;
+      qty?: number;
+      collect_defective?: boolean;
+      submit_defective_to_centre?: boolean;
+    }> =
+      Array.isArray(b.parts) && b.parts.length > 0
+        ? b.parts
+        : b.part_id != null
+          ? [
+              {
+                part_id: Number(b.part_id),
+                qty: Number(b.qty || 1),
+                collect_defective: b.collect_defective !== false,
+                submit_defective_to_centre: b.submit_defective_to_centre !== false,
+              },
+            ]
+          : [];
+    if (!items.length) {
+      res.status(400).json({ detail: 'At least one spare part is required' });
+      return;
+    }
+    for (const item of items) {
+      if (!item.part_id) continue;
+      usePartOnJob(
+        c,
+        Number(item.part_id),
+        Number(item.qty || 1),
+        req.user!.name,
+        b.technician_id ? Number(b.technician_id) : c.technician_id,
+        {
+          collect_defective: item.collect_defective !== false,
+          submit_defective_to_centre: item.submit_defective_to_centre !== false,
+        }
+      );
+    }
     res.json({ ok: true, complaint: enrichComplaint(c) });
   } catch (err) {
     next(err);
@@ -820,7 +857,12 @@ centreRouter.post('/complaints/:cid/happy-code', centreOnly, (req: AuthRequest, 
       res.status(403).json({ detail: err });
       return;
     }
-    if (c.status !== 'service_completed') {
+    if (c.status === 'closed' || c.status === 'cancelled') {
+      res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+      return;
+    }
+    const hasSr = db.serviceReports.some((r) => r.complaint_id === c.id);
+    if (c.status !== 'service_completed' && !hasSr) {
       res.status(409).json({
         detail: 'Submit the Service Report (Step 5) before verifying the 6-digit Happy Code',
       });
@@ -849,11 +891,26 @@ centreRouter.post('/complaints/:cid/happy-code/override', centreOnly, (req: Auth
     res.status(409).json({ detail: `Complaint is already ${c.status}` });
     return;
   }
-  if (c.status !== 'service_completed') {
+  const hasSr = db.serviceReports.some((r) => r.complaint_id === c.id);
+  const hasInlineSr = Boolean(req.body?.problem_found && req.body?.work_done);
+  if (!hasSr && !hasInlineSr && c.status !== 'service_completed') {
     res.status(409).json({
       detail: 'Submit the Service Report (Step 5) before closing the complaint',
     });
     return;
+  }
+  if (!hasSr && hasInlineSr) {
+    db.serviceReports.push({
+      id: nextId('service_reports'),
+      complaint_id: c.id,
+      problem_found: String(req.body.problem_found).trim(),
+      work_done: String(req.body.work_done).trim(),
+      remarks: req.body?.remarks || 'Direct close without Happy Code',
+      completion_datetime: nowIso(),
+      entered_by: req.user!.name,
+      entered_by_role: 'centre_admin',
+      created_at: nowIso(),
+    });
   }
   const reason = String(req.body?.reason || '').trim() || 'Direct closure without Happy Code by Service Centre';
   c.status = 'closed';

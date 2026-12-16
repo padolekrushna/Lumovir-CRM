@@ -138,7 +138,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 }
 .btn:hover { background: var(--navy-dark); border-color: var(--navy-dark); text-decoration: none; }
 .btn:active { transform: translateY(0.5px); }
-.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn:disabled, .btn.is-busy {
+  opacity: 0.55 !important;
+  filter: blur(0.6px) !important;
+  cursor: wait !important;
+  pointer-events: none !important;
+  user-select: none !important;
+}
 .btn.secondary { background: #FFFFFF; color: var(--navy-ink); border-color: var(--line-strong); }
 .btn.secondary:hover { background: #F1F5F9; border-color: var(--navy); color: var(--navy); }
 .btn.ghost { background: transparent; border-color: var(--line); color: var(--ink); }

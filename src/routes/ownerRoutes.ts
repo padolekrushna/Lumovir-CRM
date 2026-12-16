@@ -1932,6 +1932,10 @@ ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res)
     res.status(404).json({ detail: 'Complaint not found' });
     return;
   }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}. Reassignment is disabled.` });
+    return;
+  }
   const old = c.centre_id;
   if (old === null && req.body?.centre_id !== undefined && req.body?.centre_id !== null && req.body?.centre_id !== '') {
     const hasTargetTimeUpdated =
@@ -1955,6 +1959,10 @@ ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res)
     const centre = db.centres.find((ce) => ce.id === nextCid);
     if (!centre) {
       res.status(404).json({ detail: 'Target service centre not found' });
+      return;
+    }
+    if (old !== null && old === nextCid && c.status !== 'registered') {
+      res.json(enrichComplaint(c));
       return;
     }
     c.centre_id = nextCid;
@@ -2003,6 +2011,10 @@ ownerRouter.post('/complaints/:cid/sla', ownerOnly, (req: AuthRequest, res) => {
   const c = db.complaints.find((x) => x.id === Number(req.params.cid));
   if (!c) {
     res.status(404).json({ detail: 'Complaint not found' });
+    return;
+  }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
     return;
   }
   const b = req.body || {};
@@ -2103,6 +2115,10 @@ ownerRouter.post('/complaints/:cid/delay-reason', staffRole, (req: AuthRequest, 
     res.status(404).json({ detail: 'Complaint not found' });
     return;
   }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+    return;
+  }
   if (req.user!.role === 'centre_admin') {
     const cerr = assertCentreAccess(req.user!, c.centre_id);
     if (cerr) {
@@ -2138,6 +2154,10 @@ ownerRouter.post(
         res.status(404).json({ detail: 'Complaint not found' });
         return;
       }
+      if (c.status === 'closed' || c.status === 'cancelled') {
+        res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+        return;
+      }
       if (req.user!.role === 'centre_admin' || req.user!.role === 'technician') {
         const err = assertComplaintAccess(req.user!, c);
         if (err) {
@@ -2165,6 +2185,10 @@ ownerRouter.post('/complaints/:cid/happy-code/reset', ownerOnly, (req: AuthReque
     res.status(404).json({ detail: 'Complaint not found' });
     return;
   }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+    return;
+  }
   const nextCode = generateHappyCodeFor(c);
   notifyCustomer(
     c,
@@ -2190,6 +2214,10 @@ ownerRouter.post('/complaints/:cid/happy-code/override', ownerOnly, (req: AuthRe
   const c = db.complaints.find((x) => x.id === Number(req.params.cid));
   if (!c) {
     res.status(404).json({ detail: 'Complaint not found' });
+    return;
+  }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
     return;
   }
   c.status = 'closed';

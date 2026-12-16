@@ -21,7 +21,7 @@ function normalizeSupabaseUrl(raw: string): string {
 
 function isValidSupabaseUrl(raw: string): boolean {
   if (!raw) return false;
-  if (/your[-_ ]?project|example\.supabase\.co|placeholder/i.test(raw)) return false;
+  if (/your[-_ ]?(supabase[-_ ]?)?project|example\.supabase\.co|placeholder/i.test(raw)) return false;
   try {
     const parsed = new URL(raw);
     return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && Boolean(parsed.hostname);
@@ -42,10 +42,19 @@ export function isSupabaseNetworkError(errOrMessage: unknown): boolean {
   );
 }
 
+export const CLOUD_BACKEND_URL =
+  readEnv('CLOUD_BACKEND_URL') ||
+  readEnv('RENDER_BACKEND_URL') ||
+  'https://lumovir-backend.onrender.com';
+
 export function isSupabaseConfigured(): boolean {
   const url = normalizeSupabaseUrl(readEnv('SUPABASE_URL'));
   const key = readEnv('SUPABASE_SERVICE_ROLE_KEY') || readEnv('SUPABASE_ANON_KEY');
-  return Boolean(isValidSupabaseUrl(url) && key);
+  if (!isValidSupabaseUrl(url)) return false;
+  if (!key || /your[-_ ]?(supabase[-_ ]?)?(service[-_ ]?role[-_ ]?key|anon[-_ ]?key)|placeholder|dummy/i.test(key)) {
+    return false;
+  }
+  return true;
 }
 
 export function getSupabaseAdmin(): SupabaseClient | null {

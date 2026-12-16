@@ -1308,9 +1308,56 @@ export function enrichComplaint(c: Complaint) {
         (l.action.startsWith('Updated target time') || l.action.startsWith('Updated SLA'))
     );
   const hiddenSteps = new Set(['SLA Updated', 'Alternate Mobile', 'Spares Checked', 'Replacement Check']);
-  const events = db.complaintEvents
+  const rawEvents = db.complaintEvents
     .filter((e) => e.complaint_id === c.id && !hiddenSteps.has(e.step) && !/\bsla\b/i.test(e.step))
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
+
+  // Deduplicate events: each process appears only once, spare parts consolidated, no spurious events after Closed
+  const deduplicatedEvents: typeof rawEvents = [];
+  let sparePartsCount = 0;
+  let sparePartsFirstEv: (typeof rawEvents)[0] | null = null;
+  let sawClosed = false;
+
+  for (const ev of rawEvents) {
+    if (sawClosed) break;
+
+    if (ev.step === 'Spare Part Replaced') {
+      sparePartsCount++;
+      if (!sparePartsFirstEv) {
+        sparePartsFirstEv = ev;
+      }
+      continue;
+    }
+
+    const existingIdx = deduplicatedEvents.findIndex((x) => x.step === ev.step);
+    if (existingIdx !== -1) {
+      // Overwrite earlier duplicate with the latest state (e.g. latest Tech assignment or Centre assignment)
+      deduplicatedEvents[existingIdx] = ev;
+    } else {
+      deduplicatedEvents.push(ev);
+    }
+
+    if (ev.step === 'Closed') {
+      sawClosed = true;
+    }
+  }
+
+  if (sparePartsFirstEv) {
+    const note = sparePartsCount > 1
+      ? `Spare parts replaced (${sparePartsCount} parts logged)`
+      : sparePartsFirstEv.note;
+    const consolidatedSpareEv = {
+      ...sparePartsFirstEv,
+      note,
+    };
+    const svcIdx = deduplicatedEvents.findIndex((x) => x.step === 'Service Completed' || x.step === 'Closed');
+    if (svcIdx !== -1) {
+      deduplicatedEvents.splice(svcIdx, 0, consolidatedSpareEv);
+    } else {
+      deduplicatedEvents.push(consolidatedSpareEv);
+    }
+  }
+  const events = deduplicatedEvents;
   const report = db.serviceReports.find((r) => r.complaint_id === c.id) || null;
   const usages = db.partUsages
     .filter((u) => u.complaint_id === c.id)
