@@ -24,8 +24,29 @@
   };
   var replacementPollTimer = null;
   var complaintModalPollTimer = null;
+  var panelPollTimer = null;
   function clearReplacementPoll() {
     if (replacementPollTimer) { clearInterval(replacementPollTimer); replacementPollTimer = null; }
+  }
+  function clearPanelPoll() {
+    clearReplacementPoll();
+    if (panelPollTimer) { clearInterval(panelPollTimer); panelPollTimer = null; }
+  }
+  function startPanelAutoRefresh(expectedHashPath, refreshFn, intervalMs) {
+    clearPanelPoll();
+    panelPollTimer = setInterval(function () {
+      var curPath = (location.hash || '#/').split('?')[0] || '#/';
+      if (curPath !== expectedHashPath) {
+        clearPanelPoll();
+        return;
+      }
+      if (document.hidden) return;
+      if (modalRoot && modalRoot.innerHTML) return;
+      var bodyEl = document.getElementById('main-body') || document.getElementById('app');
+      var ae = document.activeElement;
+      if (ae && bodyEl && bodyEl.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
+      refreshFn(true);
+    }, intervalMs || 5000);
   }
   function clearComplaintModalPoll() {
     if (complaintModalPollTimer) { clearInterval(complaintModalPollTimer); complaintModalPollTimer = null; }
@@ -1311,13 +1332,20 @@
       btn.onclick = function () { switchTab(btn.dataset.tkTab); };
     });
 
-    async function runTrackComplaint() {
+    var trackedCompActive = false;
+    var trackedWarrActive = false;
+
+    async function runTrackComplaint(silent) {
       var out = document.getElementById('t-out');
+      var noEl = document.getElementById('t-no');
+      var mobEl = document.getElementById('t-mob');
+      if (!out || !noEl || !mobEl) return;
       try {
         var c = await Api.get('/api/v1/public/complaint/track', {
-          complaint_no: document.getElementById('t-no').value.trim(),
-          mobile: document.getElementById('t-mob').value.trim()
+          complaint_no: noEl.value.trim(),
+          mobile: mobEl.value.trim()
         });
+        trackedCompActive = true;
         var steps = (c.events || []).map(function (ev, i) {
           var cls = i === c.events.length - 1 && c.status !== 'closed' ? 'current' : 'done';
           return '<li class="' + cls + '"><div class="t-title">' + esc(ev.step) + '</div><div class="t-date">' + esc(fmtDT(ev.created_at)) + ' · ' + esc(ev.note || '') + '</div></li>';
@@ -1333,16 +1361,20 @@
           (c.service_report ? '<dt>Service Report</dt><dd>' + esc(c.service_report.problem_found + ' · ' + c.service_report.work_done) + '</dd>' : '') +
           '</dl>' +
           '<h4 class="mt">Progress Timeline</h4><ul class="timeline mt">' + steps + '</ul></div>';
-      } catch (e) { showAlert(out, e.message, 'error'); }
+      } catch (e) { if (!silent) showAlert(out, e.message, 'error'); }
     }
 
-    async function runTrackWarranty() {
+    async function runTrackWarranty(silent) {
       var out = document.getElementById('tw-out');
+      var snEl = document.getElementById('tw-sn');
+      var mobEl = document.getElementById('tw-mob');
+      if (!out || !snEl || !mobEl) return;
       try {
         var r = await Api.get('/api/v1/public/warranty/verify', {
-          serial: document.getElementById('tw-sn').value.trim(),
-          mobile: document.getElementById('tw-mob').value.trim()
+          serial: snEl.value.trim(),
+          mobile: mobEl.value.trim()
         });
+        trackedWarrActive = true;
         var certUrl = Api.base() + '/api/v1/public/warranty/certificate/' + encodeURIComponent(r.serial_no) + '.pdf';
         out.innerHTML = '<div class="alert-box ' + (r.valid ? 'success' : 'error') + '"><b>' + (r.valid ? 'Warranty Active &amp; Coverage Valid' : 'Warranty Expired or Inactive') + '</b></div>' +
           '<div style="border:1px solid var(--line);border-radius:8px;padding:16px;background:#FFFFFF">' +
@@ -1355,18 +1387,23 @@
           '<dt>Motor / Electrical</dt><dd>' + esc((r.warranty.motor_expiry_date || '—') + ' / ' + (r.warranty.electrical_expiry_date || '—')) + '</dd>' +
           '<dt>Manual Review</dt><dd>' + (r.warranty.manual_verified ? badge('Verified by Owner', 'green') : badge('Auto-Registered', 'grey')) + '</dd>' +
           '</dl><div class="mt"><a class="btn small" href="' + certUrl + '" target="_blank">Download Official PDF Certificate</a></div></div>';
-      } catch (e) { showAlert(out, e.message, 'error'); }
+      } catch (e) { if (!silent) showAlert(out, e.message, 'error'); }
     }
 
-    document.getElementById('t-btn').onclick = runTrackComplaint;
-    document.getElementById('tw-btn').onclick = runTrackWarranty;
-    if (params.no) runTrackComplaint();
-    if (params.serial) runTrackWarranty();
+    document.getElementById('t-btn').onclick = function () { runTrackComplaint(false); };
+    document.getElementById('tw-btn').onclick = function () { runTrackWarranty(false); };
+    if (params.no) runTrackComplaint(false);
+    if (params.serial) runTrackWarranty(false);
+    startPanelAutoRefresh('#/track', function () {
+      if (activeTab === 'complaint' && trackedCompActive) runTrackComplaint(true);
+      else if (activeTab === 'warranty' && trackedWarrActive) runTrackWarranty(true);
+    }, 5000);
   }
 
   // ---------- 7. OWNER DASHBOARD (Real Filters + Inline SVG Charts + 4-Pillar Ratings + Clickable Alerts) ----------
   async function renderOwnerDashboard() {
     renderStaffShell('#/app/dashboard', 'Owner Operations Dashboard', '<div class="loading"><div class="spinner"></div>Loading operations overview…</div>',
+      '<span class="badge green" title="Automatically refreshes every 5 seconds">Auto-Refresh: 5s</span>' +
       '<button type="button" class="btn secondary small" id="d-sla-btn">Refresh</button>' +
       '<a href="#/app/complaints" class="btn small">Resolution Tracker</a>'
     );
@@ -1378,7 +1415,7 @@
     var products = Api.itemsOf(prodsRes).items;
     var centres = Api.itemsOf(centresRes).items;
 
-    async function loadDash() {
+    async function loadDash(silent) {
       try {
         var f = STATE.dashFilters;
         var [dash, alerts] = await Promise.all([
@@ -1541,7 +1578,7 @@
         };
       });
       } catch (e) {
-        showAlert(body, e.message || 'Unable to load dashboard metrics.', 'error');
+        if (!silent) showAlert(body, e.message || 'Unable to load dashboard metrics.', 'error');
       }
     }
 
@@ -1550,10 +1587,11 @@
       slaBtn.onclick = async function () {
         var res = await Api.post('/api/v1/admin/sla-check');
         toast('Dashboard refreshed' + (res.overdue_alerts_created ? ' · ' + res.overdue_alerts_created + ' new overdue alert(s)' : ''), 'success');
-        loadDash();
+        loadDash(false);
       };
     }
-    loadDash();
+    loadDash(false);
+    startPanelAutoRefresh('#/app/dashboard', loadDash, 5000);
   }
 
   // ---------- 8. COMPLAINTS & SHARED DETAIL MODAL ----------
@@ -1563,7 +1601,8 @@
     renderStaffShell(
       '#/app/complaints',
       isOwner ? 'Centre Resolution Tracker' : 'Assigned Branch Complaints',
-      '<div class="loading"><div class="spinner"></div>Loading complaints…</div>'
+      '<div class="loading"><div class="spinner"></div>Loading complaints…</div>',
+      '<span class="badge green" title="Automatically refreshes every 5 seconds">Auto-Refresh: 5s</span>'
     );
     var body = document.getElementById('main-body');
     var [centresRes, prodsRes] = await Promise.all([
@@ -1580,7 +1619,8 @@
     var curDateFrom = '';
     var curDateTo = '';
 
-    async function loadList() {
+    async function loadList(silent) {
+      try {
       var endpoint = ws.role === 'centre_admin' ? '/api/v1/centre/complaints' : '/api/v1/complaints';
       var q = { page_size: 100 };
       if (curStatus) q.status = curStatus;
@@ -1733,8 +1773,12 @@
       body.querySelectorAll('[data-open-cid]').forEach(function (b) {
         b.onclick = function () { openComplaintDetail(Number(b.dataset.openCid), loadList); };
       });
+      } catch (e) {
+        if (!silent) showAlert(body, e.message || 'Unable to load complaints.', 'error');
+      }
     }
-    loadList();
+    loadList(false);
+    startPanelAutoRefresh('#/app/complaints', loadList, 5000);
   }
 
   async function openComplaintDetail(cid, onDone) {
@@ -1742,6 +1786,7 @@
     var role = ws.role;
     var activeStep = null;
     var lastRepStatus = null;
+    var autoOpenReassign = false;
     clearComplaintModalPoll();
     var m = openModal('Complaint Detail', '<div class="loading"><div class="spinner"></div>Loading complaint workflow…</div>', true);
 
@@ -1920,14 +1965,25 @@
               '</div><div id="cd-subpanel" class="mt"></div></div>';
           }
         } else {
+          var isUnmapped = !c.centre_id;
+          var hasSlaUpdated = (c.events || []).some(function (ev) { return ev.step === 'SLA Updated'; });
+          var canAssignUnmapped = !isUnmapped || hasSlaUpdated;
           html += '<div class="card" style="background:#F8FAFC;margin-bottom:0"><h4>Complaint Arrival &amp; Resolution Tracking</h4>' +
-            '<div class="small muted" style="margin-bottom:6px">Technician dispatch, repair updates, spare usage, and closure are managed by the assigned Service Centre Manager. Owner can update target time &amp; fee band (48h/Rs.180 or 72h/Rs.300) or manage exceptions below.</div>' +
+            '<div class="small muted" style="margin-bottom:6px">' +
+            (isUnmapped && !isClosedOrCancelled && !hasSlaUpdated
+              ? '<b>Step 1 of 2 (Unmapped PIN):</b> First click <b>Update Target Time &amp; Fee</b> to confirm target hours &amp; fee. <b>Assign Unmapped Centre</b> will unlock once saved.'
+              : (isUnmapped && !isClosedOrCancelled && hasSlaUpdated
+                ? '<b>Step 2 of 2 Ready:</b> Target Time &amp; Fee saved — now click <b>Assign Unmapped Centre</b> below to send this complaint to a Service Centre.'
+                : 'Technician dispatch, repair updates, spare usage, and closure are managed by the assigned Service Centre Manager. Owner can update target time &amp; fee band (48h/Rs.180 or 72h/Rs.300) or manage exceptions below.')) +
+            '</div>' +
             '<div class="modal-actions" style="justify-content:flex-start;margin-top:8px">';
           if (!isClosedOrCancelled) {
-            html += '<button type="button" class="btn small secondary" id="cd-sla">Update Target Time &amp; Fee</button>';
+            html += '<button type="button" class="btn small' + (isUnmapped && !hasSlaUpdated ? '' : ' secondary') + '" id="cd-sla">Update Target Time &amp; Fee</button>';
           }
           if (!c.centre_id && !isClosedOrCancelled) {
-            html += '<button type="button" class="btn small secondary" id="cd-reassign">Assign Unmapped Centre</button>';
+            html += '<button type="button" class="btn small' + (canAssignUnmapped ? '' : ' secondary') + '" id="cd-reassign"' +
+              (canAssignUnmapped ? '' : ' disabled aria-disabled="true" title="First save Update Target Time & Fee to unlock centre assignment" style="opacity:0.5;cursor:not-allowed"') +
+              '>' + (canAssignUnmapped ? 'Assign Unmapped Centre' : 'Assign Unmapped Centre (Set Target Time &amp; Fee First)') + '</button>';
           }
           if (c.status === 'service_completed') {
             html += '<button type="button" class="btn danger small" id="cd-hc-override">Emergency Override Close</button>';
@@ -2238,13 +2294,19 @@
                   sla_hours: Number(hrsInp.value),
                   note: sub.querySelector('#sla-note').value.trim()
                 });
-                await afterStepSuccess('Target repair time & complaint fee updated');
+                autoOpenReassign = isUnmapped;
+                await afterStepSuccess(
+                  isUnmapped
+                    ? 'Target Time & Fee saved — Assign Unmapped Centre is now unlocked!'
+                    : 'Target repair time & complaint fee updated'
+                );
               } catch (e) { showAlert(msg, e.message, 'error'); }
             };
           };
 
           var bReassign = modalBodyStart.querySelector('#cd-reassign');
           if (bReassign) bReassign.onclick = function () {
+            if (!canAssignUnmapped) return;
             sub.innerHTML = '<div class="form-row"><div class="field"><label>Target Service Centre *</label><select id="ra-cid">' +
               centres.map(function (ce) { return '<option value="' + ce.id + '">' + esc(ce.name + ' (' + (ce.city || '') + ')') + '</option>'; }).join('') +
               '</select></div><div class="field"><label>Compulsory Reason *</label><input id="ra-r" type="text" placeholder="e.g. Manual assignment for unmapped PIN"></div></div>' +
@@ -2256,6 +2318,10 @@
               } catch (e) { showAlert(msg, e.message, 'error'); }
             };
           };
+          if (autoOpenReassign) {
+            autoOpenReassign = false;
+            if (bReassign && canAssignUnmapped) bReassign.onclick();
+          }
 
           var bHcO = modalBodyStart.querySelector('#cd-hc-override');
           if (bHcO) bHcO.onclick = function () {
@@ -2294,10 +2360,12 @@
 
   // ---------- 9 & 10 & 13 UNIFIED: SINGLE-PAGE INVENTORY & SERIALS (PRODUCT > RANGE > MODEL > SPARE PARTS & BATCHES) ----------
   async function renderInventoryUnified() {
-    renderStaffShell('#/app/inventory', 'Inventory & Serials', '<div class="loading"><div class="spinner"></div>Loading unified inventory…</div>');
+    renderStaffShell('#/app/inventory', 'Inventory & Serials', '<div class="loading"><div class="spinner"></div>Loading unified inventory…</div>',
+      '<span class="badge green" title="Automatically refreshes every 5 seconds">Auto-Refresh: 5s</span>'
+    );
     var body = document.getElementById('main-body');
 
-    async function load() {
+    async function load(silent) {
       try {
         var [ov, batchesRes, serialsRes, reqRes, chRes, probsRes] = await Promise.all([
           Api.get('/api/v1/inventory/overview'),
@@ -3103,24 +3171,27 @@
           };
         });
       } catch (e) {
-        showAlert(body, e.message || 'Unable to load unified inventory.', 'error');
+        if (!silent) showAlert(body, e.message || 'Unable to load unified inventory.', 'error');
       }
     }
-    load();
+    load(false);
+    startPanelAutoRefresh('#/app/inventory', load, 5000);
   }
 
   // ---------- 11. WARRANTIES (VERIFICATION & OWNERSHIP TRANSFER) ----------
   async function renderWarranties() {
     var ws = currentWorkspace();
     var isOwner = ws.role === 'owner';
-    renderStaffShell('#/app/warranties', 'Warranty Registrations & Verification', '<div class="loading"><div class="spinner"></div>Loading warranties…</div>');
+    renderStaffShell('#/app/warranties', 'Warranty Registrations & Verification', '<div class="loading"><div class="spinner"></div>Loading warranties…</div>',
+      '<span class="badge green" title="Automatically refreshes every 5 seconds">Auto-Refresh: 5s</span>'
+    );
     var body = document.getElementById('main-body');
     var curSearch = '';
     var curStatus = '';
     var curDateFrom = '';
     var curDateTo = '';
 
-    async function load() {
+    async function load(silent) {
       try {
         var q = { page_size: 60 };
         if (curSearch) q.search = curSearch;
@@ -3244,10 +3315,11 @@
           };
         });
       } catch (e) {
-        showAlert(body, e.message || 'Unable to load warranties.', 'error');
+        if (!silent) showAlert(body, e.message || 'Unable to load warranties.', 'error');
       }
     }
-    load();
+    load(false);
+    startPanelAutoRefresh('#/app/warranties', load, 5000);
   }
 
   // ---------- 12. REPLACEMENTS (APPROVAL & NEW SERIAL ISSUANCE) ----------
@@ -3410,10 +3482,13 @@
       return renderInventoryUnified();
     }
     STATE.stockTab = STATE.stockTab === 'warehouse' ? 'centre' : (STATE.stockTab || 'centre');
-    renderStaffShell('#/app/stock', 'Centre Spare Parts & Returns', '<div class="loading"><div class="spinner"></div>Loading centre stock ledger…</div>');
+    renderStaffShell('#/app/stock', 'Centre Spare Parts & Returns', '<div class="loading"><div class="spinner"></div>Loading centre stock ledger…</div>',
+      '<span class="badge green" title="Automatically refreshes every 5 seconds">Auto-Refresh: 5s</span>'
+    );
     var body = document.getElementById('main-body');
 
-    async function load() {
+    async function load(silent) {
+      try {
       var [partsRes, reqRes, chRes, techsRes, dashRes] = await Promise.all([
         Api.get('/api/v1/stock/parts'),
         Api.get('/api/v1/stock/requests'),
@@ -3576,8 +3651,12 @@
           };
         };
       });
+      } catch (e) {
+        if (!silent) showAlert(body, e.message || 'Unable to load centre stock.', 'error');
+      }
     }
-    load();
+    load(false);
+    startPanelAutoRefresh('#/app/stock', load, 5000);
   }
 
   // ---------- 14. CENTRES, PER-CENTRE PINS, CREDENTIALS & DEALERS ----------
@@ -4031,6 +4110,7 @@
       '#/app/payments',
       isOwner ? 'Centre Balance & Stock Settlement' : 'Centre Balance & Technician Settlement',
       '<div class="loading"><div class="spinner"></div>Loading centre balance…</div>',
+      '<span class="badge green" title="Automatically refreshes every 5 seconds">Auto-Refresh: 5s</span>' +
       '<button type="button" class="btn secondary small" id="pay-stmt">Download Statement PDF</button>'
     );
     var body = document.getElementById('main-body');
@@ -4038,7 +4118,7 @@
     var curCentre = '';
     var curStatus = '';
 
-    async function load() {
+    async function load(silent) {
       try {
         var q = { page_size: 80 };
         if (isOwner && curCentre) q.centre_id = curCentre;
@@ -4325,7 +4405,7 @@
           };
         });
       } catch (e) {
-        showAlert(body, e.message || 'Unable to load payments.', 'error');
+        if (!silent) showAlert(body, e.message || 'Unable to load payments.', 'error');
       }
     }
     var payStmtBtn = document.getElementById('pay-stmt');
@@ -4336,7 +4416,8 @@
         Api.download(ep, { centre_id: cid, month: new Date().toISOString().slice(0, 7) });
       };
     }
-    load();
+    load(false);
+    startPanelAutoRefresh('#/app/payments', load, 5000);
   }
 
   // ---------- 16. REPORTS (12 REPORTS + FILTERS + EXPORTS) ----------
@@ -4462,10 +4543,13 @@
 
   // ---------- 18. ACTIVITY LOG & SETTINGS ----------
   async function renderActivity() {
-    renderStaffShell('#/app/activity', 'Audit Activity Log & System Alerts', '<div class="loading"><div class="spinner"></div>Loading audit trail…</div>');
+    renderStaffShell('#/app/activity', 'Audit Activity Log & System Alerts', '<div class="loading"><div class="spinner"></div>Loading audit trail…</div>',
+      '<span class="badge green" title="Automatically refreshes every 5 seconds">Auto-Refresh: 5s</span>'
+    );
     var body = document.getElementById('main-body');
     var q = '';
-    async function load() {
+    async function load(silent) {
+      try {
       var data = await Api.get('/api/v1/activity-log', { search: q, page_size: 40 });
       var items = Api.itemsOf(data).items;
       body.innerHTML =
@@ -4480,9 +4564,13 @@
           return '<tr><td class="nowrap small">' + fmtDT(a.created_at) + '</td><td><b>' + esc(a.actor_name) + '</b></td><td class="small">' + esc(String(a.actor_role || 'system').replace(/_/g, ' ')) + '</td>' +
             '<td>' + esc(a.action) + '</td><td class="small muted">' + esc([a.old_value ? 'Old: ' + a.old_value : '', a.new_value ? 'New: ' + a.new_value : ''].filter(Boolean).join(' · ') || '—') + '</td></tr>';
         }).join('') + '</tbody></table></div>';
-      body.querySelector('#al-go').onclick = function () { q = body.querySelector('#al-q').value.trim(); load(); };
+      body.querySelector('#al-go').onclick = function () { q = body.querySelector('#al-q').value.trim(); load(false); };
+      } catch (e) {
+        if (!silent) showAlert(body, e.message || 'Unable to load activity log.', 'error');
+      }
     }
-    load();
+    load(false);
+    startPanelAutoRefresh('#/app/activity', load, 5000);
   }
 
   async function renderSettings() {
@@ -4528,12 +4616,14 @@
   // ---------- 19. CENTRE ADMIN DASHBOARD & TECHNICIANS ----------
   async function renderCentreDashboard() {
     renderStaffShell('#/app/centre-dashboard', 'Service Centre Manager Dashboard', '<div class="loading"><div class="spinner"></div>Loading branch summary…</div>',
+      '<span class="badge green" title="Automatically refreshes every 5 seconds">Auto-Refresh: 5s</span>' +
       '<a href="#/app/complaints" class="btn small">Manage Branch Jobs</a>' +
       '<a href="#/app/centre-techs" class="btn secondary small">+ Add Technician</a>'
     );
     var body = document.getElementById('main-body');
     var queueFilter = 'all';
-    try {
+    async function load(silent) {
+      try {
       var [d, cRes] = await Promise.all([Api.get('/api/v1/centre/dashboard'), Api.get('/api/v1/centre/complaints', { page_size: 50 })]);
       var allComps = Api.itemsOf(cRes).items;
       var r = d.rating || {};
@@ -4641,11 +4731,11 @@
         '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">' +
         '<h3 style="margin:0">Branch Complaints Repair &amp; Dispatch Queue</h3>' +
         '<div class="tabs" style="margin:0;border:0;padding:0">' +
-        '<button type="button" class="active" data-qf="all">All (' + allComps.length + ')</button>' +
-        '<button type="button" data-qf="unassigned">Needs Tech (' + (d.unassigned_jobs || 0) + ')</button>' +
-        '<button type="button" data-qf="hc_due">Happy Code Due (' + allComps.filter(function (c) { return c.status === 'service_completed'; }).length + ')</button>' +
-        '<button type="button" data-qf="open">Open (' + d.pending_complaints + ')</button>' +
-        '<button type="button" data-qf="closed">Closed (' + d.closed_complaints + ')</button>' +
+        '<button type="button" class="' + (queueFilter === 'all' ? 'active' : '') + '" data-qf="all">All (' + allComps.length + ')</button>' +
+        '<button type="button" class="' + (queueFilter === 'unassigned' ? 'active' : '') + '" data-qf="unassigned">Needs Tech (' + (d.unassigned_jobs || 0) + ')</button>' +
+        '<button type="button" class="' + (queueFilter === 'hc_due' ? 'active' : '') + '" data-qf="hc_due">Happy Code Due (' + allComps.filter(function (c) { return c.status === 'service_completed'; }).length + ')</button>' +
+        '<button type="button" class="' + (queueFilter === 'open' ? 'active' : '') + '" data-qf="open">Open (' + d.pending_complaints + ')</button>' +
+        '<button type="button" class="' + (queueFilter === 'closed' ? 'active' : '') + '" data-qf="closed">Closed (' + d.closed_complaints + ')</button>' +
         '</div></div><div class="table-wrap"><table><thead><tr><th>Complaint</th><th>Customer, Address &amp; PIN</th><th>Product</th><th>Technician</th><th>Status</th><th>Action</th></tr></thead><tbody id="cm-qbody"></tbody></table></div></div>';
 
       var cmAddPinBtn = body.querySelector('#cm-add-pin');
@@ -4814,9 +4904,12 @@
       var kDef = document.getElementById('cm-kpi-def');
       if (kDef) kDef.onclick = function () { location.hash = '#/app/stock'; };
       renderQueueRows();
-    } catch (e) {
-      showAlert(body, e.message || 'Unable to load centre dashboard.', 'error');
+      } catch (e) {
+        if (!silent) showAlert(body, e.message || 'Unable to load centre dashboard.', 'error');
+      }
     }
+    load(false);
+    startPanelAutoRefresh('#/app/centre-dashboard', load, 5000);
   }
 
   async function renderCentreTechs() {
@@ -5744,7 +5837,8 @@
 
   async function renderPurchases() {
     renderStaffShell('#/app/purchases', 'Purchases & Debit Notes', '<div class="loading"><div class="spinner"></div>Loading purchases &amp; vendors…</div>',
-      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<span class="badge green" title="Automatically refreshes every 5 seconds">Auto-Refresh: 5s</span>' +
       '<button type="button" class="btn secondary small" id="pur-new-vendor">+ Add Vendor</button>' +
       '<button type="button" class="btn secondary small" id="pur-new-debit-note">+ New Debit Note</button>' +
       '<button type="button" class="btn small" id="pur-new-bill">+ New Purchase Bill</button>' +
@@ -6022,7 +6116,7 @@
       }).catch(function (e) { toast(e.message, 'error'); });
     }
 
-    async function load() {
+    async function load(silent) {
       try {
         var q = {};
         if (fSearch) q.search = fSearch;
@@ -6243,15 +6337,17 @@
           });
         }
       } catch (e) {
-        showAlert(body, e.message || 'Unable to load purchases.', 'error');
+        if (!silent) showAlert(body, e.message || 'Unable to load purchases.', 'error');
       }
     }
-    load();
+    load(false);
+    startPanelAutoRefresh('#/app/purchases', load, 5000);
   }
 
   async function renderSales() {
     renderStaffShell('#/app/sales', 'Sales & Credit Notes', '<div class="loading"><div class="spinner"></div>Loading sales &amp; invoices…</div>',
-      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<span class="badge green" title="Automatically refreshes every 5 seconds">Auto-Refresh: 5s</span>' +
       '<button type="button" class="btn secondary small" id="sal-new-cn-btn">+ New Credit Note</button>' +
       '<button type="button" class="btn small" id="sal-new-btn">+ New Sales Invoice</button>' +
       '</div>'
@@ -6596,7 +6692,7 @@
       }).catch(function (e) { toast(e.message, 'error'); });
     }
 
-    async function load() {
+    async function load(silent) {
       try {
         var q = {};
         if (fSearch) q.search = fSearch;
@@ -6777,14 +6873,17 @@
           });
         }
       } catch (e) {
-        showAlert(body, e.message || 'Unable to load sales invoices.', 'error');
+        if (!silent) showAlert(body, e.message || 'Unable to load sales invoices.', 'error');
       }
     }
-    load();
+    load(false);
+    startPanelAutoRefresh('#/app/sales', load, 5000);
   }
 
   async function renderCentreInvoices() {
-    renderStaffShell('#/app/centre-invoices', 'HQ Invoices & Credit Notes', '<div class="loading"><div class="spinner"></div>Loading invoices and credit notes from LUMOVIR HQ…</div>');
+    renderStaffShell('#/app/centre-invoices', 'HQ Invoices & Credit Notes', '<div class="loading"><div class="spinner"></div>Loading invoices and credit notes from LUMOVIR HQ…</div>',
+      '<span class="badge green" title="Automatically refreshes every 5 seconds">Auto-Refresh: 5s</span>'
+    );
     var body = document.getElementById('main-body');
     var curTab = 'invoices';
     var fSearch = '';
@@ -6792,7 +6891,7 @@
     var cnSearch = '';
     var cnStatus = '';
 
-    async function load() {
+    async function load(silent) {
       try {
         var q = {};
         if (fSearch) q.search = fSearch;
@@ -6926,15 +7025,16 @@
           });
         }
       } catch (e) {
-        showAlert(body, e.message || 'Unable to load invoices.', 'error');
+        if (!silent) showAlert(body, e.message || 'Unable to load invoices.', 'error');
       }
     }
-    load();
+    load(false);
+    startPanelAutoRefresh('#/app/centre-invoices', load, 5000);
   }
 
   // ---------- Router (Owner & Service Centre Manager Portals Only) ----------
   async function route() {
-    clearReplacementPoll();
+    clearPanelPoll();
     clearComplaintModalPoll();
     closeLightbox();
     closeModal();

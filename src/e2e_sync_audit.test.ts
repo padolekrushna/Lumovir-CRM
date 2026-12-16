@@ -313,3 +313,64 @@ test('Supabase config validation and network fetch error resilience', () => {
     else process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey;
   }
 });
+
+test('Unmapped complaint requires Target Time & Fee update before assigning Service Centre', async () => {
+  await withServer(async (baseUrl) => {
+    const ownerToken = await loginStaff(baseUrl, 'owner', 'LUM-OWN-001', 'Owner@Lumovir2026');
+    const ownerAuth = { Authorization: `Bearer ${ownerToken}` };
+    const serialRec = db.serials.find((s) => !db.complaints.some((c) => c.serial_id === s.id));
+    assert.ok(serialRec, 'Expected an unused demo serial for unmapped complaint test');
+
+    // Register complaint against an unmapped PIN code (no centre assigned yet)
+    const reg = await apiJson(baseUrl, '/api/v1/public/complaint/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        serial_no: serialRec.serial_no,
+        customer_name: 'Unmapped Pin Customer',
+        mobile: '9811223344',
+        service_address: '99 Remote Village Road',
+        city: 'Khed',
+        district: 'Pune',
+        state: 'Maharashtra',
+        pin_code: '411099',
+        dealer_name: 'Remote Dealer',
+        dealer_location: 'Khed',
+        purchase_date: '2026-11-22',
+        problem_text: 'Fan stopped spinning',
+      }),
+    });
+    assert.equal(reg.status, 200);
+    assert.equal(reg.body.centre_id, null);
+    assert.equal(reg.body.status, 'registered');
+    const cid = reg.body.id;
+
+    // Attempting to assign centre directly before saving Target Time & Fee must be blocked (409)
+    const blockedReassign = await apiJson(baseUrl, `/api/v1/complaints/${cid}/reassign`, {
+      method: 'POST',
+      headers: ownerAuth,
+      body: JSON.stringify({ centre_id: 1, reason: 'Try direct assign before SLA' }),
+    });
+    assert.equal(blockedReassign.status, 409);
+
+    // Step 1: Save Target Time & Fee
+    const slaRes = await apiJson(baseUrl, `/api/v1/complaints/${cid}/sla`, {
+      method: 'POST',
+      headers: ownerAuth,
+      body: JSON.stringify({ distance_band: 'outside', sla_hours: 72, note: 'Outer zone verified' }),
+    });
+    assert.equal(slaRes.status, 200);
+    assert.equal(slaRes.body.distance_band, 'outside');
+    assert.equal(slaRes.body.sla_hours, 72);
+
+    // Step 2: Assigning Unmapped Centre now succeeds and updates complaint status & centre
+    const okReassign = await apiJson(baseUrl, `/api/v1/complaints/${cid}/reassign`, {
+      method: 'POST',
+      headers: ownerAuth,
+      body: JSON.stringify({ centre_id: 1, reason: 'Assigned after Target Time & Fee saved' }),
+    });
+    assert.equal(okReassign.status, 200);
+    assert.equal(okReassign.body.centre_id, 1);
+    assert.equal(okReassign.body.status, 'centre_assigned');
+  });
+});
+

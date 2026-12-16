@@ -1912,6 +1912,17 @@ ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res)
     return;
   }
   const old = c.centre_id;
+  if (old === null && req.body?.centre_id !== undefined && req.body?.centre_id !== null && req.body?.centre_id !== '') {
+    const hasSlaUpdated = db.complaintEvents.some(
+      (ev) => ev.complaint_id === c.id && ev.step === 'SLA Updated'
+    );
+    if (!hasSlaUpdated && !req.body?.distance_band) {
+      res.status(409).json({
+        detail: 'Save Target Time & Fee first before assigning an unmapped complaint to a Service Centre.',
+      });
+      return;
+    }
+  }
   if (req.body?.centre_id !== undefined && req.body?.centre_id !== null && req.body?.centre_id !== '') {
     const nextCid = Number(req.body.centre_id);
     const centre = db.centres.find((ce) => ce.id === nextCid);
