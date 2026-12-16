@@ -1,22 +1,60 @@
+import dns from 'node:dns';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {
+  // Ignore on runtimes where default result order cannot be configured
+}
+
 let cachedAdminClient: SupabaseClient | null = null;
+let cachedKeySignature = '';
 
 function readEnv(name: string): string {
-  return String(process.env[name] || '').trim();
+  const raw = String(process.env[name] || '').trim();
+  return raw.replace(/^['"]|['"]$/g, '').trim();
+}
+
+function normalizeSupabaseUrl(raw: string): string {
+  return raw.replace(/\/+$/, '');
+}
+
+function isValidSupabaseUrl(raw: string): boolean {
+  if (!raw) return false;
+  if (/your[-_ ]?project|example\.supabase\.co|placeholder/i.test(raw)) return false;
+  try {
+    const parsed = new URL(raw);
+    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isSupabaseNetworkError(errOrMessage: unknown): boolean {
+  const msg =
+    typeof errOrMessage === 'string'
+      ? errOrMessage
+      : String((errOrMessage as any)?.message || errOrMessage || '');
+  const cause = String((errOrMessage as any)?.cause?.code || (errOrMessage as any)?.cause?.message || '');
+  const combined = `${msg} ${cause}`;
+  return /fetch failed|network|timed out|timeout|abort|econnrefused|enotfound|etimedout|eai_again|econnreset|ehostunreach|enetunreach|socket|und_err/i.test(
+    combined
+  );
 }
 
 export function isSupabaseConfigured(): boolean {
-  const url = readEnv('SUPABASE_URL');
+  const url = normalizeSupabaseUrl(readEnv('SUPABASE_URL'));
   const key = readEnv('SUPABASE_SERVICE_ROLE_KEY') || readEnv('SUPABASE_ANON_KEY');
-  return Boolean(url && key);
+  return Boolean(isValidSupabaseUrl(url) && key);
 }
 
 export function getSupabaseAdmin(): SupabaseClient | null {
   if (!isSupabaseConfigured()) return null;
-  if (!cachedAdminClient) {
-    const url = readEnv('SUPABASE_URL');
-    const key = readEnv('SUPABASE_SERVICE_ROLE_KEY') || readEnv('SUPABASE_ANON_KEY');
+  const url = normalizeSupabaseUrl(readEnv('SUPABASE_URL'));
+  const key = readEnv('SUPABASE_SERVICE_ROLE_KEY') || readEnv('SUPABASE_ANON_KEY');
+  const sig = `${url}|${key.slice(0, 12)}`;
+  if (!cachedAdminClient || cachedKeySignature !== sig) {
+    cachedKeySignature = sig;
     cachedAdminClient = createClient(url, key, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
@@ -24,7 +62,9 @@ export function getSupabaseAdmin(): SupabaseClient | null {
   return cachedAdminClient;
 }
 
-export async function checkSupabaseConnection(): Promise<{
+let cachedHealthProbe: { ts: number; result: { configured: boolean; connected: boolean; error?: string } } | null = null;
+
+export async function checkSupabaseConnection(forceFresh = false): Promise<{
   configured: boolean;
   connected: boolean;
   error?: string;
@@ -33,14 +73,31 @@ export async function checkSupabaseConnection(): Promise<{
   if (!client) {
     return { configured: false, connected: false };
   }
+  const now = Date.now();
+  if (!forceFresh && cachedHealthProbe && now - cachedHealthProbe.ts < 15_000) {
+    return cachedHealthProbe.result;
+  }
   try {
-    const { error } = await client.from('products').select('id').limit(1);
-    if (error) {
-      return { configured: true, connected: false, error: error.message };
+    const query = client.from('products').select('id').limit(1);
+    const res =
+      typeof (query as any).abortSignal === 'function' && typeof AbortSignal?.timeout === 'function'
+        ? await (query as any).abortSignal(AbortSignal.timeout(4000))
+        : await query;
+    const { error } = res;
+    if (!error) {
+      const result = { configured: true, connected: true };
+      cachedHealthProbe = { ts: now, result };
+      return result;
     }
-    return { configured: true, connected: true };
+    const result = { configured: true, connected: false, error: error.message };
+    cachedHealthProbe = { ts: now, result };
+    return result;
   } catch (err: any) {
-    return { configured: true, connected: false, error: err?.message || 'Unknown error' };
+    const causeMsg = err?.cause?.code || err?.cause?.message;
+    const msg = causeMsg ? `${err?.message || 'Fetch error'} (${causeMsg})` : err?.message || 'Unknown error';
+    const result = { configured: true, connected: false, error: msg };
+    cachedHealthProbe = { ts: now, result };
+    return result;
   }
 }
 

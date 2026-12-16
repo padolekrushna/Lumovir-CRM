@@ -9,6 +9,7 @@ import {
   reconcilePaymentsAndStock,
   restoreBackupSnapshot,
 } from './logic.js';
+import { isSupabaseConfigured, isSupabaseNetworkError } from './db/supabase.js';
 import { buildSnapshotPayload } from './db/supabaseSync.js';
 import { db, seedDemoData } from './store.js';
 
@@ -286,4 +287,29 @@ test('End-to-end cross-panel database synchronization audit: Debit Note partial 
     const csAfterRestore = db.centreStock.find((c) => c.centre_id === 1 && c.part_id === part.id)!;
     assert.equal(csAfterRestore.good_qty, savedGood);
   });
+});
+
+test('Supabase config validation and network fetch error resilience', () => {
+  assert.equal(isSupabaseNetworkError(new TypeError('fetch failed')), true);
+  assert.equal(isSupabaseNetworkError('Supabase upsert failed (pin_directory): TypeError: fetch failed'), true);
+  assert.equal(isSupabaseNetworkError('duplicate key value violates unique constraint'), false);
+
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  try {
+    process.env.SUPABASE_URL = '"https://myproj.supabase.co/"';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = '"secret-key"';
+    assert.equal(isSupabaseConfigured(), true);
+
+    process.env.SUPABASE_URL = 'https://your-project.supabase.co';
+    assert.equal(isSupabaseConfigured(), false);
+
+    process.env.SUPABASE_URL = 'not-a-valid-url';
+    assert.equal(isSupabaseConfigured(), false);
+  } finally {
+    if (prevUrl === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = prevUrl;
+    if (prevKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = prevKey;
+  }
 });

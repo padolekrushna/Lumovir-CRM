@@ -16,7 +16,7 @@ import {
 } from '../store.js';
 import { isPinCacheEntrySuspect, resolveManyIndianPincodes } from '../pincodeService.js';
 import { computeSparePartDeductionForComplaint, reconcilePaymentsAndStock } from '../logic.js';
-import { getSupabaseAdmin, isSupabaseConfigured } from './supabase.js';
+import { checkSupabaseConnection, getSupabaseAdmin, isSupabaseConfigured, isSupabaseNetworkError } from './supabase.js';
 
 function cleanDate(val: unknown): string | null {
   if (val === null || val === undefined) return null;
@@ -52,6 +52,23 @@ function isMissingRelationOrCacheErr(msg: string): boolean {
   return /does not exist|schema cache|PGRST205|Could not find the table/i.test(msg || '');
 }
 
+async function withNetworkRetry<T>(fn: () => Promise<T>, label: string, retries = 2): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries && isSupabaseNetworkError(err)) {
+        await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(`${label} failed`);
+}
+
 async function fetchAllRows<T = Record<string, any>>(
   client: SupabaseClient,
   table: string,
@@ -62,11 +79,17 @@ async function fetchAllRows<T = Record<string, any>>(
   const pageSize = 1000;
   let from = 0;
   while (true) {
-    let query = client.from(table).select('*').range(from, from + pageSize - 1);
-    if (orderBy) {
-      query = query.order(orderBy, { ascending: true });
-    }
-    const { data, error } = await query;
+    const { data, error } = await withNetworkRetry(async () => {
+      let query = client.from(table).select('*').range(from, from + pageSize - 1);
+      if (orderBy) {
+        query = query.order(orderBy, { ascending: true });
+      }
+      const res = await query;
+      if (res.error && isSupabaseNetworkError(res.error.message)) {
+        throw new Error(res.error.message);
+      }
+      return res;
+    }, `fetch:${table}`);
     if (error) {
       if (optional && isMissingRelationOrCacheErr(error.message)) {
         if (!missingTablesWarned.has(table)) {
@@ -144,10 +167,16 @@ async function upsertChunks(
   if (table === 'payments' && paymentSpareDeductionUnsupported) {
     payload = stripPaymentSpareDeduction(payload);
   }
-  const chunkSize = 500;
+  const chunkSize = 250;
   for (let i = 0; i < payload.length; i += chunkSize) {
     const chunk = payload.slice(i, i + chunkSize);
-    const { error } = await client.from(table).upsert(chunk, { onConflict });
+    const { error } = await withNetworkRetry(async () => {
+      const res = await client.from(table).upsert(chunk, { onConflict });
+      if (res.error && isSupabaseNetworkError(res.error.message)) {
+        throw new Error(`Supabase upsert failed (${table}): ${res.error.message}`);
+      }
+      return res;
+    }, `upsert:${table}`);
     if (error) {
       if (optional && isMissingRelationOrCacheErr(error.message)) {
         if (!missingTablesWarned.has(table)) {
@@ -216,7 +245,13 @@ async function reconcileDeletedIds(
   keepIds: number[],
   optional = false
 ): Promise<void> {
-  const { data, error } = await client.from(table).select('id');
+  const { data, error } = await withNetworkRetry(async () => {
+    const res = await client.from(table).select('id');
+    if (res.error && isSupabaseNetworkError(res.error.message)) {
+      throw new Error(`Supabase id check failed (${table}): ${res.error.message}`);
+    }
+    return res;
+  }, `selectIds:${table}`);
   if (error) {
     if (optional && isMissingRelationOrCacheErr(error.message)) return;
     throw new Error(`Supabase id check failed (${table}): ${error.message}`);
@@ -226,7 +261,13 @@ async function reconcileDeletedIds(
     .map((r: { id: number }) => Number(r.id))
     .filter((id) => Number.isFinite(id) && !keepSet.has(id));
   if (toDelete.length > 0) {
-    const { error: delError } = await client.from(table).delete().in('id', toDelete);
+    const { error: delError } = await withNetworkRetry(async () => {
+      const res = await client.from(table).delete().in('id', toDelete);
+      if (res.error && isSupabaseNetworkError(res.error.message)) {
+        throw new Error(`Supabase delete failed (${table}): ${res.error.message}`);
+      }
+      return res;
+    }, `delete:${table}`);
     if (delError) {
       throw new Error(`Supabase delete failed (${table}): ${delError.message}`);
     }
@@ -2212,12 +2253,18 @@ export async function initSupabaseSync(): Promise<{
 
   const client = getSupabaseAdmin()!;
   try {
-    const { count, error } = await client
-      .from('products')
-      .select('id', { count: 'exact', head: true });
+    const query = client.from('products').select('id', { count: 'exact', head: true });
+    const res =
+      typeof (query as any).abortSignal === 'function' && typeof AbortSignal?.timeout === 'function'
+        ? await (query as any).abortSignal(AbortSignal.timeout(5000))
+        : await query;
+    const { count, error } = res;
     if (error) {
       throw new Error(error.message);
     }
+
+    supabaseSyncOfflineUntil = 0;
+    supabaseOfflineWarned = false;
 
     if ((count || 0) > 0) {
       await hydrateFromSupabase(client);
@@ -2236,7 +2283,18 @@ export async function initSupabaseSync(): Promise<{
     );
     return { mode: 'supabase-seeded' };
   } catch (err: any) {
-    console.error('Supabase init fallback to local memory:', err?.message || err);
+    if (isSupabaseNetworkError(err)) {
+      supabaseSyncOfflineUntil = Date.now() + SUPABASE_OFFLINE_COOLDOWN_MS;
+      supabaseOfflineWarned = true;
+      pendingSync = true;
+      pendingPinDirectory = true;
+      console.warn(
+        '[SupabaseSync] Supabase unreachable at startup; running in local memory mode and will auto-retry when reachable:',
+        err?.message || err
+      );
+    } else {
+      console.error('Supabase init fallback to local memory:', err?.message || err);
+    }
     if (shouldSeed && db.staffUsers.length === 0) {
       seedDemoData();
     }
@@ -2244,25 +2302,74 @@ export async function initSupabaseSync(): Promise<{
   }
 }
 
+const SUPABASE_OFFLINE_COOLDOWN_MS = 60_000;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let syncChain: Promise<void> = Promise.resolve();
 let pendingSync = false;
+let pendingPinDirectory = false;
+let supabaseSyncOfflineUntil = 0;
+let supabaseOfflineWarned = false;
+
+async function runBackgroundSync(includePinDirArg: boolean, contextLabel: 'Background' | 'Flush'): Promise<void> {
+  if (includePinDirArg) {
+    pendingPinDirectory = true;
+  }
+
+  const now = Date.now();
+  if (supabaseSyncOfflineUntil > now) {
+    pendingSync = true;
+    return;
+  }
+
+  if (supabaseSyncOfflineUntil > 0) {
+    const probe = await checkSupabaseConnection(true);
+    if (!probe.connected && (!probe.error || isSupabaseNetworkError(probe.error))) {
+      supabaseSyncOfflineUntil = Date.now() + SUPABASE_OFFLINE_COOLDOWN_MS;
+      pendingSync = true;
+      return;
+    }
+    supabaseSyncOfflineUntil = 0;
+    supabaseOfflineWarned = false;
+  }
+
+  const includePins = pendingPinDirectory;
+  pendingPinDirectory = false;
+  try {
+    await syncDbToSupabase(includePins);
+    supabaseSyncOfflineUntil = 0;
+    supabaseOfflineWarned = false;
+  } catch (err: any) {
+    if (isSupabaseNetworkError(err)) {
+      pendingSync = true;
+      if (includePins) pendingPinDirectory = true;
+      supabaseSyncOfflineUntil = Date.now() + SUPABASE_OFFLINE_COOLDOWN_MS;
+      if (!supabaseOfflineWarned) {
+        supabaseOfflineWarned = true;
+        console.warn(
+          `[SupabaseSync] ${contextLabel} sync paused for 60s (Supabase unreachable; state retained in memory):`,
+          err?.message || err
+        );
+      }
+      return;
+    }
+    console.error(`${contextLabel} Supabase sync failed:`, err?.message || err);
+  }
+}
 
 export function scheduleSupabaseSync(): void {
   if (isTestRuntime() || !isSupabaseConfigured()) return;
   pendingSync = true;
+  if (consumePinDirectoryDirty()) {
+    pendingPinDirectory = true;
+  }
   if (syncTimer) return;
   syncTimer = setTimeout(() => {
     syncTimer = null;
     if (!pendingSync) return;
     pendingSync = false;
-    const includePinDir = consumePinDirectoryDirty();
-    syncChain = syncChain
-      .then(() => syncDbToSupabase(includePinDir))
-      .catch((err) => {
-        console.error('Background Supabase sync failed:', err?.message || err);
-      });
-  }, 120);
+    const includePinDir = consumePinDirectoryDirty() || pendingPinDirectory;
+    syncChain = syncChain.then(() => runBackgroundSync(includePinDir, 'Background'));
+  }, 150);
 }
 
 export async function flushSupabaseSync(): Promise<void> {
@@ -2272,12 +2379,8 @@ export async function flushSupabaseSync(): Promise<void> {
   }
   if (pendingSync) {
     pendingSync = false;
-    const includePinDir = consumePinDirectoryDirty();
-    syncChain = syncChain
-      .then(() => syncDbToSupabase(includePinDir))
-      .catch((err) => {
-        console.error('Flush Supabase sync failed:', err?.message || err);
-      });
+    const includePinDir = consumePinDirectoryDirty() || pendingPinDirectory;
+    syncChain = syncChain.then(() => runBackgroundSync(includePinDir, 'Flush'));
   }
   await syncChain;
 }
