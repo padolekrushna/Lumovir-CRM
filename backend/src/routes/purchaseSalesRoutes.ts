@@ -20,6 +20,7 @@ import {
   recordSalesPayment,
   updateVendor,
 } from '../logic.js';
+import { resolveIndianPincode } from '../pincodeService.js';
 import { db, logActivity } from '../store.js';
 import { persistUploadedFile } from '../uploads.js';
 
@@ -57,18 +58,26 @@ purchaseSalesRouter.get('/vendors', ownerOnly, (req, res) => {
   res.json({ items: rows, total: rows.length });
 });
 
-purchaseSalesRouter.post('/vendors', ownerOnly, (req: AuthRequest, res, next) => {
+purchaseSalesRouter.post('/vendors', ownerOnly, async (req: AuthRequest, res, next) => {
   try {
-    const vendor = createVendor(req.body || {}, req.user!.name, req.user!.role);
+    const b = req.body || {};
+    if (b.pin_code && !b.taluka) {
+      await resolveIndianPincode(b.pin_code);
+    }
+    const vendor = createVendor(b, req.user!.name, req.user!.role);
     res.status(201).json(vendor);
   } catch (err) {
     next(err);
   }
 });
 
-purchaseSalesRouter.put('/vendors/:id', ownerOnly, (req: AuthRequest, res, next) => {
+purchaseSalesRouter.put('/vendors/:id', ownerOnly, async (req: AuthRequest, res, next) => {
   try {
-    const vendor = updateVendor(Number(req.params.id), req.body || {}, req.user!.name, req.user!.role);
+    const b = req.body || {};
+    if (b.pin_code && !b.taluka) {
+      await resolveIndianPincode(b.pin_code);
+    }
+    const vendor = updateVendor(Number(req.params.id), b, req.user!.name, req.user!.role);
     res.json(vendor);
   } catch (err) {
     next(err);

@@ -2,18 +2,19 @@ import crypto from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isTestRuntime } from '../env.js';
 import {
-  cachePinDirectoryEntry,
   consumeFullSupabaseReconcile,
   consumePinDirectoryDirty,
+  CURATED_PIN_KEYS,
   db,
+  isSameGeoEntity,
   lookupPinGeo,
   markPinDirectoryDirty,
-  parseIndiaPostGeo,
   PIN_DIRECTORY,
   seedDemoData,
   seedDemoLedgerIfEmpty,
   setCounter,
 } from '../store.js';
+import { isPinCacheEntrySuspect, resolveManyIndianPincodes } from '../pincodeService.js';
 import { computeSparePartDeductionForComplaint, reconcilePaymentsAndStock } from '../logic.js';
 import { getSupabaseAdmin, isSupabaseConfigured } from './supabase.js';
 
@@ -2077,61 +2078,57 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     }
   }
 
-  // Resolve any PINs missing taluka across pin_directory, pin_mappings, customers, complaints via India Post
-  const missingPins = new Set<string>();
+  // Resolve or verify PINs with missing or district-fallback Taluka across pin_directory, pin_mappings, customers, complaints
+  const suspectPins = new Set<string>();
+  const isSuspectRecordTaluka = (pin: string | null | undefined, taluka: string | null | undefined, district: string | null | undefined, city: string | null | undefined): boolean => {
+    const clean = String(pin || '').trim();
+    if (!/^\d{6}$/.test(clean)) return false;
+    if (!String(taluka || '').trim()) return true;
+    if (CURATED_PIN_KEYS.has(clean)) return false;
+    return isSameGeoEntity(taluka, district) && !isSameGeoEntity(city, district);
+  };
+
   for (const [p, info] of Object.entries(PIN_DIRECTORY)) {
-    if (!String(info.taluka || '').trim() && /^\d{6}$/.test(p)) missingPins.add(p);
+    if (/^\d{6}$/.test(p) && isPinCacheEntrySuspect(p, info)) suspectPins.add(p);
   }
   for (const pm of db.pinMappings) {
-    if (!pm.taluka && /^\d{6}$/.test(pm.pin_code)) missingPins.add(pm.pin_code);
+    if (isSuspectRecordTaluka(pm.pin_code, pm.taluka, pm.district, pm.city)) suspectPins.add(pm.pin_code);
   }
   for (const cu of db.customers) {
-    if (!cu.taluka && cu.pin_code && /^\d{6}$/.test(cu.pin_code)) missingPins.add(cu.pin_code);
+    if (isSuspectRecordTaluka(cu.pin_code, cu.taluka, cu.district, cu.city) && cu.pin_code) suspectPins.add(cu.pin_code);
   }
   for (const co of db.complaints) {
-    if (!co.taluka && co.pin_code && /^\d{6}$/.test(co.pin_code)) missingPins.add(co.pin_code);
+    if (isSuspectRecordTaluka(co.pin_code, co.taluka, co.district, co.city) && co.pin_code) suspectPins.add(co.pin_code);
   }
-  if (missingPins.size > 0) {
-    await Promise.all(
-      Array.from(missingPins).slice(0, 30).map(async (pin) => {
-        try {
-          const res = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
-            signal: AbortSignal.timeout(4000),
-          });
-          if (!res.ok) return;
-          const parsed = (await res.json()) as any[];
-          const poList = parsed?.[0]?.Status === 'Success' ? parsed?.[0]?.PostOffice : null;
-          const resolved = Array.isArray(poList) ? parseIndiaPostGeo(pin, poList) : null;
-          if (resolved?.taluka) {
-            cachePinDirectoryEntry(pin, {
-              city: resolved.city,
-              taluka: resolved.taluka,
-              taluka_options: resolved.taluka_options,
-              district: resolved.district,
-              state: resolved.state,
-              area: resolved.area,
-            });
-            upgradedPinDir = true;
-          }
-        } catch {}
-      })
-    );
+  if (suspectPins.size > 0) {
+    await resolveManyIndianPincodes(Array.from(suspectPins), {
+      onResolved: () => {
+        upgradedPinDir = true;
+      },
+    });
     for (const pm of db.pinMappings) {
-      if (!pm.taluka) {
-        const t = lookupPinGeo(pm.pin_code)?.taluka;
-        if (t) { pm.taluka = t; backfilledTaluka = true; }
+      const t = lookupPinGeo(pm.pin_code)?.taluka;
+      if (t && (!pm.taluka || (isSuspectRecordTaluka(pm.pin_code, pm.taluka, pm.district, pm.city) && !isSameGeoEntity(t, pm.taluka)))) {
+        pm.taluka = t;
+        backfilledTaluka = true;
       }
     }
     for (const cu of db.customers) {
-      if (!cu.taluka && cu.pin_code) {
+      if (cu.pin_code) {
         const t = lookupPinGeo(cu.pin_code)?.taluka;
-        if (t) { cu.taluka = t; backfilledTaluka = true; }
+        if (t && (!cu.taluka || (isSuspectRecordTaluka(cu.pin_code, cu.taluka, cu.district, cu.city) && !isSameGeoEntity(t, cu.taluka)))) {
+          cu.taluka = t;
+          backfilledTaluka = true;
+        }
       }
     }
     for (const co of db.complaints) {
-      if (!co.taluka && co.pin_code) {
+      if (co.pin_code) {
         const t = lookupPinGeo(co.pin_code)?.taluka;
-        if (t) { co.taluka = t; backfilledTaluka = true; }
+        if (t && (!co.taluka || (isSuspectRecordTaluka(co.pin_code, co.taluka, co.district, co.city) && !isSameGeoEntity(t, co.taluka)))) {
+          co.taluka = t;
+          backfilledTaluka = true;
+        }
       }
     }
   }

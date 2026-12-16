@@ -43,6 +43,7 @@ import {
 } from '../logic.js';
 import { scheduleSupabaseSync } from '../db/supabaseSync.js';
 import { getEmailProviderStatus } from '../emailOtp.js';
+import { resolveManyIndianPincodes } from '../pincodeService.js';
 import {
   db,
   enrichComplaint,
@@ -1043,7 +1044,7 @@ ownerRouter.get('/centres', staffRole, (_req, res) => {
   res.json({ items });
 });
 
-ownerRouter.post('/centres', ownerOnly, (req: AuthRequest, res, next) => {
+ownerRouter.post('/centres', ownerOnly, async (req: AuthRequest, res, next) => {
   try {
     const b = req.body || {};
     const name = String(b.name || '').trim();
@@ -1107,6 +1108,10 @@ ownerRouter.post('/centres', ownerOnly, (req: AuthRequest, res, next) => {
         res.status(409).json({ detail: 'That Centre Admin User ID already exists' });
         return;
       }
+    }
+
+    if (parsedPins.length) {
+      await resolveManyIndianPincodes(parsedPins);
     }
 
     const c = {
@@ -1221,9 +1226,13 @@ ownerRouter.put('/centres/:cid', ownerOnly, (req: AuthRequest, res) => {
   res.json(c);
 });
 
-ownerRouter.post('/centres/:cid/pins', ownerOnly, (req: AuthRequest, res, next) => {
+ownerRouter.post('/centres/:cid/pins', ownerOnly, async (req: AuthRequest, res, next) => {
   try {
     const b = req.body || {};
+    const rawList = Array.isArray(b.pin_codes ?? b.pin_code)
+      ? (b.pin_codes ?? b.pin_code).map((x: unknown) => String(x || ''))
+      : String(b.pin_codes ?? b.pin_code ?? '').split(/[\s,;]+/);
+    await resolveManyIndianPincodes(rawList);
     const result = assignPinsToCentre({
       centre_id: Number(req.params.cid),
       pin_codes: b.pin_codes ?? b.pin_code,
@@ -1249,9 +1258,13 @@ ownerRouter.get('/pin-mappings', staffRole, (_req, res) => {
   res.json({ items });
 });
 
-ownerRouter.post('/pin-mappings', ownerOnly, (req: AuthRequest, res, next) => {
+ownerRouter.post('/pin-mappings', ownerOnly, async (req: AuthRequest, res, next) => {
   try {
     const b = req.body || {};
+    const rawList = Array.isArray(b.pin_codes ?? b.pin_code)
+      ? (b.pin_codes ?? b.pin_code).map((x: unknown) => String(x || ''))
+      : String(b.pin_codes ?? b.pin_code ?? '').split(/[\s,;]+/);
+    await resolveManyIndianPincodes(rawList);
     const result = assignPinsToCentre({
       centre_id: Number(b.centre_id),
       pin_codes: b.pin_codes ?? b.pin_code,

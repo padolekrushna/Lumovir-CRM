@@ -10,16 +10,14 @@ import {
   sevenMonthDeadlineForSerial,
   slaHoursForBand,
 } from '../logic.js';
-import { isTestRuntime } from '../env.js';
 import { scheduleSupabaseSync } from '../db/supabaseSync.js';
+import { resolveIndianPincode } from '../pincodeService.js';
 import { extractUploadedFiles, extractUploadedMediaList } from '../uploads.js';
 import {
-  cachePinDirectoryEntry,
   db,
   enrichComplaint,
   enrichWarranty,
   lookupPinGeo,
-  parseIndiaPostGeo,
   todayIso,
 } from '../store.js';
 
@@ -40,10 +38,14 @@ publicRouter.get('/crm-guide.pdf', async (_req, res, next) => {
   }
 });
 
-publicRouter.post('/warranty/register', upload.any(), (req, res, next) => {
+publicRouter.post('/warranty/register', upload.any(), async (req, res, next) => {
   try {
+    const b = req.body || {};
+    if (b.pin_code && !b.taluka) {
+      await resolveIndianPincode(b.pin_code, { onResolved: () => scheduleSupabaseSync() });
+    }
     const files = extractUploadedFiles(req as AuthRequest);
-    const { warranty, serial } = doWarrantyRegister(req.body || {}, files);
+    const { warranty, serial } = doWarrantyRegister(b, files);
     res.json({ warranty: enrichWarranty(warranty), serial_no: serial.serial_no });
   } catch (err) {
     next(err);
@@ -110,9 +112,12 @@ publicRouter.get('/warranty/certificate/:serialFile', async (req, res, next) => 
   }
 });
 
-publicRouter.post('/complaint/register', upload.any(), (req, res, next) => {
+publicRouter.post('/complaint/register', upload.any(), async (req, res, next) => {
   try {
     const b = req.body || {};
+    if (b.pin_code && !b.taluka) {
+      await resolveIndianPincode(b.pin_code, { onResolved: () => scheduleSupabaseSync() });
+    }
     const files = extractUploadedFiles(req as AuthRequest);
     const media_urls = extractUploadedMediaList(req as AuthRequest);
     const photo_serial_url =
@@ -180,33 +185,10 @@ publicRouter.get('/pincode/:pin', async (req, res) => {
     res.status(400).json({ detail: 'Enter a valid 6-digit PIN code' });
     return;
   }
-  let geo = lookupPinGeo(pin);
-  if ((!geo || !geo.city || !geo.taluka || !geo.district || !geo.state) && !isTestRuntime()) {
-    try {
-      const apiRes = await fetch(`https://api.postalpincode.in/pincode/${pin}`, {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (apiRes.ok) {
-        const parsed = (await apiRes.json()) as any[];
-        const poList = parsed?.[0]?.Status === 'Success' ? parsed?.[0]?.PostOffice : null;
-        const resolved = Array.isArray(poList) ? parseIndiaPostGeo(pin, poList) : null;
-        if (resolved) {
-          cachePinDirectoryEntry(pin, {
-            city: resolved.city,
-            taluka: resolved.taluka || '',
-            taluka_options: resolved.taluka_options,
-            district: resolved.district,
-            state: resolved.state,
-            area: resolved.area,
-          });
-          scheduleSupabaseSync();
-          geo = resolved;
-        }
-      }
-    } catch {
-      // Fallback safely to offline directory/prefix lookup
-    }
-  }
+  const geo =
+    (await resolveIndianPincode(pin, {
+      onResolved: () => scheduleSupabaseSync(),
+    })) || lookupPinGeo(pin);
   const mapping = db.pinMappings.find((m) => {
     if (!m.active || m.pin_code !== pin) return false;
     const ce = db.centres.find((c) => c.id === m.centre_id);
@@ -214,6 +196,8 @@ publicRouter.get('/pincode/:pin', async (req, res) => {
   });
   const centre = mapping ? db.centres.find((c) => c.id === mapping.centre_id && c.active) || null : null;
   const city = geo?.city || mapping?.city || centre?.city || '';
+  const village = geo?.village || city;
+  const villages = geo?.villages || (village ? [village] : []);
   const taluka = geo?.taluka || mapping?.taluka || '';
   const district = geo?.district || mapping?.district || centre?.district || '';
   const state = geo?.state || mapping?.state || centre?.state || '';
@@ -222,12 +206,16 @@ publicRouter.get('/pincode/:pin', async (req, res) => {
     pin_code: pin,
     found,
     city,
+    village,
+    villages,
+    post_offices: geo?.post_offices || villages,
     taluka,
     taluka_options: geo?.taluka_options || (taluka ? [taluka] : []),
     district,
     state,
-    country: 'India',
+    country: geo?.country || 'India',
     area: geo?.area || mapping?.area || '',
+    source: geo?.source || (mapping ? 'centre-mapping' : undefined),
     mapped: Boolean(mapping && centre),
     centre_id: centre?.id || null,
     centre_name: centre?.name || null,
@@ -405,19 +393,26 @@ careRouter.get('/search', careOnly, (req, res) => {
   res.status(404).json({ detail: 'No serial, complaint number, or customer mobile found matching query' });
 });
 
-careRouter.post('/warranty', careOnly, upload.any(), (req, res, next) => {
+careRouter.post('/warranty', careOnly, upload.any(), async (req, res, next) => {
   try {
+    const b = req.body || {};
+    if (b.pin_code && !b.taluka) {
+      await resolveIndianPincode(b.pin_code, { onResolved: () => scheduleSupabaseSync() });
+    }
     const files = extractUploadedFiles(req as AuthRequest);
-    const { warranty, serial } = doWarrantyRegister(req.body || {}, files);
+    const { warranty, serial } = doWarrantyRegister(b, files);
     res.json({ warranty: enrichWarranty(warranty), serial_no: serial.serial_no });
   } catch (err) {
     next(err);
   }
 });
 
-careRouter.post('/complaint', careOnly, upload.any(), (req: AuthRequest, res, next) => {
+careRouter.post('/complaint', careOnly, upload.any(), async (req: AuthRequest, res, next) => {
   try {
     const b = req.body || {};
+    if (b.pin_code && !b.taluka) {
+      await resolveIndianPincode(b.pin_code, { onResolved: () => scheduleSupabaseSync() });
+    }
     const files = extractUploadedFiles(req as AuthRequest);
     const media_urls = extractUploadedMediaList(req as AuthRequest);
     const photo_serial_url =

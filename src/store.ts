@@ -77,8 +77,11 @@ export interface Dealer {
   mobile: string | null;
   shop_name: string | null;
   district: string | null;
+  taluka?: string | null;
+  area?: string | null;
   city: string | null;
   state: string | null;
+  country?: string | null;
   pin_code: string | null;
   address: string | null;
 }
@@ -87,8 +90,11 @@ export interface Centre {
   id: number;
   name: string;
   city: string | null;
+  taluka?: string | null;
+  area?: string | null;
   district: string | null;
   state: string | null;
+  country?: string | null;
   pin_code: string | null;
   address: string | null;
   mobile: string | null;
@@ -101,11 +107,16 @@ export interface Centre {
 export interface PinGeoInfo {
   pin_code: string;
   city: string;
+  village?: string;
+  villages?: string[];
+  post_offices?: string[];
   taluka?: string;
   district: string;
   state: string;
+  country?: string;
   area: string;
   taluka_options?: string[];
+  source?: string;
 }
 
 export interface PinMapping {
@@ -117,7 +128,9 @@ export interface PinMapping {
   taluka?: string | null;
   district?: string | null;
   state?: string | null;
+  country?: string | null;
   area?: string | null;
+  villages?: string[];
   active: boolean;
 }
 
@@ -157,6 +170,7 @@ export interface Customer {
   taluka?: string | null;
   district: string | null;
   state: string | null;
+  country?: string | null;
   pin_code: string | null;
   created_at: string;
 }
@@ -224,6 +238,7 @@ export interface Complaint {
   taluka?: string | null;
   district: string | null;
   state: string | null;
+  country?: string | null;
   pin_code: string | null;
   service_address?: string | null;
   no_spare_reason?: string | null;
@@ -461,10 +476,12 @@ export interface Vendor {
   mobile: string | null;
   email: string | null;
   pin_code: string | null;
+  area?: string | null;
   city: string | null;
   taluka?: string | null;
   district: string | null;
   state: string | null;
+  country?: string | null;
   address: string | null;
   active: boolean;
   created_at: string;
@@ -739,6 +756,8 @@ export const PIN_DIRECTORY: Record<string, Omit<PinGeoInfo, 'pin_code'>> = {
   '560001': { city: 'Bengaluru', taluka: 'Bengaluru North', district: 'Bengaluru Urban', state: 'Karnataka', area: 'MG Road' },
 };
 
+export const CURATED_PIN_KEYS = new Set(Object.keys(PIN_DIRECTORY));
+
 const PIN_PREFIX3_MAP: Record<string, { city: string; district: string; state: string; area: string }> = {
   '414': { city: 'Ahilyanagar', district: 'Ahilyanagar', state: 'Maharashtra', area: 'Ahilyanagar Zone' },
   '411': { city: 'Pune', district: 'Pune', state: 'Maharashtra', area: 'Pune Zone' },
@@ -750,31 +769,170 @@ const PIN_PREFIX3_MAP: Record<string, { city: string; district: string; state: s
   '431': { city: 'Chhatrapati Sambhajinagar', district: 'Chhatrapati Sambhajinagar', state: 'Maharashtra', area: 'Marathwada Zone' },
 };
 
+function cleanGeoField(v: unknown): string {
+  const s = String(v ?? '').trim().replace(/\s+/g, ' ');
+  if (!s || /^(na|n\/a|null|undefined|none|-|--)$/i.test(s)) return '';
+  return s;
+}
+
+export function cleanTalukaName(v: unknown): string {
+  const raw = cleanGeoField(v);
+  if (!raw) return '';
+  const stripped = raw
+    .replace(/\s+(?:Sub[\s-]?district|Taluka|Taluk|Tehsil|Tahsil|Mandal|C\.?D\.?\s*Block|Block)\.?$/i, '')
+    .trim();
+  return stripped || raw;
+}
+
+function cleanDistrictName(v: unknown): string {
+  const raw = cleanGeoField(v);
+  if (!raw) return '';
+  const stripped = raw.replace(/\s+District\.?$/i, '').trim();
+  return stripped || raw;
+}
+
+export function normalizeGeoCompareKey(v: unknown): string {
+  return cleanGeoField(v)
+    .replace(/\s+(?:Sub[\s-]?district|Taluka|Taluk|Tehsil|Tahsil|District|Division|Block|City)\.?$/gi, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/w/g, 'v');
+}
+
+export function isSameGeoEntity(a: unknown, b: unknown): boolean {
+  const ka = normalizeGeoCompareKey(a);
+  const kb = normalizeGeoCompareKey(b);
+  return Boolean(ka && kb && ka === kb);
+}
+
+export function cleanPostalOfficeName(v: unknown): string {
+  const raw = cleanGeoField(v);
+  if (!raw) return '';
+  return raw
+    .replace(/\s*\([^)]*\)\s*$/g, '')
+    .replace(/\s+(?:B\.?O\.?|S\.?O\.?|H\.?O\.?|G\.?P\.?O\.?)$/i, '')
+    .trim();
+}
+
+function pickWeightedGeo(counts: Map<string, number>): string {
+  let best = '';
+  let bestScore = -1;
+  for (const [k, score] of counts.entries()) {
+    if (score > bestScore) {
+      best = k;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+export function parseDataGovPinGeo(pin: string, records: any[]): PinGeoInfo | null {
+  if (!Array.isArray(records) || records.length === 0) return null;
+
+  const talukaVotes = new Map<string, number>();
+  const districtVotes = new Map<string, number>();
+  const divisionVotes = new Map<string, number>();
+  const stateVotes = new Map<string, number>();
+  const cityVotes = new Map<string, number>();
+  const rawOffices: string[] = [];
+  const villages: string[] = [];
+  let primaryDeliveryVillage = '';
+  let primaryCity = '';
+  let country = 'India';
+
+  for (const rec of records) {
+    if (!rec || typeof rec !== 'object') continue;
+    const deliveryRaw = String(rec.deliverystatus ?? rec.deliveryStatus ?? rec.delivery_status ?? '').toLowerCase();
+    const isDelivery = !deliveryRaw || deliveryRaw === 'delivery';
+    const otype = String(rec.officetype ?? rec.officeType ?? rec.office_type ?? '').toLowerCase();
+    const isSubOrHead = otype.includes('s.o') || otype.includes('h.o') || otype.includes('sub') || otype.includes('head') || otype.includes('so') || otype.includes('ho');
+    const weight = (isDelivery ? 3 : 1) + (isSubOrHead ? 2 : 1);
+
+    const talukRaw =
+      cleanTalukaName(rec.taluk) ||
+      cleanTalukaName(rec.taluka) ||
+      cleanTalukaName(rec.talukname) ||
+      cleanTalukaName(rec.talukName) ||
+      cleanTalukaName(rec.subdistrict) ||
+      cleanTalukaName(rec.subdistrictname) ||
+      cleanTalukaName(rec.block);
+    const district =
+      cleanDistrictName(rec.districtname) ||
+      cleanDistrictName(rec.districtName) ||
+      cleanDistrictName(rec.district);
+    const division =
+      cleanGeoField(rec.divisionname) ||
+      cleanGeoField(rec.divisionName) ||
+      cleanGeoField(rec.division);
+    const state =
+      cleanGeoField(rec.statename) ||
+      cleanGeoField(rec.stateName) ||
+      cleanGeoField(rec.state);
+    const recCountry = cleanGeoField(rec.country);
+    if (recCountry) country = recCountry;
+
+    const officeName =
+      cleanGeoField(rec.officename) ||
+      cleanGeoField(rec.officeName) ||
+      cleanGeoField(rec.office_name) ||
+      cleanGeoField(rec.villagename) ||
+      cleanGeoField(rec.village);
+    const villageClean = cleanPostalOfficeName(officeName);
+    const cityField = cleanGeoField(rec.city) || cleanGeoField(rec.town);
+
+    if (talukRaw) talukaVotes.set(talukRaw, (talukaVotes.get(talukRaw) || 0) + weight);
+    if (district) districtVotes.set(district, (districtVotes.get(district) || 0) + weight);
+    if (division) divisionVotes.set(division, (divisionVotes.get(division) || 0) + weight);
+    if (state) stateVotes.set(state, (stateVotes.get(state) || 0) + weight);
+    if (cityField) cityVotes.set(cityField, (cityVotes.get(cityField) || 0) + weight);
+
+    if (officeName && !rawOffices.includes(officeName)) rawOffices.push(officeName);
+    if (villageClean && !villages.includes(villageClean)) villages.push(villageClean);
+    if (villageClean && !primaryDeliveryVillage && isDelivery) {
+      primaryDeliveryVillage = villageClean;
+    }
+    if (villageClean && !primaryCity && isDelivery && isSubOrHead) {
+      primaryCity = villageClean;
+    }
+  }
+
+  const state = pickWeightedGeo(stateVotes);
+  const district = pickWeightedGeo(districtVotes) || pickWeightedGeo(divisionVotes);
+  const taluka = pickWeightedGeo(talukaVotes) || pickWeightedGeo(divisionVotes) || district;
+  const village = primaryCity || primaryDeliveryVillage || villages[0] || '';
+  const city = pickWeightedGeo(cityVotes) || primaryCity || village || taluka || district;
+  const area = (villages.length ? villages : rawOffices).slice(0, 6).join(', ');
+  const taluka_options = Array.from(talukaVotes.keys());
+
+  if (!city && !taluka && !district && !state && !villages.length) return null;
+  return {
+    pin_code: pin,
+    city,
+    village,
+    villages: villages.length ? villages : rawOffices,
+    post_offices: rawOffices,
+    taluka,
+    taluka_options,
+    district,
+    state,
+    country,
+    area,
+    source: 'data.gov.in',
+  };
+}
+
 export function parseIndiaPostGeo(pin: string, poList: any[]): PinGeoInfo | null {
   if (!Array.isArray(poList) || poList.length === 0) return null;
-  const cleanField = (v: unknown): string => {
-    const s = String(v ?? '').trim().replace(/\s+/g, ' ');
-    if (!s || /^(na|n\/a|null|undefined|-)$/i.test(s)) return '';
-    return s;
-  };
-  const pickWeighted = (counts: Map<string, number>): string => {
-    let best = '';
-    let bestScore = -1;
-    for (const [k, score] of counts.entries()) {
-      if (score > bestScore) {
-        best = k;
-        bestScore = score;
-      }
-    }
-    return best;
-  };
 
   const blockVotes = new Map<string, number>();
   const districtVotes = new Map<string, number>();
   const divisionVotes = new Map<string, number>();
   const stateVotes = new Map<string, number>();
   const officeNames: string[] = [];
+  const villages: string[] = [];
   let primaryDeliveryOffice = '';
+  let primaryVillage = '';
+  let country = 'India';
 
   for (const po of poList) {
     if (!po || typeof po !== 'object') continue;
@@ -783,40 +941,104 @@ export function parseIndiaPostGeo(pin: string, poList: any[]): PinGeoInfo | null
     const isSubOrHead = btype.includes('sub') || btype.includes('head');
     const weight = (isDelivery ? 3 : 1) + (isSubOrHead ? 2 : 1);
 
-    const block = cleanField(po.Block);
-    const district = cleanField(po.District);
-    const division = cleanField(po.Division);
-    const state = cleanField(po.State);
-    const officeName = cleanField(po.Name);
+    const block = cleanTalukaName(po.Taluk || po.taluk || po.SubDistrict || po.Block);
+    const district = cleanDistrictName(po.District);
+    const division = cleanGeoField(po.Division);
+    const state = cleanGeoField(po.State);
+    const recCountry = cleanGeoField(po.Country);
+    if (recCountry) country = recCountry;
+    const officeName = cleanGeoField(po.Name);
+    const cleanVillage = cleanPostalOfficeName(officeName);
 
     if (block) blockVotes.set(block, (blockVotes.get(block) || 0) + weight);
     if (district) districtVotes.set(district, (districtVotes.get(district) || 0) + weight);
     if (division) divisionVotes.set(division, (divisionVotes.get(division) || 0) + weight);
     if (state) stateVotes.set(state, (stateVotes.get(state) || 0) + weight);
     if (officeName && !officeNames.includes(officeName)) officeNames.push(officeName);
+    if (cleanVillage && !villages.includes(cleanVillage)) villages.push(cleanVillage);
     if (officeName && !primaryDeliveryOffice && isDelivery && isSubOrHead) {
       primaryDeliveryOffice = officeName;
+      primaryVillage = cleanVillage;
     }
   }
 
-  const state = pickWeighted(stateVotes);
-  const district = pickWeighted(districtVotes) || pickWeighted(divisionVotes);
-  const taluka = pickWeighted(blockVotes) || pickWeighted(divisionVotes) || district;
+  const state = pickWeightedGeo(stateVotes);
+  const district = pickWeightedGeo(districtVotes) || pickWeightedGeo(divisionVotes);
+  const taluka = pickWeightedGeo(blockVotes) || pickWeightedGeo(divisionVotes) || district;
   const firstOffice = primaryDeliveryOffice || officeNames[0] || '';
   const cleanedOffice = firstOffice.replace(/\s*\([^)]*\)\s*$/g, '').trim();
   const city = cleanedOffice || taluka || district;
-  const area = officeNames.slice(0, 3).join(', ');
+  const village = primaryVillage || villages[0] || cleanPostalOfficeName(city);
+  const area = (villages.length ? villages : officeNames).slice(0, 6).join(', ');
   const taluka_options = Array.from(blockVotes.keys());
 
   if (!city && !taluka && !district && !state) return null;
   return {
     pin_code: pin,
     city,
+    village,
+    villages: villages.length ? villages : officeNames,
+    post_offices: officeNames,
     taluka,
     district,
     state,
+    country,
     area,
     taluka_options,
+    source: 'postalpincode.in',
+  };
+}
+
+export function parseNominatimGeo(pin: string, results: any[]): PinGeoInfo | null {
+  if (!Array.isArray(results) || results.length === 0) return null;
+
+  const talukaVotes = new Map<string, number>();
+  const districtVotes = new Map<string, number>();
+  const stateVotes = new Map<string, number>();
+  const cityVotes = new Map<string, number>();
+
+  for (const item of results) {
+    if (!item || typeof item !== 'object') continue;
+    const addr = item.address && typeof item.address === 'object' ? item.address : item;
+    const cc = String(addr.country_code || '').toLowerCase();
+    const countryName = String(addr.country || '').toLowerCase();
+    if (cc && cc !== 'in' && countryName && !countryName.includes('india')) continue;
+
+    const pc = String(addr.postcode || '').trim();
+    const isExactPin = pc === pin || String(item.name || '').trim() === pin;
+    const isPostcodeType = item.addresstype === 'postcode' || item.type === 'postcode';
+    const weight = (isExactPin ? 4 : 1) + (isPostcodeType ? 3 : 1);
+
+    const taluka = cleanTalukaName(addr.county || addr.subdistrict || addr.city_district);
+    const district = cleanDistrictName(addr.state_district || addr.district);
+    const state = cleanGeoField(addr.state);
+    const city = cleanGeoField(addr.village || addr.town || addr.city || addr.suburb || addr.hamlet);
+
+    if (taluka) talukaVotes.set(taluka, (talukaVotes.get(taluka) || 0) + weight);
+    if (district) districtVotes.set(district, (districtVotes.get(district) || 0) + weight);
+    if (state) stateVotes.set(state, (stateVotes.get(state) || 0) + weight);
+    if (city) cityVotes.set(city, (cityVotes.get(city) || 0) + weight);
+  }
+
+  const taluka = pickWeightedGeo(talukaVotes);
+  const district = pickWeightedGeo(districtVotes);
+  const state = pickWeightedGeo(stateVotes);
+  const city = pickWeightedGeo(cityVotes) || taluka || district;
+  const taluka_options = Array.from(talukaVotes.keys());
+
+  if (!taluka && !district && !state && !city) return null;
+  return {
+    pin_code: pin,
+    city,
+    village: city,
+    villages: city ? [city] : [],
+    taluka,
+    taluka_options,
+    district,
+    state,
+    country: 'India',
+    area: city,
+    source: 'nominatim',
   };
 }
 
@@ -824,11 +1046,25 @@ export function lookupPinGeo(rawPin: unknown): PinGeoInfo | null {
   const pin = String(rawPin || '').trim();
   if (!/^\d{6}$/.test(pin)) return null;
   if (PIN_DIRECTORY[pin]) {
-    return { pin_code: pin, ...PIN_DIRECTORY[pin] };
+    const entry = PIN_DIRECTORY[pin];
+    const derivedVillages =
+      Array.isArray(entry.villages) && entry.villages.length
+        ? entry.villages
+        : String(entry.area || '')
+            .split(/[,/]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+    return {
+      pin_code: pin,
+      country: entry.country || 'India',
+      village: entry.village || derivedVillages[0] || entry.city || '',
+      villages: derivedVillages,
+      ...entry,
+    };
   }
   const p3 = pin.slice(0, 3);
   if (PIN_PREFIX3_MAP[p3]) {
-    return { pin_code: pin, taluka: '', ...PIN_PREFIX3_MAP[p3] };
+    return { pin_code: pin, taluka: '', country: 'India', villages: [], village: '', ...PIN_PREFIX3_MAP[p3] };
   }
   const p2 = Number(pin.slice(0, 2));
   let state = '';
@@ -843,7 +1079,7 @@ export function lookupPinGeo(rawPin: unknown): PinGeoInfo | null {
   else if (p2 >= 70 && p2 <= 74) state = 'West Bengal';
   else if (p2 >= 45 && p2 <= 48) state = 'Madhya Pradesh';
   if (!state) return null;
-  return { pin_code: pin, city: '', taluka: '', district: '', state, area: '' };
+  return { pin_code: pin, city: '', village: '', villages: [], taluka: '', district: '', state, country: 'India', area: '' };
 }
 
 let pinDirectoryDirty = false;
@@ -858,15 +1094,26 @@ export function cachePinDirectoryEntry(
 ): void {
   const clean = String(pin || '').trim();
   if (!/^\d{6}$/.test(clean)) return;
+  const villages = Array.isArray(entry.villages)
+    ? entry.villages.map((v) => String(v || '').trim()).filter(Boolean)
+    : undefined;
+  const postOffices = Array.isArray(entry.post_offices)
+    ? entry.post_offices.map((v) => String(v || '').trim()).filter(Boolean)
+    : undefined;
   PIN_DIRECTORY[clean] = {
     city: String(entry.city || '').trim(),
+    ...(entry.village ? { village: String(entry.village).trim() } : villages?.[0] ? { village: villages[0] } : {}),
+    ...(villages?.length ? { villages } : {}),
+    ...(postOffices?.length ? { post_offices: postOffices } : {}),
     taluka: String(entry.taluka || '').trim(),
     district: String(entry.district || '').trim(),
     state: String(entry.state || '').trim(),
-    area: String(entry.area || '').trim(),
+    country: String(entry.country || 'India').trim() || 'India',
+    area: String(entry.area || '').trim() || (villages?.slice(0, 6).join(', ') || ''),
     ...(Array.isArray(entry.taluka_options) && entry.taluka_options.length
       ? { taluka_options: entry.taluka_options }
       : {}),
+    ...(entry.source ? { source: entry.source } : {}),
   };
   pinDirectoryDirty = true;
 }
@@ -1068,10 +1315,14 @@ export function enrichComplaint(c: Complaint) {
   const nowMs = Date.now();
   const slaMs = c.sla_deadline ? new Date(c.sla_deadline).getTime() : null;
   const slaRemainingHours = slaMs !== null ? Math.round(((slaMs - nowMs) / 3600000) * 10) / 10 : null;
-  const resolvedTaluka = c.taluka || cust?.taluka || lookupPinGeo(c.pin_code)?.taluka || null;
+  const pinGeo = lookupPinGeo(c.pin_code);
+  const resolvedTaluka = c.taluka || cust?.taluka || pinGeo?.taluka || null;
+  const resolvedCountry = c.country || cust?.country || pinGeo?.country || 'India';
   return {
     ...rest,
     taluka: resolvedTaluka,
+    country: resolvedCountry,
+    villages: pinGeo?.villages || [],
     warranty_photo_serial_url: warranty?.photo_serial_url || null,
     warranty_photo_card_url: warranty?.photo_card_url || null,
     service_address:
@@ -1124,6 +1375,7 @@ export function enrichWarranty(w: Warranty) {
     : null;
   const effectiveStatus =
     w.status === 'active' && w.expiry_date && w.expiry_date < todayIso() ? 'expired' : w.status;
+  const custGeo = cust?.pin_code ? lookupPinGeo(cust.pin_code) : null;
   return {
     ...w,
     status: effectiveStatus,
@@ -1134,6 +1386,12 @@ export function enrichWarranty(w: Warranty) {
     customer_name: cust?.name || null,
     customer_mobile: cust?.mobile || null,
     mobile: cust?.mobile || null,
+    customer_city: cust?.city || custGeo?.city || null,
+    customer_taluka: cust?.taluka || custGeo?.taluka || null,
+    customer_district: cust?.district || custGeo?.district || null,
+    customer_state: cust?.state || custGeo?.state || null,
+    customer_country: cust?.country || custGeo?.country || 'India',
+    customer_pin_code: cust?.pin_code || null,
     dealer_name: dealer?.name || dispatchedDealer?.name || null,
     dealer_city: dealer?.city || dispatchedDealer?.city || null,
     dispatched_dealer_name: dispatchedDealer?.name || null,

@@ -3,7 +3,16 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createApp } from './app.js';
-import { seedDemoData, db, parseIndiaPostGeo, enrichComplaint } from './store.js';
+import {
+  seedDemoData,
+  db,
+  parseIndiaPostGeo,
+  parseNominatimGeo,
+  cachePinDirectoryEntry,
+  PIN_DIRECTORY,
+  enrichComplaint,
+} from './store.js';
+import { resolveIndianPincode } from './pincodeService.js';
 import {
   addMonthsIso,
   adjustWarehouseStock,
@@ -231,6 +240,132 @@ test('parseIndiaPostGeo accurately resolves weighted Taluka, ignores NA, and sur
   assert.ok(fortGeo);
   assert.equal(fortGeo.taluka, 'Mumbai');
   assert.equal(fortGeo.district, 'Mumbai');
+});
+
+test('parseNominatimGeo strips Subdistrict suffixes and resolvesindianPincode upgrades district/division fallback Taluka (e.g. 424205 Pahur -> Jamner)', async () => {
+  const nom = parseNominatimGeo('414201', [
+    {
+      addresstype: 'postcode',
+      type: 'postcode',
+      address: {
+        postcode: '414201',
+        county: 'Nagar Subdistrict',
+        state_district: 'Ahilyanagar District',
+        state: 'Maharashtra',
+        country_code: 'in',
+      },
+    },
+  ]);
+  assert.ok(nom);
+  assert.equal(nom.taluka, 'Nagar');
+  assert.equal(nom.district, 'Ahilyanagar');
+  assert.equal(nom.state, 'Maharashtra');
+
+  const mockFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('postalpincode.in/pincode/424205')) {
+      return new Response(
+        JSON.stringify([
+          {
+            Status: 'Success',
+            PostOffice: [
+              { Name: 'Pahur', BranchType: 'Sub Post Office', DeliveryStatus: 'Delivery', District: 'Jalgaon', Division: 'Bhusaval', Block: 'Jalgaon', State: 'Maharashtra', Country: 'India' },
+              { Name: 'Paldhi Pahur', BranchType: 'Branch Post Office', DeliveryStatus: 'Delivery', District: 'Jalgaon', Division: 'Bhusaval', Block: 'Jalgaon', State: 'Maharashtra', Country: 'India' },
+              { Name: 'Warkod', BranchType: 'Branch Post Office', DeliveryStatus: 'Delivery', District: 'Jalgaon', Division: 'Bhusaval', Block: 'Jalgaon', State: 'Maharashtra', Country: 'India' },
+            ],
+          },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes('nominatim.openstreetmap.org') && url.includes('424205')) {
+      return new Response(
+        JSON.stringify([
+          {
+            addresstype: 'postcode',
+            type: 'postcode',
+            address: {
+              postcode: '424205',
+              county: 'Jamner',
+              state_district: 'Jalgaon',
+              state: 'Maharashtra',
+              country_code: 'in',
+            },
+          },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes('postalpincode.in/pincode/425305')) {
+      return new Response(
+        JSON.stringify([
+          {
+            Status: 'Success',
+            PostOffice: [
+              { Name: 'Achegaon', BranchType: 'Branch Post Office', DeliveryStatus: 'Delivery', District: 'Jalgaon', Division: 'Bhusaval', Block: 'Bhusawal', State: 'Maharashtra', Country: 'India' },
+            ],
+          },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (url.includes('nominatim.openstreetmap.org') && url.includes('425305')) {
+      return new Response(
+        JSON.stringify([
+          {
+            addresstype: 'postcode',
+            type: 'postcode',
+            address: {
+              postcode: '425305',
+              county: 'Yawal',
+              state_district: 'Jalgaon',
+              state: 'Maharashtra',
+              country_code: 'in',
+            },
+          },
+        ]),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify([{ Status: 'Error', PostOffice: null }]), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    // Seed a stale cached 424205 entry without verified source (simulating prior coarse DB cache)
+    cachePinDirectoryEntry('424205', {
+      city: 'Pahur',
+      villages: ['Pahur', 'Paldhi Pahur', 'Warkod'],
+      taluka: 'Jalgaon',
+      district: 'Jalgaon',
+      state: 'Maharashtra',
+      area: 'Pahur, Paldhi Pahur, Warkod',
+    });
+
+    const resolved424205 = await resolveIndianPincode('424205', {
+      bypassTestSkip: true,
+      fetchImpl: mockFetch,
+    });
+    assert.ok(resolved424205);
+    assert.equal(resolved424205.city, 'Pahur');
+    assert.equal(resolved424205.taluka, 'Jamner');
+    assert.equal(resolved424205.district, 'Jalgaon');
+    assert.equal(resolved424205.state, 'Maharashtra');
+    assert.deepEqual(resolved424205.taluka_options, ['Jamner']);
+
+    // Division-duplicate Block ('Bhusawal' matching 'Bhusaval') upgrades to 'Yawal'
+    delete PIN_DIRECTORY['425305'];
+    const resolved425305 = await resolveIndianPincode('425305', {
+      bypassTestSkip: true,
+      fetchImpl: mockFetch,
+    });
+    assert.ok(resolved425305);
+    assert.equal(resolved425305.city, 'Achegaon');
+    assert.equal(resolved425305.taluka, 'Yawal');
+    assert.equal(resolved425305.district, 'Jalgaon');
+  } finally {
+    delete PIN_DIRECTORY['424205'];
+    delete PIN_DIRECTORY['425305'];
+  }
 });
 
 test('doWarrantyRegister saves Taluka and seedDemoData uses updated customer care & email', () => {

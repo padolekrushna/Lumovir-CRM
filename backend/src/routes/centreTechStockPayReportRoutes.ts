@@ -50,6 +50,7 @@ import {
   paginate,
   todayIso,
 } from '../store.js';
+import { resolveManyIndianPincodes } from '../pincodeService.js';
 import { extractUploadedMediaList } from '../uploads.js';
 
 const upload = multer({ storage: multer.memoryStorage() });
@@ -267,10 +268,14 @@ centreRouter.get('/pins', centreOnly, (req: AuthRequest, res) => {
   res.json({ items });
 });
 
-centreRouter.post('/pins', centreOnly, (req: AuthRequest, res, next) => {
+centreRouter.post('/pins', centreOnly, async (req: AuthRequest, res, next) => {
   try {
     const cid = getCentreId(req)!;
     const b = req.body || {};
+    const rawList = Array.isArray(b.pin_codes ?? b.pin_code)
+      ? (b.pin_codes ?? b.pin_code).map((x: unknown) => String(x || ''))
+      : String(b.pin_codes ?? b.pin_code ?? '').split(/[\s,;]+/);
+    await resolveManyIndianPincodes(rawList);
     const result = assignPinsToCentre({
       centre_id: cid,
       pin_codes: b.pin_codes ?? b.pin_code,

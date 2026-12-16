@@ -89,6 +89,11 @@
       var s = String(v == null ? '' : v).trim().replace(/\s+/g, ' ');
       return (!s || /^(na|n\/a|null|undefined|-)$/i.test(s)) ? '' : s;
     }
+    function cleanTal(v) {
+      var s = clean(v);
+      if (!s) return '';
+      return s.replace(/\s+(?:Sub[\s-]?district|Taluka|Taluk|Tehsil|Tahsil|Mandal|C\.?D\.?\s*Block|Block)\.?$/i, '').trim() || s;
+    }
     function pickTop(map) {
       var best = '', bestW = -1;
       Object.keys(map).forEach(function (k) {
@@ -103,7 +108,7 @@
       var bt = String(po.BranchType || '').toLowerCase();
       var isSubHead = bt.indexOf('sub') !== -1 || bt.indexOf('head') !== -1;
       var w = (isDel ? 3 : 1) + (isSubHead ? 2 : 1);
-      var blk = clean(po.Block), dst = clean(po.District), div = clean(po.Division), st = clean(po.State), nm = clean(po.Name);
+      var blk = cleanTal(po.Taluk || po.taluk || po.SubDistrict || po.Block), dst = clean(po.District).replace(/\s+District\.?$/i, '').trim(), div = clean(po.Division), st = clean(po.State), nm = clean(po.Name);
       if (blk) blockW[blk] = (blockW[blk] || 0) + w;
       if (dst) distW[dst] = (distW[dst] || 0) + w;
       if (div) divW[div] = (divW[div] || 0) + w;
@@ -113,7 +118,8 @@
     });
     var st = pickTop(stateW);
     var dist = pickTop(distW) || pickTop(divW);
-    var tal = pickTop(blockW) || pickTop(divW) || dist;
+    var div = pickTop(divW);
+    var tal = pickTop(blockW) || div || dist;
     var city = (primaryOffice || offices[0] || '').replace(/\s*\([^)]*\)\s*$/g, '').trim() || tal || dist;
     if (!city && !tal && !dist && !st) return null;
     return {
@@ -122,14 +128,23 @@
       taluka: tal,
       taluka_options: Object.keys(blockW),
       district: dist,
+      division: div,
       state: st
     };
+  }
+
+  function normGeoClientKey(v) {
+    return String(v || '')
+      .replace(/\s+(?:Sub[\s-]?district|Taluka|Taluk|Tehsil|Tahsil|District|Division|Block|City)\.?$/gi, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .replace(/w/g, 'v');
   }
 
   async function fetchPinGeoResilient(pin) {
     var g = null;
     try { g = await Api.get('/api/v1/public/pincode/' + encodeURIComponent(pin)); } catch (e) {}
-    if (!g || !g.taluka || !g.city || !g.district) {
+    if (!g || (g.found && (!g.taluka || !g.city || !g.district))) {
       try {
         var r = await fetch('https://api.postalpincode.in/pincode/' + encodeURIComponent(pin));
         if (r.ok) {
@@ -137,12 +152,30 @@
           var poList = arr && arr[0] && arr[0].Status === 'Success' ? arr[0].PostOffice : null;
           var parsed = parseIndiaPostClient(pin, poList);
           if (parsed) {
+            var baseTal = (g && g.taluka) || parsed.taluka;
+            var baseDist = (g && g.district) || parsed.district;
+            var div = parsed.division || '';
+            if (!baseTal || normGeoClientKey(baseTal) === normGeoClientKey(baseDist) || (div && normGeoClientKey(baseTal) === normGeoClientKey(div))) {
+              try {
+                var nr = await fetch('https://nominatim.openstreetmap.org/search?postalcode=' + encodeURIComponent(pin) + '&country=India&format=json&addressdetails=1');
+                if (nr.ok) {
+                  var narr = await nr.json();
+                  var nomAddr = narr && narr[0] && narr[0].address;
+                  var nomTal = nomAddr && nomAddr.county ? String(nomAddr.county).replace(/\s+(?:Sub[\s-]?district|Taluka|Taluk|Tehsil|Tahsil|Mandal|Block)\.?$/i, '').trim() : '';
+                  if (nomTal) {
+                    parsed.taluka = nomTal;
+                    parsed.taluka_options = [nomTal];
+                    if (g) g.taluka = nomTal;
+                  }
+                }
+              } catch (eNom) {}
+            }
             g = Object.assign({}, g || { pin_code: pin }, {
               found: true,
               city: (g && g.city) || parsed.city,
               taluka: (g && g.taluka) || parsed.taluka,
               taluka_options: (g && g.taluka_options && g.taluka_options.length) ? g.taluka_options : parsed.taluka_options,
-              district: (g && g.district) || parsed.district,
+              district: baseDist,
               state: (g && g.state) || parsed.state,
               country: 'India'
             });
