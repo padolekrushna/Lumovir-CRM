@@ -671,5 +671,16 @@ alter table if exists payments add column if not exists tech_payment_mode text;
 alter table if exists payments add column if not exists tech_reference_id text;
 alter table if exists payments add column if not exists tech_paid_at timestamptz;
 alter table if exists technician_stock add column if not exists defective_qty integer not null default 0;
+alter table if exists finished_goods_stock add column if not exists defective_qty integer not null default 0;
+alter table if exists credit_notes add column if not exists stock_condition text not null default 'defective';
+alter table if exists credit_notes add column if not exists requested_by_role text;
+alter table if exists credit_notes add column if not exists approved_by text;
+alter table if exists credit_notes add column if not exists approved_at timestamptz;
+alter table if exists credit_notes add column if not exists rejected_reason text;
+alter table if exists credit_notes drop constraint if exists credit_notes_status_check;
+alter table if exists credit_notes add constraint credit_notes_status_check check (status in ('pending_approval', 'issued', 'applied', 'rejected', 'cancelled'));
+alter table if exists credit_note_items add column if not exists stock_condition text not null default 'defective';
+alter table if exists debit_notes add column if not exists stock_condition text not null default 'defective';
+alter table if exists debit_note_items add column if not exists stock_condition text not null default 'defective';
 
 

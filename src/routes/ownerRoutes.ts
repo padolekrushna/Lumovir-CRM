@@ -38,6 +38,7 @@ import {
   simulateBackupFailure,
   slaHoursForBand,
   syncComplaintsByPinRouting,
+  updateWarrantyRegistration,
   verifyBackupSnapshot,
   verifyHappyCodeAndClose,
 } from '../logic.js';
@@ -541,12 +542,22 @@ ownerRouter.put('/models/:mid', ownerOnly, (req: AuthRequest, res) => {
     'motor_warranty_months',
     'electrical_warranty_months',
   ] as const) {
-    if (k in b && b[k] !== undefined && b[k] !== null && b[k] !== '') {
-      (m as any)[k] = Number(b[k]);
+    if (k in b && b[k] !== undefined) {
+      if (b[k] === null || b[k] === '') {
+        (m as any)[k] = null;
+      } else {
+        const num = Number(b[k]);
+        if (!Number.isFinite(num) || num <= 0) {
+          res.status(400).json({ detail: `${k} must be a positive number of months` });
+          return;
+        }
+        (m as any)[k] = num;
+      }
     }
   }
   if ('active' in b) m.active = Boolean(b.active);
   logActivity(req.user!.name, req.user!.role, `Model updated: ${m.code} — ${m.name}`, 'model', m.id);
+  scheduleSupabaseSync();
   res.json(m);
 });
 
@@ -637,6 +648,7 @@ ownerRouter.get('/inventory/overview', ownerOnly, (req, res) => {
       parts_count: db.parts.filter((pt) => pt.model_id === m.id).length,
       batches_count: db.serialBatches.filter((b) => b.model_id === m.id).length,
       finished_good_qty: finStock.good_qty,
+      finished_defective_qty: finStock.defective_qty || 0,
       finished_sold_qty: finStock.sold_qty,
     };
   });
@@ -1369,6 +1381,7 @@ ownerRouter.put('/centres/:cid', ownerOnly, (req: AuthRequest, res) => {
   for (const k of [
     'name',
     'city',
+    'taluka',
     'district',
     'state',
     'pin_code',
@@ -1396,6 +1409,7 @@ ownerRouter.put('/centres/:cid', ownerOnly, (req: AuthRequest, res) => {
           comp.centre_id === c.id &&
           (comp.status === 'centre_assigned' ||
             comp.status === 'technician_assigned' ||
+            comp.status === 'in_progress' ||
             comp.status === 'reopened')
         ) {
           comp.centre_id = null;
@@ -1574,6 +1588,7 @@ ownerRouter.put('/dealers/:did', ownerOnly, (req, res) => {
     'name',
     'mobile',
     'shop_name',
+    'taluka',
     'district',
     'city',
     'state',
@@ -1582,6 +1597,7 @@ ownerRouter.put('/dealers/:did', ownerOnly, (req, res) => {
   ] as const) {
     if (k in b) (d as any)[k] = b[k];
   }
+  scheduleSupabaseSync();
   res.json(d);
 });
 
@@ -1660,6 +1676,20 @@ ownerRouter.post('/warranties/:wid/verify', ownerOnly, (req: AuthRequest, res) =
   );
   scheduleSupabaseSync();
   res.json(enrichWarranty(w));
+});
+
+ownerRouter.put('/warranties/:wid', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const updated = updateWarrantyRegistration(
+      Number(req.params.wid),
+      req.body || {},
+      req.user!.name,
+      req.user!.role
+    );
+    res.json(enrichWarranty(updated));
+  } catch (err) {
+    next(err);
+  }
 });
 
 ownerRouter.post('/warranties/:wid/transfer', ownerOnly, (req: AuthRequest, res) => {
@@ -2346,17 +2376,29 @@ ownerRouter.post('/replacements/:rid/approve', ownerOnly, (req: AuthRequest, res
   r.decided_by = req.user!.name;
   const comp = db.complaints.find((c) => c.id === r.complaint_id);
   if (comp) {
+    comp.replacement_decision = 'needed';
+    if (['registered', 'centre_assigned', 'technician_assigned'].includes(comp.status)) {
+      comp.status = 'in_progress';
+      db.complaintEvents.push({
+        id: nextId('complaint_events'),
+        complaint_id: comp.id,
+        step: 'In Progress',
+        note: 'Unit replacement approved — repair workflow active',
+        actor_name: req.user!.name,
+        created_at: nowIso(),
+      });
+    }
     db.complaintEvents.push({
       id: nextId('complaint_events'),
       complaint_id: comp.id,
-      step: 'Replacement Issued',
-      note: `Unit replacement approved by ${req.user!.name} — new serial ${newNo} issued`,
+      step: 'Replacement Approved',
+      note: `Unit replacement approved by ${req.user!.name} — new serial ${newNo} assigned`,
       actor_name: req.user!.name,
       created_at: nowIso(),
     });
     notifyCustomer(
       comp,
-      'Replacement Issued',
+      'Replacement Approved',
       `Your unit replacement for ${comp.complaint_no} is approved. New serial: ${newNo}.`
     );
   }

@@ -199,7 +199,7 @@ export interface Warranty {
   photo_product_url: string | null;
   photo_serial_url: string | null;
   photo_card_url: string | null;
-  status: 'active' | 'expired' | 'transferred';
+  status: 'active' | 'expired' | 'transferred' | 'void';
   manual_verified: boolean;
   manual_verified_by: string | null;
   manual_verified_at: string | null;
@@ -492,6 +492,7 @@ export interface Vendor {
 export interface FinishedStock {
   model_id: number;
   good_qty: number;
+  defective_qty?: number;
   sold_qty: number;
 }
 
@@ -601,11 +602,16 @@ export interface CreditNote {
   cn_date: string;
   recipient_type: 'centre' | 'dealer';
   recipient_id: number;
+  stock_condition?: 'good' | 'defective';
   reason: string;
   subtotal: number;
   gst_total: number;
   grand_total: number;
-  status: 'issued' | 'applied' | 'cancelled';
+  status: 'pending_approval' | 'issued' | 'applied' | 'rejected' | 'cancelled';
+  requested_by_role?: string | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  rejected_reason?: string | null;
   notes: string | null;
   created_by: string | null;
   created_at: string;
@@ -618,6 +624,7 @@ export interface CreditNoteItem {
   product_id: number | null;
   model_id: number | null;
   part_id: number | null;
+  stock_condition?: 'good' | 'defective';
   qty: number;
   rate: number;
   gst_percent: number;
@@ -632,6 +639,7 @@ export interface DebitNote {
   dn_date: string;
   vendor_id: number;
   purchase_id: number | null;
+  stock_condition?: 'good' | 'defective';
   reason: string;
   subtotal: number;
   gst_total: number;
@@ -649,6 +657,7 @@ export interface DebitNoteItem {
   product_id: number | null;
   model_id: number | null;
   part_id: number | null;
+  stock_condition?: 'good' | 'defective';
   qty: number;
   rate: number;
   gst_percent: number;
@@ -1318,8 +1327,10 @@ export function enrichComplaint(c: Complaint) {
   let sparePartsFirstEv: (typeof rawEvents)[0] | null = null;
   let sawClosed = false;
 
-  for (const ev of rawEvents) {
+  for (const rawEv of rawEvents) {
     if (sawClosed) break;
+    const normStep = rawEv.step === 'Replacement Issued' ? 'Replacement Approved' : rawEv.step;
+    const ev = normStep === rawEv.step ? rawEv : { ...rawEv, step: normStep };
 
     if (ev.step === 'Spare Part Replaced') {
       sparePartsCount++;
@@ -1381,7 +1392,11 @@ export function enrichComplaint(c: Complaint) {
         new_serial_no: newS?.serial_no || null,
       };
     });
-  const latestReplacement = replacements[0] || null;
+  const latestReplacement =
+    replacements.find((r) => r.status === 'issued') ||
+    replacements.find((r) => r.status === 'requested') ||
+    replacements[0] ||
+    null;
 
   const { happy_code_hash: _hidden, ...rest } = c;
   const nowMs = Date.now();

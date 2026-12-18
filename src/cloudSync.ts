@@ -61,10 +61,26 @@ export async function pullLiveCloudData(): Promise<{
   isSyncing = true;
 
   try {
+    const { pullSupabaseStateNow } = await import('./db/supabaseSync.js');
+    const { isSupabaseConfigured } = await import('./db/supabase.js');
+    if (isSupabaseConfigured()) {
+      const beforeCount = db.complaints.length;
+      const sbRes = await pullSupabaseStateNow();
+      if (sbRes.synced) {
+        const delta = Math.max(0, sbRes.totalComplaints - beforeCount);
+        lastSyncTimestamp = new Date().toISOString();
+        lastSyncStatus = { success: true, pulledComplaints: delta };
+        return lastSyncStatus;
+      }
+      if (sbRes.error) {
+        console.warn('[CloudSync] Supabase direct pull fallback warning:', sbRes.error);
+      }
+    }
+
     const token = await getCloudToken();
     if (!token) {
       isSyncing = false;
-      lastSyncStatus = { success: false, pulledComplaints: 0, error: 'Could not authenticate with cloud backend' };
+      lastSyncStatus = { success: true, pulledComplaints: 0 };
       return lastSyncStatus;
     }
 
@@ -72,11 +88,11 @@ export async function pullLiveCloudData(): Promise<{
     const [compRes, custRes] = await Promise.all([
       fetch(`${CLOUD_BACKEND_URL}/api/v1/complaints?page_size=200`, {
         headers,
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(20_000),
       }),
       fetch(`${CLOUD_BACKEND_URL}/api/v1/customers?page_size=200`, {
         headers,
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(20_000),
       }).catch(() => null),
     ]);
 

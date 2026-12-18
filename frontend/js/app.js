@@ -18,6 +18,7 @@
     dashFilters: { period: 'monthly', product_id: '', centre_id: '', district: '', date_from: '', date_to: '' },
     stockTab: 'centre',
     userTab: 'staff',
+    salesTab: 'invoices',
     inv: { productId: null, rangeId: null, modelId: null },
     invTab: 'catalog',
     centreDetailId: null
@@ -34,7 +35,9 @@
   }
   function startPanelAutoRefresh(expectedHashPath, refreshFn, intervalMs) {
     clearPanelPoll();
+    var inFlight = false;
     panelPollTimer = setInterval(function () {
+      if (inFlight) return;
       var curPath = (location.hash || '#/').split('?')[0] || '#/';
       if (curPath !== expectedHashPath) {
         clearPanelPoll();
@@ -45,7 +48,14 @@
       var bodyEl = document.getElementById('main-body') || document.getElementById('app');
       var ae = document.activeElement;
       if (ae && bodyEl && bodyEl.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
-      refreshFn(true);
+      inFlight = true;
+      var prevY = window.scrollY;
+      Promise.resolve(refreshFn(true)).catch(function () {}).finally(function () {
+        inFlight = false;
+        if (Math.abs(window.scrollY - prevY) > 4) {
+          requestAnimationFrame(function () { window.scrollTo(0, prevY); });
+        }
+      });
     }, intervalMs || 5000);
   }
   function clearComplaintModalPoll() {
@@ -79,14 +89,15 @@
       dispatched: 'amber', received: 'green', confirmed: 'green', issued: 'green', rejected: 'red',
       discrepancy: 'red', expired: 'red', transferred: 'grey', failed: 'red', logged: 'grey',
       queued_in_app: 'grey', completed: 'navy', verified: 'green', open: 'red', resolved: 'green',
-      inactive: 'grey'
+      inactive: 'grey', pending_approval: 'amber'
     };
     var labels = {
       discrepancy: 'shortage / mismatch',
       queued_in_app: 'saved in app',
       centre_assigned: 'sent to centre',
       technician_assigned: 'technician assigned',
-      service_completed: 'repair finished'
+      service_completed: 'repair finished',
+      pending_approval: 'pending approval'
     };
     return badge(labels[s] || String(s || '').replace(/_/g, ' '), m[s] || '');
   }
@@ -704,8 +715,12 @@
         syncBtn.textContent = 'Syncing…';
         try {
           var res = await Api.post('/api/v1/sync/pull');
-          toast('Synchronized with Cloud DB' + (res && res.pulledComplaints > 0 ? (' (' + res.pulledComplaints + ' new)') : ''), 'success');
-          route();
+          if (res && res.success === false) {
+            toast('Sync error: ' + (res.error || 'Unable to sync with Cloud DB'), 'error');
+          } else {
+            toast('Synchronized with Cloud DB' + (res && res.pulledComplaints > 0 ? (' (' + res.pulledComplaints + ' new)') : ''), 'success');
+            route();
+          }
         } catch (e) {
           toast('Sync error: ' + (e.message || 'Network issue'), 'error');
         } finally {
@@ -960,7 +975,12 @@
           var winHint = r.enforce_seven_month_warranty_limit && r.warranty_reg_deadline
             ? ' · Register within 7 months (by ' + r.warranty_reg_deadline + ')'
             : '';
-          showAlert(info, 'Valid unregistered unit: ' + label + (r.warranty_months ? ' · ' + r.warranty_months + ' mo warranty' : '') + winHint + '. Ready for registration.', 'success');
+          var wParts = [];
+          if (r.warranty_months) wParts.push(r.warranty_months + 'm standard');
+          if (r.motor_warranty_months) wParts.push(r.motor_warranty_months + 'm motor');
+          if (r.electrical_warranty_months) wParts.push(r.electrical_warranty_months + 'm electrical');
+          var wHint = wParts.length ? (' · ' + wParts.join(', ') + ' warranty') : '';
+          showAlert(info, 'Valid unregistered unit: ' + label + wHint + winHint + '. Ready for registration.', 'success');
         }
       } catch (e) {
         if (submitBtn) submitBtn.disabled = true;
@@ -1421,7 +1441,8 @@
         });
         var steps = visibleEvents.map(function (ev, i) {
           var cls = i === visibleEvents.length - 1 && c.status !== 'closed' ? 'current' : 'done';
-          var label = ev.step === 'Service Completed' ? 'Service Completed · Happy Code Sent' : ev.step;
+          var stepName = ev.step === 'Replacement Issued' ? 'Replacement Approved' : ev.step;
+          var label = stepName === 'Service Completed' ? 'Service Completed · Happy Code Sent' : stepName;
           return '<li class="' + cls + '"><div class="t-title">' + esc(label) + '</div><div class="t-date">' + esc(fmtDT(ev.created_at)) + (ev.note ? ' · ' + esc(ev.note) : '') + '</div></li>';
         }).join('');
         out.innerHTML = '<div style="border:1px solid var(--line);border-radius:8px;padding:16px;background:#FFFFFF">' +
@@ -1646,6 +1667,7 @@
           var rt = el.dataset.rtype, rid = el.dataset.rid;
           if (rt === 'complaint' && rid) openComplaintDetail(Number(rid), loadDash);
           else if (rt === 'replacement') location.hash = '#/app/replacements';
+          else if (rt === 'credit_note') { STATE.salesTab = 'credit_notes'; location.hash = '#/app/sales'; }
           else if (rt === 'stock_request' || rt === 'challan') location.hash = '#/app/inventory';
           else if (rt === 'backup') location.hash = '#/app/backups';
           else loadDash();
@@ -1954,7 +1976,8 @@
           else cleanEvents.push(consolidated);
         }
         var eventsHtml = cleanEvents.map(function (ev) {
-          var label = ev.step === 'Service Completed' ? 'Service Completed · Happy Code Sent' : ev.step;
+          var stepName = ev.step === 'Replacement Issued' ? 'Replacement Approved' : ev.step;
+          var label = stepName === 'Service Completed' ? 'Service Completed · Happy Code Sent' : stepName;
           return '<li class="done"><div class="t-title">' + esc(label) + '</div><div class="t-date">' + fmtDT(ev.created_at) + ' · ' + esc(ev.actor_name) + (ev.note ? ' · ' + esc(ev.note) : '') + '</div></li>';
         }).join('');
 
@@ -1975,24 +1998,24 @@
         var repRejected = Boolean(rep && rep.status === 'rejected');
 
         var isClosedOrCancelled = c.status === 'closed' || c.status === 'cancelled';
-        var s1Done = Boolean(c.technician_id);
-        var s2Done = ['in_progress', 'service_completed', 'closed'].indexOf(c.status) !== -1;
+        var s1Done = Boolean(c.technician_id || repApproved);
+        var s2Done = ['in_progress', 'service_completed', 'closed'].indexOf(c.status) !== -1 || repApproved;
         var s3Done = repApproved || c.replacement_decision === 'not_needed' || (c.part_usages || []).length > 0 || Boolean(c.no_spare_reason);
         var s4Done = repApproved || (c.part_usages || []).length > 0 || Boolean(c.no_spare_reason);
         var s5Done = Boolean(c.service_report) || ['service_completed', 'closed'].indexOf(c.status) !== -1;
         var s6Done = c.status === 'closed';
         var maxUnlockedStep = !s1Done ? 1 : !s2Done ? 2 : !s3Done ? 3 : !s4Done ? 4 : !s5Done ? 5 : 6;
 
-        // If Owner just approved replacement while modal is open (or on initial open), jump directly to Step 5 (Service Report)
+        // If Owner just approved replacement while modal is open, move forward to Step 4 automatically
         if (lastRepStatus === 'requested' && rep && rep.status === 'issued' && !s5Done) {
-          activeStep = 5;
-          toast('Unit Replacement Approved by Owner — jumped to Step 5 (Service Report)', 'success');
+          activeStep = 4;
+          toast('Unit Replacement Approved by Owner — advanced to Step 4', 'success');
           if (onDone) onDone();
         }
         lastRepStatus = rep ? rep.status : null;
 
         if (!activeStep && role === 'centre_admin' && !isClosedOrCancelled) {
-          activeStep = maxUnlockedStep;
+          activeStep = (repApproved && !s5Done) ? 4 : maxUnlockedStep;
         }
         if (activeStep && activeStep > maxUnlockedStep) activeStep = maxUnlockedStep;
 
@@ -2061,10 +2084,10 @@
               { n: 5, lbl: 'Service Report', done: s5Done },
               { n: 6, lbl: 'Close / Happy Code', done: s6Done }
             ];
-            html += '<div class="card" style="margin-bottom:0">' +
+              html += '<div class="card" style="margin-bottom:0">' +
               '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">' +
               '<h4 style="margin:0">Guided Service Centre Workflow (6 Steps)</h4>' +
-              '<span class="small muted">Complete current step to unlock next · approved replacements skip to Step 5</span></div>' +
+              '<span class="small muted">Complete current step to unlock next · approved replacements advance automatically</span></div>' +
               '<div class="step-bar">' +
               stepsDef.map(function (st) {
                 var isLocked = st.n > maxUnlockedStep;
@@ -2183,22 +2206,25 @@
                 }, 'Marking In Progress…');
               };
             } else if (activeStep === 3) {
-              var repHtml = '<div class="small muted mb">Step 3: Does this unit require a <b>Full Unit Replacement</b>? Select <b>No</b> to proceed to Spares &amp; Defective check (Step 4), or submit a replacement request to the Owner.</div>';
+              var repHtml = '<div class="small muted mb">Step 3: Does this unit require a <b>Full Unit Replacement</b>? Select <b>No Replacement Needed</b> to go straight to Step 4, or submit a replacement request to the Owner.</div>';
               if (repApproved) {
-                repHtml += '<div class="alert-box success" style="margin-bottom:10px"><b>Unit Replacement Approved by Owner!</b> New Serial: <b class="mono">' + esc(rep.new_serial_no || 'Issued') + '</b>. Step 4 (Spares) is automatically skipped.</div>' +
-                  '<button type="button" class="btn small" id="rep-jump-5">Continue to Step 5 (Service Report) &rarr;</button>';
+                repHtml += '<div class="alert-box success" style="margin-bottom:10px"><b>Replacement Approved by Owner!</b> New Serial: <b class="mono">' + esc(rep.new_serial_no || 'Issued') + '</b>. You can proceed straight to Step 4 or Step 5.</div>' +
+                  '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+                  '<button type="button" class="btn small" id="rep-jump-4">Go to Step 4 (Spares / Skip) &rarr;</button>' +
+                  '<button type="button" class="btn small secondary" id="rep-jump-5">Continue to Step 5 (Service Report) &rarr;</button>' +
+                  '</div>';
               } else if (repPending) {
-                repHtml += '<div class="alert-box info" style="margin-bottom:10px"><b>Replacement Request Pending Owner Approval</b> (Reason: ' + esc(rep.reason || 'Requested') + '). Auto-refreshing every 5 seconds — once approved, workflow jumps directly to Step 5 (Service Report).</div>' +
+                repHtml += '<div class="alert-box info" style="margin-bottom:10px"><b>Replacement Request Pending Owner Approval</b> (Reason: ' + esc(rep.reason || 'Requested') + '). Auto-refreshing every 5 seconds — once approved, workflow advances automatically to Step 4.</div>' +
                   '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
                   '<button type="button" class="btn small secondary" id="rep-refresh-now">Check Status Now</button>' +
-                  '<button type="button" class="btn ghost small" id="rep-no-btn">Proceed Without Replacement &rarr; Step 4</button>' +
+                  '<button type="button" class="btn ghost small" id="rep-no-btn">No Replacement Needed &rarr; Go to Step 4</button>' +
                   '</div>';
               } else {
                 if (repRejected) {
                   repHtml += '<div class="alert-box error" style="margin-bottom:10px"><b>Previous Replacement Rejected:</b> ' + esc(rep.decided_by || 'Owner') + ' declined replacement. Proceed to Step 4 to repair with spares, or submit a revised request.</div>';
                 }
                 repHtml += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">' +
-                  '<button type="button" class="btn small" id="rep-no-btn">No Replacement Needed &rarr; Go to Step 4</button>' +
+                  '<button type="button" class="btn small" id="rep-no-btn" style="position:relative;z-index:2;cursor:pointer">No Replacement Needed &rarr; Go to Step 4</button>' +
                   '<button type="button" class="btn small secondary" id="cd-req-rep">Yes — Request Full Unit Replacement</button>' +
                   '</div>' +
                   '<div id="cd-rep-panel"' + (repRejected ? '' : ' style="display:none"') + '>' +
@@ -2210,6 +2236,14 @@
               }
               stepBody.innerHTML = repHtml;
 
+              var jump4 = stepBody.querySelector('#rep-jump-4');
+              if (jump4) jump4.onclick = function () {
+                activeStep = 4;
+                modalBodyStart.querySelectorAll('[data-cd-step]').forEach(function (b) {
+                  b.classList.toggle('active', Number(b.dataset.cdStep) === 4);
+                });
+                renderStepPane();
+              };
               var jump5 = stepBody.querySelector('#rep-jump-5');
               if (jump5) jump5.onclick = function () {
                 activeStep = 5;
@@ -2262,19 +2296,12 @@
                 }, 'Submitting Request…');
               };
             } else if (activeStep === 4) {
-              if (repApproved) {
-                stepBody.innerHTML =
-                  '<div class="alert-box info" style="margin-bottom:10px"><b>Unit Replacement Approved:</b> No spare parts are required because full unit replacement (New Serial <b class="mono">' + esc(rep.new_serial_no || '') + '</b>) was approved by Owner.</div>' +
-                  '<button type="button" class="btn small" id="s4-to-5">Continue to Step 5 (Service Report) &rarr;</button>';
-                stepBody.querySelector('#s4-to-5').onclick = function () {
-                  activeStep = 5;
-                  modalBodyStart.querySelectorAll('[data-cd-step]').forEach(function (b) {
-                    b.classList.toggle('active', Number(b.dataset.cdStep) === 5);
-                  });
-                  renderStepPane();
-                };
-                return;
-              }
+              var repApprovedBanner = repApproved
+                ? '<div class="alert-box success" style="margin-bottom:12px">' +
+                  '<b>Unit Replacement Approved by Owner!</b> New Serial: <b class="mono">' + esc(rep.new_serial_no || 'Issued') + '</b>. Spare parts are optional for full replacements.' +
+                  '<div style="margin-top:8px"><button type="button" class="btn small" id="s4-to-5">Continue to Step 5 (Service Report) &rarr;</button></div>' +
+                  '</div>'
+                : '';
               var availParts = centreStock.filter(function (p) { return (p.total_avail || p.good_qty || 0) > 0; });
               var optParts = (availParts.length ? availParts : centreStock);
               var loggedSparesHtml = '';
@@ -2290,6 +2317,7 @@
                   '</div>';
               }
               stepBody.innerHTML =
+                repApprovedBanner +
                 '<div class="small muted mb">Step 4: Select the spare parts used for this repair (deducts Good stock and records Defective parts given to Centre). Use the <b>+ Add Spare Part</b> button if multiple parts were used, OR confirm No Spare Part Replaced below.</div>' +
                 loggedSparesHtml +
                 '<div id="up-parts-list" style="margin-bottom:10px"></div>' +
@@ -2303,6 +2331,17 @@
                 '<div class="form-row"><div class="field"><label for="up-nospr-reason">Confirmation Note *</label><input id="up-nospr-reason" type="text" value="' + esc(c.no_spare_reason || '') + '" placeholder="e.g. Loose terminal re-wired / adjustment only, no part replaced"></div>' +
                 '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn small secondary" id="up-nospr-btn">No Spare Part Replaced &rarr; Step 5</button></div></div>' +
                 '</div>';
+
+              var s4To5 = stepBody.querySelector('#s4-to-5');
+              if (s4To5) {
+                s4To5.onclick = function () {
+                  activeStep = 5;
+                  modalBodyStart.querySelectorAll('[data-cd-step]').forEach(function (b) {
+                    b.classList.toggle('active', Number(b.dataset.cdStep) === 5);
+                  });
+                  renderStepPane();
+                };
+              }
 
               var partsListEl = stepBody.querySelector('#up-parts-list');
               function createPartRow() {
@@ -2760,9 +2799,6 @@
               '<td><button type="button" class="btn ghost small" data-pick-prod="' + p.id + '" style="font-weight:700;color:var(--navy)">' + esc(p.name) + ' &rsaquo;</button></td>' +
               '<td class="tnum">' + (p.ranges_count || 0) + '</td>' +
               '<td class="tnum">' + (p.models_count || 0) + '</td>' +
-              '<td>' + ((p.motor_warranty_months || p.electrical_warranty_months)
-                ? [p.motor_warranty_months ? 'Motor ' + p.motor_warranty_months + 'm' : '', p.electrical_warranty_months ? 'Elec ' + p.electrical_warranty_months + 'm' : ''].filter(Boolean).join(' / ')
-                : p.default_warranty_months + ' mo') + '</td>' +
               '<td>' + statusBadge(p.active ? 'active' : 'inactive') + '</td>' +
               '<td style="display:flex;gap:6px;flex-wrap:wrap">' +
               '<button type="button" class="btn small secondary" data-pick-prod="' + p.id + '">Open Ranges</button>' +
@@ -2788,7 +2824,7 @@
 
           viewHtml =
             '<div class="card"><h3>Product Catalogue (' + products.length + ' Products)</h3>' +
-            '<div class="table-wrap"><table><thead><tr><th>Code</th><th>Product Name</th><th>Ranges</th><th>Models</th><th>Warranty</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+            '<div class="table-wrap"><table><thead><tr><th>Code</th><th>Product Name</th><th>Ranges</th><th>Models</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
             prodRows + '</tbody></table></div></div>' +
             '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">' +
             '<div><h3 style="margin:0">Already Created Serial Batches (' + batches.length + ')</h3>' +
@@ -2861,17 +2897,23 @@
           viewHtml =
             '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">' +
             '<div><h3 style="margin:0">Models in ' + esc(selProd.name) + ' &rsaquo; ' + esc(selRange.name) + ' (<span class="mono">' + esc(selRange.code) + '</span>)</h3>' +
-            '<div class="sub">Click any Model to manage its quantity-only Spare Parts and Serial Batches.</div></div>' +
+            '<div class="sub">Each Model defines its own Warranty periods, quantity-only Spare Parts, and Serial Batches.</div></div>' +
             '<button type="button" class="btn small" id="lvl-add-model">+ Add Model in ' + esc(selRange.code) + '</button></div>' +
-            (rangeModels.length ? '<div class="table-wrap"><table><thead><tr><th>Model Code</th><th>Model Name</th><th>Size / Colour</th><th>Last Serial No.</th><th>Spare Parts</th><th>Batches</th><th>Finished Stock</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+            (rangeModels.length ? '<div class="table-wrap"><table><thead><tr><th>Model Code</th><th>Model Name</th><th>Size / Colour</th><th>Warranty</th><th>Last Serial No.</th><th>Spare Parts</th><th>Batches</th><th>Finished Stock</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
               rangeModels.map(function (m) {
+                var wParts = [];
+                if (m.warranty_months) wParts.push(m.warranty_months + 'm Std');
+                if (m.motor_warranty_months) wParts.push(m.motor_warranty_months + 'm Motor');
+                if (m.electrical_warranty_months) wParts.push(m.electrical_warranty_months + 'm Elec');
+                var wDisplay = wParts.length ? wParts.join(' · ') : ((selProd.default_warranty_months || 24) + 'm Default');
                 return '<tr><td class="mono strong">' + esc(m.code) + '</td>' +
                   '<td><button type="button" class="btn ghost small" data-pick-model="' + m.id + '" style="font-weight:700;color:var(--navy)">' + esc(m.name) + ' &rsaquo;</button></td>' +
                   '<td>' + esc((m.size || '—') + ' / ' + (m.colour || '—')) + '</td>' +
+                  '<td class="small">' + esc(wDisplay) + '</td>' +
                   '<td class="mono tnum">' + String(m.last_seq || 0).padStart(6, '0') + '</td>' +
                   '<td class="tnum">' + (m.parts_count || 0) + '</td>' +
                   '<td class="tnum">' + (m.batches_count || 0) + '</td>' +
-                  '<td class="tnum"><span class="small">On Hand: <b>' + (m.finished_good_qty || 0) + '</b><div class="sub">Sold: ' + (m.finished_sold_qty || 0) + '</div></span></td>' +
+                  '<td class="tnum"><span class="small">On Hand: <b>' + (m.finished_good_qty || 0) + '</b><div class="sub">Sold: ' + (m.finished_sold_qty || 0) + ((m.finished_defective_qty || 0) > 0 ? (' · <span style="color:var(--amber)">Defective: ' + m.finished_defective_qty + '</span>') : '') + '</div></span></td>' +
                   '<td>' + statusBadge(m.active ? 'active' : 'inactive') + '</td>' +
                   '<td style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn small secondary" data-pick-model="' + m.id + '">Spare Parts &amp; Batches</button>' +
                   '<button type="button" class="btn small" data-edit-m="' + m.id + '">Edit</button>' +
@@ -3006,19 +3048,14 @@
             var m = openModal('Edit Product — ' + p.code,
               '<div class="form-row"><div class="field"><label for="ep-c">2-Letter Product Code *</label><input id="ep-c" maxlength="2" value="' + esc(p.code) + '" style="text-transform:uppercase"></div>' +
               '<div class="field"><label for="ep-n">Product Name *</label><input id="ep-n" value="' + esc(p.name) + '"></div></div>' +
-              '<div class="form-row cols-3"><div class="field"><label for="ep-dm">Default Warranty (Months)</label><input id="ep-dm" type="number" min="1" value="' + esc(p.default_warranty_months || 24) + '"></div>' +
-              '<div class="field"><label for="ep-mm">Motor Warranty (Months)</label><input id="ep-mm" type="number" min="1" value="' + esc(p.motor_warranty_months || '') + '"></div>' +
-              '<div class="field"><label for="ep-em">Electrical Warranty (Months)</label><input id="ep-em" type="number" min="1" value="' + esc(p.electrical_warranty_months || '') + '"></div></div>' +
+              '<div class="callout" style="margin-top:0">Warranty durations (Standard, Motor &amp; Electrical) are configured individually on each <b>Model</b>.</div>' +
               '<div class="modal-actions"><button type="button" class="btn" id="ep-go">Save Changes</button></div>'
             );
             m.querySelector('#ep-go').onclick = async function () {
               try {
                 await Api.put('/api/v1/products/' + p.id, {
                   code: m.querySelector('#ep-c').value.trim().toUpperCase(),
-                  name: m.querySelector('#ep-n').value.trim(),
-                  default_warranty_months: Number(m.querySelector('#ep-dm').value || 24),
-                  motor_warranty_months: m.querySelector('#ep-mm').value ? Number(m.querySelector('#ep-mm').value) : null,
-                  electrical_warranty_months: m.querySelector('#ep-em').value ? Number(m.querySelector('#ep-em').value) : null
+                  name: m.querySelector('#ep-n').value.trim()
                 });
                 toast('Product updated', 'success');
                 closeModal(); load();
@@ -3084,6 +3121,11 @@
               '<div class="field"><label for="em-n">Model Name *</label><input id="em-n" value="' + esc(mod.name) + '"></div></div>' +
               '<div class="form-row"><div class="field"><label for="em-sz">Size</label><input id="em-sz" value="' + esc(mod.size || '') + '"></div>' +
               '<div class="field"><label for="em-cl">Colour</label><input id="em-cl" value="' + esc(mod.colour || '') + '"></div></div>' +
+              '<div class="form-row cols-3">' +
+              '<div class="field"><label for="em-wm">Standard Warranty (Months)</label><input id="em-wm" type="number" min="1" placeholder="e.g. 24" value="' + esc(mod.warranty_months || '') + '"></div>' +
+              '<div class="field"><label for="em-mm">Motor Warranty (Months)</label><input id="em-mm" type="number" min="1" placeholder="e.g. 60" value="' + esc(mod.motor_warranty_months || '') + '"></div>' +
+              '<div class="field"><label for="em-em">Electrical Warranty (Months)</label><input id="em-em" type="number" min="1" placeholder="e.g. 24" value="' + esc(mod.electrical_warranty_months || '') + '"></div>' +
+              '</div>' +
               '<div class="modal-actions"><button type="button" class="btn" id="em-go">Save Changes</button></div>'
             );
             m.querySelector('#em-p').onchange = function () {
@@ -3092,13 +3134,19 @@
             m.querySelector('#em-go').onclick = async function () {
               try {
                 var rid = m.querySelector('#em-r').value;
+                var wm = m.querySelector('#em-wm').value.trim();
+                var mm = m.querySelector('#em-mm').value.trim();
+                var em = m.querySelector('#em-em').value.trim();
                 var updated = await Api.put('/api/v1/models/' + mod.id, {
                   product_id: Number(m.querySelector('#em-p').value),
                   range_id: rid ? Number(rid) : null,
                   code: m.querySelector('#em-c').value.trim().toUpperCase(),
                   name: m.querySelector('#em-n').value.trim(),
                   size: m.querySelector('#em-sz').value.trim() || null,
-                  colour: m.querySelector('#em-cl').value.trim() || null
+                  colour: m.querySelector('#em-cl').value.trim() || null,
+                  warranty_months: wm ? Number(wm) : null,
+                  motor_warranty_months: mm ? Number(mm) : null,
+                  electrical_warranty_months: em ? Number(em) : null
                 });
                 STATE.inv = { productId: updated.product_id, rangeId: updated.range_id || null, modelId: STATE.inv.modelId };
                 toast('Model updated', 'success');
@@ -3144,17 +3192,14 @@
           var m = openModal('Add New Product',
             '<div class="form-row"><div class="field"><label for="np-c">2-Letter Product Code *</label><input id="np-c" maxlength="2" placeholder="BL" style="text-transform:uppercase"></div>' +
             '<div class="field"><label for="np-n">Product Name *</label><input id="np-n" placeholder="Blender"></div></div>' +
-            '<div class="form-row"><div class="field"><label for="np-mm">Motor Warranty Months</label><input id="np-mm" type="number" min="1" placeholder="e.g. 60"></div>' +
-            '<div class="field"><label for="np-em">Electrical Warranty Months</label><input id="np-em" type="number" min="1" placeholder="e.g. 24"></div></div>' +
+            '<div class="callout" style="margin-top:0">Warranty durations (Standard, Motor &amp; Electrical) are configured per <b>Model</b> after creating the Product &amp; Range.</div>' +
             '<div class="modal-actions"><button type="button" class="btn" id="np-go">Save Product</button></div>'
           );
           m.querySelector('#np-go').onclick = async function () {
             try {
               var created = await Api.post('/api/v1/products', {
                 code: m.querySelector('#np-c').value.trim().toUpperCase(),
-                name: m.querySelector('#np-n').value.trim(),
-                motor_warranty_months: m.querySelector('#np-mm').value ? Number(m.querySelector('#np-mm').value) : null,
-                electrical_warranty_months: m.querySelector('#np-em').value ? Number(m.querySelector('#np-em').value) : null
+                name: m.querySelector('#np-n').value.trim()
               });
               toast('Product created (' + created.code + ')', 'success');
               STATE.inv = { productId: created.id, rangeId: null, modelId: null };
@@ -3204,6 +3249,11 @@
             '<div class="field"><label>Model Name *</label><input id="nm-n" placeholder="Aura 1200mm"></div></div>' +
             '<div class="form-row"><div class="field"><label>Size (Optional)</label><input id="nm-sz" placeholder="1200mm"></div>' +
             '<div class="field"><label>Colour (Optional)</label><input id="nm-cl" placeholder="Smoked Brown"></div></div>' +
+            '<div class="form-row cols-3">' +
+            '<div class="field"><label for="nm-wm">Standard Warranty (Months)</label><input id="nm-wm" type="number" min="1" placeholder="e.g. 24"></div>' +
+            '<div class="field"><label for="nm-mm">Motor Warranty (Months)</label><input id="nm-mm" type="number" min="1" placeholder="e.g. 60"></div>' +
+            '<div class="field"><label for="nm-em">Electrical Warranty (Months)</label><input id="nm-em" type="number" min="1" placeholder="e.g. 24"></div>' +
+            '</div>' +
             '<div class="modal-actions"><button type="button" class="btn" id="nm-go">Save Model</button></div>'
           );
           m.querySelector('#nm-p').onchange = function () {
@@ -3211,13 +3261,19 @@
           };
           m.querySelector('#nm-go').onclick = async function () {
             try {
+              var wm = m.querySelector('#nm-wm').value.trim();
+              var mm = m.querySelector('#nm-mm').value.trim();
+              var em = m.querySelector('#nm-em').value.trim();
               var created = await Api.post('/api/v1/models', {
                 product_id: Number(m.querySelector('#nm-p').value),
                 range_id: Number(m.querySelector('#nm-r').value),
                 code: m.querySelector('#nm-c').value.trim().toUpperCase(),
                 name: m.querySelector('#nm-n').value.trim(),
                 size: m.querySelector('#nm-sz').value.trim() || null,
-                colour: m.querySelector('#nm-cl').value.trim() || null
+                colour: m.querySelector('#nm-cl').value.trim() || null,
+                warranty_months: wm ? Number(wm) : null,
+                motor_warranty_months: mm ? Number(mm) : null,
+                electrical_warranty_months: em ? Number(em) : null
               });
               toast('Model created (' + created.code + ')', 'success');
               STATE.inv = { productId: created.product_id, rangeId: created.range_id, modelId: created.id };
@@ -3476,14 +3532,15 @@
               '<td>' + statusBadge(w.status) + '</td>' +
               '<td><div style="display:flex;gap:5px;flex-wrap:wrap">' +
               '<button type="button" class="btn small secondary" data-w-view="' + w.id + '">Inspect</button>' +
-              (isOwner && !w.manual_verified ? '<button type="button" class="btn small" data-w-ver="' + w.id + '">Verify</button>' : '') +
+              (isOwner ? '<button type="button" class="btn small" data-w-edit="' + w.id + '">Edit</button>' : '') +
+              (isOwner && !w.manual_verified ? '<button type="button" class="btn small secondary" data-w-ver="' + w.id + '">Verify</button>' : '') +
               (isOwner ? '<button type="button" class="btn ghost small" data-w-tr="' + w.id + '">Transfer</button>' : '') +
               '</div></td></tr>';
           }).join('') + '</tbody></table></div>' : '<div class="card"><div class="empty">No warranties match your filters.</div></div>';
 
         var wGuide = renderFlowGuide('How Warranty Verification & Transfers Sync', 'Customer registrations check factory serial batches and stay synced across complaints & replacements.', [
           ['Factory Serial Check', 'Verifies serial code, model, and dealer dispatch record.'],
-          ['Owner Approval', 'Owner reviews uploaded product & bill photos to mark Verified.'],
+          ['Owner Approval & Edit', 'Owner reviews uploaded proofs, edits details if needed, and marks Verified.'],
           ['Ownership Transfer', 'If appliance is resold, transfer updates customer & complaint lookups.']
         ]);
         body.innerHTML = wGuide + toolbar + tbl;
@@ -3500,6 +3557,65 @@
           curSearch = ''; curStatus = ''; curDateFrom = ''; curDateTo = '';
           load();
         };
+
+        function openWarrantyEditModal(w) {
+          var m = openModal('Edit Warranty Registration — ' + (w.serial_no || ''),
+            '<div class="form-row"><div class="field"><label for="ew-cn">Customer Name *</label><input id="ew-cn" value="' + esc(w.customer_name || '') + '"></div>' +
+            '<div class="field"><label for="ew-cm">Customer Mobile *</label><input id="ew-cm" type="tel" value="' + esc(w.customer_mobile || '') + '"></div></div>' +
+            '<div class="form-row cols-3"><div class="field"><label for="ew-pd">Purchase Date *</label><input id="ew-pd" type="date" value="' + esc(w.purchase_date || '') + '"></div>' +
+            '<div class="field"><label for="ew-inv">Customer Invoice No.</label><input id="ew-inv" value="' + esc(w.invoice_no || '') + '"></div>' +
+            '<div class="field"><label for="ew-st">Warranty Status</label><select id="ew-st">' +
+            '<option value="active"' + (w.status === 'active' ? ' selected' : '') + '>Active</option>' +
+            '<option value="expired"' + (w.status === 'expired' ? ' selected' : '') + '>Expired</option>' +
+            '<option value="void"' + (w.status === 'void' ? ' selected' : '') + '>Void</option>' +
+            '</select></div></div>' +
+            '<div class="form-row"><div class="field"><label for="ew-dn">Dealer / Shop Name</label><input id="ew-dn" value="' + esc(w.dealer_name || '') + '"></div>' +
+            '<div class="field"><label for="ew-dc">Dealer City / Location</label><input id="ew-dc" value="' + esc(w.dealer_city || '') + '"></div></div>' +
+            '<div class="form-row"><div class="field"><label for="ew-pin">Customer PIN Code</label><input id="ew-pin" maxlength="6" value="' + esc(w.pin_code || '') + '"></div>' +
+            '<div class="field"><label for="ew-city">Customer City / Village</label><input id="ew-city" value="' + esc(w.city || '') + '"></div></div>' +
+            '<div class="form-row cols-3"><div class="field"><label for="ew-tal">Taluka</label><input id="ew-tal" value="' + esc(w.taluka || '') + '"></div>' +
+            '<div class="field"><label for="ew-dist">District</label><input id="ew-dist" value="' + esc(w.district || '') + '"></div>' +
+            '<div class="field"><label for="ew-state">State</label><input id="ew-state" value="' + esc(w.state || '') + '"></div></div>' +
+            '<div class="small muted mb" id="ew-pin-note"></div>' +
+            '<div class="modal-actions"><button type="button" class="btn secondary" id="ew-cancel">Cancel</button><button type="button" class="btn" id="ew-save">Save Warranty Changes</button></div>',
+            true
+          );
+          bindPinAutofill(m.querySelector('#ew-pin'), {
+            city: m.querySelector('#ew-city'),
+            taluka: m.querySelector('#ew-tal'),
+            district: m.querySelector('#ew-dist'),
+            state: m.querySelector('#ew-state')
+          }, m.querySelector('#ew-pin-note'));
+          m.querySelector('#ew-cancel').onclick = closeModal;
+          m.querySelector('#ew-save').onclick = async function () {
+            try {
+              await Api.put('/api/v1/warranties/' + w.id, {
+                customer_name: m.querySelector('#ew-cn').value.trim(),
+                customer_mobile: m.querySelector('#ew-cm').value.trim(),
+                purchase_date: m.querySelector('#ew-pd').value,
+                invoice_no: m.querySelector('#ew-inv').value.trim() || null,
+                status: m.querySelector('#ew-st').value,
+                dealer_name: m.querySelector('#ew-dn').value.trim(),
+                dealer_city: m.querySelector('#ew-dc').value.trim(),
+                pin_code: m.querySelector('#ew-pin').value.trim() || null,
+                city: m.querySelector('#ew-city').value.trim() || null,
+                taluka: m.querySelector('#ew-tal').value.trim() || null,
+                district: m.querySelector('#ew-dist').value.trim() || null,
+                state: m.querySelector('#ew-state').value.trim() || null
+              });
+              toast('Warranty registration updated', 'success');
+              closeModal();
+              load();
+            } catch (e) { toast(e.message, 'error'); }
+          };
+        }
+
+        body.querySelectorAll('[data-w-edit]').forEach(function (b) {
+          b.onclick = function () {
+            var w = items.find(function (x) { return String(x.id) === String(b.dataset.wEdit); });
+            if (w) openWarrantyEditModal(w);
+          };
+        });
         body.querySelectorAll('[data-w-view]').forEach(function (b) {
           b.onclick = function () {
             var w = items.find(function (x) { return String(x.id) === String(b.dataset.wView); });
@@ -3510,7 +3626,8 @@
                     '<div class="t-date">' + esc(t.transfer_date || '') + ' · By ' + esc(t.transferred_by || '') + ' · ' + esc(t.reason || '') + '</div></li>';
                 }).join('') + '</ul>'
               : '<div class="small muted">No ownership transfers recorded.</div>';
-            openModal('Warranty Details — ' + (w.serial_no || ''),
+            var dm = openModal('Warranty Details — ' + (w.serial_no || ''),
+              (isOwner ? '<div style="display:flex;justify-content:flex-end;margin-bottom:8px"><button type="button" class="btn small" id="wd-edit-btn">Edit Warranty Details</button></div>' : '') +
               '<dl class="kv">' +
               '<dt>Serial No</dt><dd><b class="mono">' + esc(w.serial_no) + '</b> ' + statusBadge(w.status) + '</dd>' +
               '<dt>Product / Model</dt><dd>' + esc((w.product_name || '—') + ' — ' + (w.model_name || '—')) + '</dd>' +
@@ -3518,7 +3635,8 @@
               '<dt>Dealer &amp; Invoice</dt><dd>' + esc((w.dealer_name || '—') + (w.dealer_city ? ' (' + w.dealer_city + ')' : '')) + ' · Customer Inv ' + esc(w.invoice_no || '—') + '</dd>' +
               (w.sales_invoice_no ? '<dt>Factory Dispatch</dt><dd>Dispatched to <b>' + esc(w.dispatched_dealer_name || w.dealer_name || 'Dealer') + '</b> · Sales Inv <b class="mono">' + esc(w.sales_invoice_no) + '</b></dd>' : '') +
               '<dt>Warranty Dates</dt><dd>Purchased ' + esc(w.purchase_date || '—') + ' · Expires <b>' + esc(w.expiry_date || '—') + '</b>' +
-              (w.motor_expiry_date ? ' (Motor: ' + esc(w.motor_expiry_date) + ')' : '') + '</dd>' +
+              (w.motor_expiry_date ? ' (Motor: ' + esc(w.motor_expiry_date) + ')' : '') +
+              (w.electrical_expiry_date ? ' (Elec: ' + esc(w.electrical_expiry_date) + ')' : '') + '</dd>' +
               '<dt>Verification</dt><dd>' + (w.manual_verified ? badge('Verified by ' + (w.manual_verified_by || 'Owner'), 'green') : badge('Pending Owner Review', 'amber')) + '</dd>' +
               '<dt>Uploaded Proofs</dt><dd>' +
               renderMediaPreview(w.photo_product_url, 'Product') + ' ' +
@@ -3528,6 +3646,8 @@
               '</dl><h4 class="mt">Ownership Transfer History</h4>' + th,
               true
             );
+            var edBtn = dm.querySelector('#wd-edit-btn');
+            if (edBtn) edBtn.onclick = function () { openWarrantyEditModal(w); };
           };
         });
         body.querySelectorAll('[data-w-ver]').forEach(function (b) {
@@ -3663,14 +3783,7 @@
       }
     }
 
-    replacementPollTimer = setInterval(function () {
-      if (location.hash.indexOf('#/app/replacements') !== 0) {
-        clearReplacementPoll();
-        return;
-      }
-      if (modalRoot && modalRoot.innerHTML) return;
-      load(true);
-    }, 5000);
+    startPanelAutoRefresh('#/app/replacements', load, 5000);
 
     var reqNewBtn = document.getElementById('rep-new');
     if (reqNewBtn) reqNewBtn.onclick = async function () {
@@ -3963,6 +4076,92 @@
         : null;
       if (STATE.centreDetailId && !selectedCentre) STATE.centreDetailId = null;
 
+      function openEditCentreModal(ce) {
+        var m = openModal('Edit Service Centre — ' + ce.name,
+          '<div class="form-row"><div class="field"><label for="ec-n">Centre Name *</label><input id="ec-n" value="' + esc(ce.name || '') + '"></div>' +
+          '<div class="field"><label for="ec-p">Centre PIN Code</label><input id="ec-p" maxlength="6" value="' + esc(ce.pin_code || '') + '"></div></div>' +
+          '<div class="form-row cols-4" style="grid-template-columns:repeat(4,1fr)"><div class="field"><label for="ec-c">City *</label><input id="ec-c" value="' + esc(ce.city || '') + '"></div>' +
+          '<div class="field"><label for="ec-tal">Taluka</label><input id="ec-tal" value="' + esc(ce.taluka || '') + '"></div>' +
+          '<div class="field"><label for="ec-d">District</label><input id="ec-d" value="' + esc(ce.district || '') + '"></div>' +
+          '<div class="field"><label for="ec-st">State</label><input id="ec-st" value="' + esc(ce.state || 'Maharashtra') + '"></div></div>' +
+          '<div class="small muted mb" id="ec-pin-note"></div>' +
+          '<div class="form-row"><div class="field"><label for="ec-m">Mobile</label><input id="ec-m" value="' + esc(ce.mobile || '') + '"></div>' +
+          '<div class="field"><label for="ec-e">Email</label><input id="ec-e" type="email" value="' + esc(ce.email || '') + '"></div></div>' +
+          '<div class="field"><label for="ec-addr">Address</label><input id="ec-addr" value="' + esc(ce.address || '') + '"></div>' +
+          '<div class="modal-actions"><button type="button" class="btn secondary" id="ec-cancel">Cancel</button><button type="button" class="btn" id="ec-go">Save Centre Changes</button></div>'
+        );
+        bindPinAutofill(m.querySelector('#ec-p'), {
+          city: m.querySelector('#ec-c'),
+          taluka: m.querySelector('#ec-tal'),
+          district: m.querySelector('#ec-d'),
+          state: m.querySelector('#ec-st')
+        }, m.querySelector('#ec-pin-note'));
+        m.querySelector('#ec-cancel').onclick = closeModal;
+        m.querySelector('#ec-go').onclick = async function () {
+          try {
+            var nm = m.querySelector('#ec-n').value.trim();
+            if (!nm) { toast('Centre name is required', 'error'); return; }
+            await Api.put('/api/v1/centres/' + ce.id, {
+              name: nm,
+              pin_code: m.querySelector('#ec-p').value.trim() || null,
+              city: m.querySelector('#ec-c').value.trim() || null,
+              taluka: m.querySelector('#ec-tal').value.trim() || null,
+              district: m.querySelector('#ec-d').value.trim() || null,
+              state: m.querySelector('#ec-st').value.trim() || 'Maharashtra',
+              mobile: m.querySelector('#ec-m').value.trim() || null,
+              email: m.querySelector('#ec-e').value.trim() || null,
+              address: m.querySelector('#ec-addr').value.trim() || null
+            });
+            toast('Service Centre updated', 'success');
+            closeModal();
+            load();
+          } catch (e) { toast(e.message, 'error'); }
+        };
+      }
+
+      function openEditDealerModal(d) {
+        var m = openModal('Edit Dealer — ' + d.name,
+          '<div class="form-row"><div class="field"><label for="ed-n">Dealer Name *</label><input id="ed-n" value="' + esc(d.name || '') + '"></div>' +
+          '<div class="field"><label for="ed-sh">Shop Name</label><input id="ed-sh" value="' + esc(d.shop_name || '') + '"></div></div>' +
+          '<div class="form-row"><div class="field"><label for="ed-p">PIN Code</label><input id="ed-p" maxlength="6" value="' + esc(d.pin_code || '') + '"></div>' +
+          '<div class="field"><label for="ed-m">Mobile</label><input id="ed-m" value="' + esc(d.mobile || '') + '"></div></div>' +
+          '<div class="form-row cols-4" style="grid-template-columns:repeat(4,1fr)"><div class="field"><label for="ed-c">City</label><input id="ed-c" value="' + esc(d.city || '') + '"></div>' +
+          '<div class="field"><label for="ed-tal">Taluka</label><input id="ed-tal" value="' + esc(d.taluka || '') + '"></div>' +
+          '<div class="field"><label for="ed-d">District</label><input id="ed-d" value="' + esc(d.district || '') + '"></div>' +
+          '<div class="field"><label for="ed-st">State</label><input id="ed-st" value="' + esc(d.state || '') + '"></div></div>' +
+          '<div class="small muted mb" id="ed-pin-note"></div>' +
+          '<div class="field"><label for="ed-addr">Address</label><input id="ed-addr" value="' + esc(d.address || '') + '"></div>' +
+          '<div class="modal-actions"><button type="button" class="btn secondary" id="ed-cancel">Cancel</button><button type="button" class="btn" id="ed-go">Save Dealer Changes</button></div>'
+        );
+        bindPinAutofill(m.querySelector('#ed-p'), {
+          city: m.querySelector('#ed-c'),
+          taluka: m.querySelector('#ed-tal'),
+          district: m.querySelector('#ed-d'),
+          state: m.querySelector('#ed-st')
+        }, m.querySelector('#ed-pin-note'));
+        m.querySelector('#ed-cancel').onclick = closeModal;
+        m.querySelector('#ed-go').onclick = async function () {
+          try {
+            var nm = m.querySelector('#ed-n').value.trim();
+            if (!nm) { toast('Dealer name is required', 'error'); return; }
+            await Api.put('/api/v1/dealers/' + d.id, {
+              name: nm,
+              shop_name: m.querySelector('#ed-sh').value.trim() || null,
+              pin_code: m.querySelector('#ed-p').value.trim() || null,
+              mobile: m.querySelector('#ed-m').value.trim() || null,
+              city: m.querySelector('#ed-c').value.trim() || null,
+              taluka: m.querySelector('#ed-tal').value.trim() || null,
+              district: m.querySelector('#ed-d').value.trim() || null,
+              state: m.querySelector('#ed-st').value.trim() || null,
+              address: m.querySelector('#ed-addr').value.trim() || null
+            });
+            toast('Dealer updated', 'success');
+            closeModal();
+            load();
+          } catch (e) { toast(e.message, 'error'); }
+        };
+      }
+
       if (selectedCentre) {
         var ce = selectedCentre;
         var cePins = ce.pin_mappings || [];
@@ -3977,6 +4176,7 @@
           '<button type="button" class="crumb-btn current" aria-current="page">' + esc(ce.name) + '</button>' +
           '<span style="flex:1"></span>' +
           '<div class="inv-actions">' +
+          '<button type="button" class="btn small secondary" id="ce-edit">Edit Centre</button>' +
           '<button type="button" class="btn small" id="ce-add-pin">+ Add PIN(s)</button>' +
           '<button type="button" class="btn small secondary" id="ce-add-cred">+ Assign Login</button>' +
           '<button type="button" class="btn ghost small" id="ce-tog-act">' + (ce.active ? 'Deactivate Centre' : 'Activate Centre') + '</button>' +
@@ -4032,6 +4232,7 @@
           '</div>';
 
         body.querySelector('#cdet-back').onclick = function () { STATE.centreDetailId = null; load(); };
+        body.querySelector('#ce-edit').onclick = function () { openEditCentreModal(ce); };
         body.querySelector('#ce-kpi-open').onclick = function () { location.hash = '#/app/complaints?centre_id=' + ce.id; };
         body.querySelector('#ce-kpi-pay').onclick = function () { location.hash = '#/app/payments'; };
         body.querySelector('#ce-add-pin').onclick = function () { openAddPinModal(ce, centres, load); };
@@ -4121,15 +4322,31 @@
             '<td>' + statusBadge(c.active ? 'active' : 'inactive') + '</td>' +
             '<td style="display:flex;gap:5px;flex-wrap:wrap">' +
             '<button type="button" class="btn small" data-open-centre="' + c.id + '">Manage PINs</button>' +
+            '<button type="button" class="btn small secondary" data-c-edit="' + c.id + '">Edit</button>' +
             '<button type="button" class="btn small secondary" data-c-cred="' + c.id + '" data-c-name="' + esc(c.name) + '">+ Assign Login</button>' +
             '<button type="button" class="btn ghost small" data-c-tog="' + c.id + '" data-c-act="' + (c.active ? '0' : '1') + '">' + (c.active ? 'Deactivate' : 'Activate') + '</button></td></tr>';
         }).join('') +
         '</tbody></table></div></div>' +
         '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><h3 style="margin:0">Dealer Directory (' + dealers.length + ')</h3><button type="button" class="btn small" id="dl-add">+ Add Dealer</button></div>' +
-        '<div class="table-wrap"><table><thead><tr><th>Dealer Name</th><th>Shop</th><th>City / District</th><th>Mobile</th></tr></thead><tbody>' +
-        dealers.map(function (d) { return '<tr><td><b>' + esc(d.name) + '</b></td><td>' + esc(d.shop_name || '—') + '</td><td>' + esc((d.city || '—') + ' / ' + (d.district || '—')) + '</td><td>' + esc(d.mobile || '—') + '</td></tr>'; }).join('') +
+        '<div class="table-wrap"><table><thead><tr><th>Dealer Name</th><th>Shop</th><th>City / District</th><th>Mobile</th><th>Actions</th></tr></thead><tbody>' +
+        dealers.map(function (d) {
+          return '<tr><td><b>' + esc(d.name) + '</b></td><td>' + esc(d.shop_name || '—') + '</td><td>' + esc((d.city || '—') + ' / ' + (d.district || '—')) + '</td><td>' + esc(d.mobile || '—') + '</td>' +
+            '<td><button type="button" class="btn small secondary" data-dl-edit="' + d.id + '">Edit</button></td></tr>';
+        }).join('') +
         '</tbody></table></div></div>';
 
+      body.querySelectorAll('[data-c-edit]').forEach(function (btn) {
+        btn.onclick = function () {
+          var c = centres.find(function (x) { return String(x.id) === String(btn.dataset.cEdit); });
+          if (c) openEditCentreModal(c);
+        };
+      });
+      body.querySelectorAll('[data-dl-edit]').forEach(function (btn) {
+        btn.onclick = function () {
+          var d = dealers.find(function (x) { return String(x.id) === String(btn.dataset.dlEdit); });
+          if (d) openEditDealerModal(d);
+        };
+      });
       body.querySelectorAll('[data-open-centre]').forEach(function (btn) {
         btn.onclick = function () {
           STATE.centreDetailId = Number(btn.dataset.openCentre);
@@ -4985,7 +5202,7 @@
             });
             toast('Branch PIN added' + (res.synced_complaints ? ' · synced ' + res.synced_complaints + ' complaint(s)' : ''), 'success');
             closeModal();
-            renderCentreDashboard();
+            load(true);
           } catch (e) { toast(e.message, 'error'); }
         };
       };
@@ -4994,8 +5211,8 @@
           try {
             var res = await Api.put('/api/v1/centre/pins/' + sel.dataset.cmpinBand, { distance_band: sel.value });
             toast('Updated PIN band' + (res.synced_complaints ? ' · synced ' + res.synced_complaints + ' complaint(s)' : ''), 'success');
-            renderCentreDashboard();
-          } catch (e) { toast(e.message, 'error'); renderCentreDashboard(); }
+            load(true);
+          } catch (e) { toast(e.message, 'error'); load(true); }
         };
       });
       body.querySelectorAll('[data-cmpin-del]').forEach(function (btn) {
@@ -5003,7 +5220,7 @@
           try {
             var res = await Api.del('/api/v1/centre/pins/' + btn.dataset.cmpinDel);
             toast('Removed PIN ' + btn.dataset.cmpinCode + (res.synced_complaints ? ' (' + res.synced_complaints + ' complaint(s) unassigned)' : ''), 'success');
-            renderCentreDashboard();
+            load(true);
           } catch (e) { toast(e.message, 'error'); }
         };
       });
@@ -5017,7 +5234,7 @@
         m.querySelector('#ro-go').onclick = async function () {
           try {
             await Api.post('/api/v1/centre/parts/return-owner', { part_id: Number(m.querySelector('#ro-p').value), qty: Number(m.querySelector('#ro-q').value) });
-            toast('Defective part returned to Owner', 'success'); closeModal(); renderCentreDashboard();
+            toast('Defective part returned to Owner', 'success'); closeModal(); load(true);
           } catch (e) { toast(e.message, 'error'); }
         };
       }
@@ -5032,7 +5249,7 @@
         m.querySelector('#crq-go').onclick = async function () {
           try {
             await Api.post('/api/v1/centre/stock/request', { part_id: Number(m.querySelector('#crq-p').value), qty: Number(m.querySelector('#crq-q').value) });
-            toast('Stock request sent to Owner', 'success'); closeModal(); renderCentreDashboard();
+            toast('Stock request sent to Owner', 'success'); closeModal(); load(true);
           } catch (e) { toast(e.message, 'error'); }
         };
       };
@@ -5056,7 +5273,7 @@
               });
               toast('Defective part collected into Centre stock', 'success');
               closeModal();
-              renderCentreDashboard();
+              load(true);
             } catch (e) { toast(e.message, 'error'); }
           };
         };
@@ -5100,7 +5317,7 @@
             '<td><button type="button" class="btn small ' + actCls + '" data-cmq="' + c.id + '">' + actLbl + '</button></td></tr>';
         }).join('');
         qb.querySelectorAll('[data-cmq]').forEach(function (btn) {
-          btn.onclick = function () { openComplaintDetail(Number(btn.dataset.cmq), renderCentreDashboard); };
+          btn.onclick = function () { openComplaintDetail(Number(btn.dataset.cmq), function () { load(true); }); };
         });
       }
 
@@ -5290,6 +5507,305 @@
     };
   }
 
+  async function openPurchaseFormModal(vendorsArg, existingBill, onSaved) {
+    try {
+      var [ov, venRes] = await Promise.all([
+        Api.get('/api/v1/inventory/overview'),
+        vendorsArg ? Promise.resolve({ items: vendorsArg }) : Api.get('/api/v1/vendors')
+      ]);
+      var vendors = Api.itemsOf(venRes).items;
+      var products = ov.products || [];
+      var ranges = ov.ranges || [];
+      var models = ov.models || [];
+      var spareParts = ov.spare_parts || [];
+      var isEdit = Boolean(existingBill && existingBill.id);
+      var activeVendors = vendors.filter(function (v) { return v.active || (isEdit && Number(v.id) === Number(existingBill.vendor_id)); });
+      var firstProd = products[0] || null;
+      var firstRange = firstProd ? ranges.find(function (r) { return r.product_id === firstProd.id; }) : null;
+      var firstModel = firstRange ? models.find(function (m) { return m.range_id === firstRange.id; }) : (models[0] || null);
+      var firstPart = firstModel ? spareParts.find(function (pt) { return pt.model_id === firstModel.id; }) : (spareParts[0] || null);
+
+      function inferProductId(it) {
+        if (it.product_id) return Number(it.product_id);
+        var mod = it.model_id ? models.find(function (m) { return m.id === Number(it.model_id); }) : null;
+        return mod ? mod.product_id : (firstProd ? firstProd.id : null);
+      }
+      function inferRangeId(it) {
+        if (it.range_id) return Number(it.range_id);
+        var mod = it.model_id ? models.find(function (m) { return m.id === Number(it.model_id); }) : null;
+        return mod ? mod.range_id : (firstRange ? firstRange.id : null);
+      }
+
+      var lines = isEdit && (existingBill.items || []).length
+        ? existingBill.items.map(function (it) {
+            return {
+              item_type: it.item_type || (it.part_id ? 'part' : 'finished_product'),
+              product_id: inferProductId(it),
+              range_id: inferRangeId(it),
+              model_id: it.model_id ? Number(it.model_id) : (firstModel ? firstModel.id : null),
+              part_id: it.part_id ? Number(it.part_id) : null,
+              qty: Number(it.qty || 1),
+              rate: Number(it.rate || 0),
+              gst_percent: Number(it.gst_percent != null ? it.gst_percent : 18),
+              generate_serial_batch: Boolean(it.batch_id),
+              mfg_date: existingBill.bill_date || new Date().toISOString().slice(0, 10)
+            };
+          })
+        : [{
+            item_type: firstPart ? 'part' : 'finished_product',
+            product_id: firstProd ? firstProd.id : null,
+            range_id: firstRange ? firstRange.id : null,
+            model_id: firstModel ? firstModel.id : null,
+            part_id: firstPart ? firstPart.id : null,
+            qty: 10,
+            rate: 250,
+            gst_percent: 18,
+            generate_serial_batch: false,
+            mfg_date: new Date().toISOString().slice(0, 10)
+          }];
+
+      var m = openModal(
+        isEdit ? ('Edit Purchase Bill — ' + existingBill.purchase_no) : 'New Purchase Bill (Spare Parts & Finished Units)',
+        '<div class="form-row cols-3">' +
+        '<div class="field"><label for="npb-v">Vendor / Supplier *</label><select id="npb-v">' +
+        (activeVendors.length ? activeVendors.map(function (v) {
+          var sel = isEdit && Number(v.id) === Number(existingBill.vendor_id) ? ' selected' : '';
+          return '<option value="' + v.id + '"' + sel + '>' + esc(v.name + (v.city ? ' (' + v.city + ')' : '')) + '</option>';
+        }).join('') : '<option value="">No active vendor — add one first</option>') +
+        '</select></div>' +
+        '<div class="field"><label for="npb-sbn">Supplier Bill / Slip No.</label><input id="npb-sbn" value="' + esc(isEdit ? (existingBill.supplier_bill_no || '') : '') + '" placeholder="e.g. ACW/26-27/114"></div>' +
+        '<div class="field"><label for="npb-date">Bill Date *</label><input id="npb-date" type="date" value="' + esc(isEdit ? existingBill.bill_date : new Date().toISOString().slice(0, 10)) + '"></div>' +
+        '</div>' +
+        '<div class="form-row cols-3">' +
+        '<div class="field"><label for="npb-gst">GST Treatment</label><select id="npb-gst">' +
+        '<option value="cgst_sgst"' + (isEdit && existingBill.gst_type === 'cgst_sgst' ? ' selected' : '') + '>CGST + SGST (Intra-State)</option>' +
+        '<option value="igst"' + (isEdit && existingBill.gst_type === 'igst' ? ' selected' : '') + '>IGST (Inter-State)</option>' +
+        '<option value="none"' + (isEdit && existingBill.gst_type === 'none' ? ' selected' : '') + '>No GST</option></select></div>' +
+        '<div class="field"><label for="npb-file">' + (isEdit ? 'Replace Bill Photo / PDF (Optional)' : 'Bill Photo / PDF (Optional)') + '</label><input id="npb-file" type="file" accept="image/*,.pdf"></div>' +
+        '<div class="field"><label for="npb-note">Notes</label><input id="npb-note" value="' + esc(isEdit ? (existingBill.notes || '') : '') + '" placeholder="Batch / inward remarks"></div>' +
+        '</div>' +
+        (isEdit ? '<div class="callout" style="margin-top:0;margin-bottom:10px">Editing updates Warehouse Stock &amp; Finished Stock safely. Existing serial batches matching the same model &amp; quantity are preserved; payments &amp; debit notes stay linked.</div>' : '') +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">' +
+        '<h4 style="margin:0">Bill Line Items (Product &rsaquo; Range &rsaquo; Model &rsaquo; Spare Part)</h4>' +
+        '<button type="button" class="btn secondary small" id="npb-add-line">+ Add Line Item</button>' +
+        '</div>' +
+        '<div id="npb-lines"></div>' +
+        '<div class="inv-totals-box" id="npb-totals"></div>' +
+        (isEdit ? '' : (
+          '<div class="card" style="background:#F8FAFC;margin-bottom:0">' +
+          '<h4 style="margin-bottom:8px">Initial Payment to Vendor (Optional — Leave 0 for Unpaid)</h4>' +
+          '<div class="form-row cols-3">' +
+          '<div class="field"><label for="npb-pamt">Amount Paid Now (Rs.)</label><input id="npb-pamt" type="number" step="0.01" min="0" value="0"></div>' +
+          '<div class="field"><label for="npb-pmode">Mode</label><select id="npb-pmode"><option value="NEFT">NEFT</option><option value="UPI">UPI</option><option value="RTGS">RTGS</option><option value="Bank Transfer">Bank Transfer</option><option value="Cheque">Cheque</option><option value="Cash">Cash</option></select></div>' +
+          '<div class="field"><label for="npb-pref">Transaction Ref No.</label><input id="npb-pref" placeholder="Optional Ref No."></div>' +
+          '</div></div>'
+        )) +
+        '<div class="modal-actions">' +
+        '<button type="button" class="btn secondary" id="npb-cancel">Cancel</button>' +
+        '<button type="button" class="btn" id="npb-save">' + (isEdit ? 'Save Bill Changes &amp; Sync Stock' : 'Save Purchase Bill &amp; Restock Warehouse') + '</button>' +
+        '</div>',
+        true
+      );
+
+      var linesEl = m.querySelector('#npb-lines');
+      var totalsEl = m.querySelector('#npb-totals');
+
+      function refreshTotals() {
+        var gstType = m.querySelector('#npb-gst').value;
+        var sub = 0, gst = 0;
+        lines.forEach(function (ln) {
+          var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
+          var pct = gstType === 'none' ? 0 : Number(ln.gst_percent || 0);
+          var gAmt = Math.round(((tax * pct) / 100) * 100) / 100;
+          sub += tax;
+          gst += gAmt;
+        });
+        sub = Math.round(sub * 100) / 100;
+        gst = Math.round(gst * 100) / 100;
+        var grand = Math.round((sub + gst) * 100) / 100;
+        var gstSubLbl = gstType === 'cgst_sgst'
+          ? ('CGST ' + fmtRs(gst / 2) + ' + SGST ' + fmtRs(gst / 2))
+          : (gstType === 'igst' ? ('IGST ' + fmtRs(gst)) : 'No GST');
+        totalsEl.innerHTML =
+          '<div class="tot-item"><div class="tot-lbl">Amount Before GST</div><div class="tot-val">' + fmtRs(sub) + '</div></div>' +
+          '<div class="tot-item"><div class="tot-lbl">GST Total</div><div class="tot-val">' + fmtRs(gst) + '</div><div class="small muted">' + esc(gstSubLbl) + '</div></div>' +
+          '<div class="tot-item"><div class="tot-lbl">Grand Total</div><div class="tot-val" style="color:var(--navy)">' + fmtRs(grand) + '</div></div>';
+      }
+
+      function renderLines() {
+        var gstType = m.querySelector('#npb-gst').value;
+        linesEl.innerHTML = lines.map(function (ln, idx) {
+          var pRanges = ranges.filter(function (r) { return r.product_id === Number(ln.product_id); });
+          if (!pRanges.some(function (r) { return r.id === Number(ln.range_id); })) {
+            ln.range_id = pRanges[0] ? pRanges[0].id : null;
+          }
+          var rModels = models.filter(function (mod) { return mod.range_id === Number(ln.range_id); });
+          if (!rModels.some(function (mod) { return mod.id === Number(ln.model_id); })) {
+            ln.model_id = rModels[0] ? rModels[0].id : null;
+          }
+          var mParts = spareParts.filter(function (pt) { return pt.model_id === Number(ln.model_id); });
+          if (ln.item_type === 'part' && !mParts.some(function (pt) { return pt.id === Number(ln.part_id); })) {
+            ln.part_id = mParts[0] ? mParts[0].id : null;
+          }
+          var selModelObj = models.find(function (mod) { return mod.id === Number(ln.model_id); });
+          var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
+          var pct = gstType === 'none' ? 0 : Number(ln.gst_percent || 0);
+          var lineTot = Math.round((tax + (tax * pct) / 100) * 100) / 100;
+
+          return '<div class="inv-line-card" data-lidx="' + idx + '">' +
+            '<div class="inv-line-head">' +
+            '<b>Line #' + (idx + 1) + '</b>' +
+            '<div style="display:flex;align-items:center;gap:10px">' +
+            '<span class="small strong">Item Total: ' + fmtRs(lineTot) + '</span>' +
+            (lines.length > 1 ? '<button type="button" class="btn danger small" data-rm-line="' + idx + '">Remove</button>' : '') +
+            '</div></div>' +
+            '<div class="inv-line-grid">' +
+            '<div class="field"><label>Item Type</label><select data-lf="item_type" data-idx="' + idx + '">' +
+            '<option value="part"' + (ln.item_type === 'part' ? ' selected' : '') + '>Spare Part</option>' +
+            '<option value="finished_product"' + (ln.item_type === 'finished_product' ? ' selected' : '') + '>Finished Product</option>' +
+            '</select></div>' +
+            '<div class="field"><label>Product</label><select data-lf="product_id" data-idx="' + idx + '">' +
+            products.map(function (p) { return '<option value="' + p.id + '"' + (Number(ln.product_id) === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
+            '</select></div>' +
+            '<div class="field"><label>Range</label><select data-lf="range_id" data-idx="' + idx + '">' +
+            (pRanges.length ? pRanges.map(function (r) { return '<option value="' + r.id + '"' + (Number(ln.range_id) === r.id ? ' selected' : '') + '>' + esc(r.name + ' (' + r.code + ')') + '</option>'; }).join('') : '<option value="">No ranges</option>') +
+            '</select></div>' +
+            '<div class="field"><label>Model</label><select data-lf="model_id" data-idx="' + idx + '">' +
+            (rModels.length ? rModels.map(function (mod) { return '<option value="' + mod.id + '"' + (Number(ln.model_id) === mod.id ? ' selected' : '') + '>' + esc(mod.name + ' (' + mod.code + ')') + '</option>'; }).join('') : '<option value="">No models</option>') +
+            '</select></div>' +
+            (ln.item_type === 'part'
+              ? '<div class="field span-6"><label>Spare Part (Adds to Warehouse Good Stock)</label><select data-lf="part_id" data-idx="' + idx + '">' +
+                (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + ' (WH Good: ' + pt.warehouse_good + ')') + '</option>'; }).join('') : '<option value="">No spare parts on this model</option>') +
+                '</select></div>'
+              : '<div class="field span-6"><label>Finished Units (' + esc(selModelObj ? ('Current On Hand: ' + (selModelObj.finished_good_qty || 0)) : '') + ')</label>' +
+                '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+                '<label class="checkbox-row" style="font-size:12.5px"><input type="checkbox" data-lf="generate_serial_batch" data-idx="' + idx + '"' + (ln.generate_serial_batch ? ' checked' : '') + '> <span>Auto-Generate Serial Batch</span></label>' +
+                (ln.generate_serial_batch ? '<input type="date" data-lf="mfg_date" data-idx="' + idx + '" value="' + esc(ln.mfg_date || new Date().toISOString().slice(0, 10)) + '" style="width:auto;padding:5px 8px">' : '') +
+                '</div></div>') +
+            '<div class="field span-2"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
+            '<div class="field span-2"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
+            '<div class="field span-2"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + (gstType === 'none' ? 0 : ln.gst_percent) + '"' + (gstType === 'none' ? ' disabled' : '') + '></div>' +
+            '</div></div>';
+        }).join('');
+
+        linesEl.querySelectorAll('[data-rm-line]').forEach(function (b) {
+          b.onclick = function () { lines.splice(Number(b.dataset.rmLine), 1); renderLines(); refreshTotals(); };
+        });
+        linesEl.querySelectorAll('select[data-lf], input[type="checkbox"][data-lf], input[type="date"][data-lf]').forEach(function (el) {
+          el.onchange = function () {
+            var i = Number(el.dataset.idx), f = el.dataset.lf;
+            if (el.type === 'checkbox') lines[i][f] = el.checked;
+            else if (f === 'product_id' || f === 'range_id' || f === 'model_id' || f === 'part_id') lines[i][f] = el.value ? Number(el.value) : null;
+            else lines[i][f] = el.value;
+            renderLines();
+            refreshTotals();
+          };
+        });
+        linesEl.querySelectorAll('input[type="number"][data-lf]').forEach(function (el) {
+          el.oninput = function () {
+            var i = Number(el.dataset.idx), f = el.dataset.lf;
+            lines[i][f] = Number(el.value || 0);
+            var card = el.closest('.inv-line-card');
+            var gstTypeNow = m.querySelector('#npb-gst').value;
+            var taxNow = Math.round((Number(lines[i].qty || 0) * Number(lines[i].rate || 0)) * 100) / 100;
+            var pctNow = gstTypeNow === 'none' ? 0 : Number(lines[i].gst_percent || 0);
+            var totNow = Math.round((taxNow + (taxNow * pctNow) / 100) * 100) / 100;
+            var lbl = card ? card.querySelector('.inv-line-head .strong') : null;
+            if (lbl) lbl.textContent = 'Item Total: ' + fmtRs(totNow);
+            refreshTotals();
+          };
+        });
+      }
+
+      m.querySelector('#npb-gst').onchange = function () { renderLines(); refreshTotals(); };
+      m.querySelector('#npb-add-line').onclick = function () {
+        lines.push({
+          item_type: 'part',
+          product_id: firstProd ? firstProd.id : null,
+          range_id: firstRange ? firstRange.id : null,
+          model_id: firstModel ? firstModel.id : null,
+          part_id: firstPart ? firstPart.id : null,
+          qty: 1,
+          rate: 100,
+          gst_percent: 18,
+          generate_serial_batch: false,
+          mfg_date: new Date().toISOString().slice(0, 10)
+        });
+        renderLines();
+        refreshTotals();
+      };
+      m.querySelector('#npb-cancel').onclick = closeModal;
+
+      renderLines();
+      refreshTotals();
+
+      m.querySelector('#npb-save').onclick = async function () {
+        var vId = m.querySelector('#npb-v').value;
+        if (!vId) { toast('Add and select a Vendor first', 'error'); return; }
+        for (var k = 0; k < lines.length; k++) {
+          if (lines[k].item_type === 'part' && !lines[k].part_id) {
+            toast('Line ' + (k + 1) + ': Select a valid Spare Part', 'error');
+            return;
+          }
+          if (lines[k].item_type === 'finished_product' && !lines[k].model_id) {
+            toast('Line ' + (k + 1) + ': Select a valid Model', 'error');
+            return;
+          }
+        }
+        var pAmtEl = m.querySelector('#npb-pamt');
+        var pAmt = pAmtEl ? Number(pAmtEl.value || 0) : 0;
+        var payload = {
+          vendor_id: Number(vId),
+          supplier_bill_no: m.querySelector('#npb-sbn').value.trim() || null,
+          bill_date: m.querySelector('#npb-date').value,
+          gst_type: m.querySelector('#npb-gst').value,
+          notes: m.querySelector('#npb-note').value.trim() || null,
+          items: lines.map(function (ln) {
+            return {
+              item_type: ln.item_type,
+              product_id: ln.product_id,
+              range_id: ln.range_id,
+              model_id: ln.model_id,
+              part_id: ln.item_type === 'part' ? ln.part_id : null,
+              qty: Number(ln.qty),
+              rate: Number(ln.rate),
+              gst_percent: Number(ln.gst_percent),
+              generate_serial_batch: ln.item_type === 'finished_product' ? Boolean(ln.generate_serial_batch) : false,
+              mfg_date: ln.mfg_date
+            };
+          })
+        };
+        if (!isEdit && pAmt > 0) {
+          payload.initial_payment = {
+            amount: pAmt,
+            mode: m.querySelector('#npb-pmode').value,
+            reference_id: m.querySelector('#npb-pref').value.trim() || null,
+            paid_at: m.querySelector('#npb-date').value
+          };
+        }
+        var fileInput = m.querySelector('#npb-file');
+        try {
+          var res;
+          if (fileInput && fileInput.files && fileInput.files[0]) {
+            var fd = new FormData();
+            fd.append('payload', JSON.stringify(payload));
+            fd.append('attachment', fileInput.files[0]);
+            res = isEdit ? await Api.put('/api/v1/purchases/' + existingBill.id, fd) : await Api.post('/api/v1/purchases', fd);
+          } else {
+            res = isEdit ? await Api.put('/api/v1/purchases/' + existingBill.id, payload) : await Api.post('/api/v1/purchases', payload);
+          }
+          var batchInfo = (res.generated_batches && res.generated_batches.length)
+            ? (' · Batches: ' + res.generated_batches.map(function (b) { return b.batch_no; }).join(', '))
+            : '';
+          var pNo = (res.purchase ? res.purchase.purchase_no : res.purchase_no) || (existingBill && existingBill.purchase_no) || '';
+          toast('Purchase Bill ' + pNo + (isEdit ? ' updated & stock synced' : ' saved & stocked') + batchInfo, 'success');
+          closeModal();
+          if (onSaved) onSaved(res);
+        } catch (e) { toast(e.message, 'error'); }
+      };
+    } catch (e) { toast(e.message || 'Unable to prepare purchase bill form', 'error'); }
+  }
+
   async function openPurchaseDetailModal(id, onUpdated) {
     try {
       var bill = await Api.get('/api/v1/purchases/' + id);
@@ -5327,8 +5843,10 @@
       var m = openModal('Purchase Bill — ' + bill.purchase_no,
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">' +
         '<div>' + payBadge(bill.payment_status) + ' <span class="small muted">Bill Date: ' + esc(bill.bill_date) + (bill.supplier_bill_no ? ' · Supplier Bill: <b class="mono">' + esc(bill.supplier_bill_no) + '</b>' : '') + '</span></div>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        '<button type="button" class="btn small" id="pb-edit">Edit Bill</button>' +
         '<button type="button" class="btn secondary small" id="pb-pdf">Download Purchase Bill PDF</button>' +
-        '</div>' +
+        '</div></div>' +
         '<dl class="kv mb">' +
         '<dt>Vendor</dt><dd><b>' + esc(bill.vendor_name) + '</b>' + (bill.vendor_gstin ? ' · GSTIN <span class="mono">' + esc(bill.vendor_gstin) + '</span>' : '') + '</dd>' +
         '<dt>Contact &amp; Address</dt><dd>' + esc([bill.vendor_mobile, bill.vendor_city, bill.vendor_address].filter(Boolean).join(' · ') || '—') + '</dd>' +
@@ -5345,6 +5863,12 @@
         true
       );
 
+      m.querySelector('#pb-edit').onclick = function () {
+        openPurchaseFormModal(null, bill, function () {
+          if (onUpdated) onUpdated();
+          openPurchaseDetailModal(bill.id, onUpdated);
+        });
+      };
       m.querySelector('#pb-pdf').onclick = function () {
         Api.download('/api/v1/purchases/' + bill.id + '/pdf', null, bill.purchase_no + '.pdf')
           .then(function () { toast('Purchase Bill PDF downloaded', 'success'); })
@@ -5368,6 +5892,378 @@
         };
       }
     } catch (e) { toast(e.message || 'Unable to load purchase bill', 'error'); }
+  }
+
+  async function openSalesFormModal(existingInvoice, onSaved) {
+    try {
+      var [ov, dRes, cRes] = await Promise.all([
+        Api.get('/api/v1/inventory/overview'),
+        Api.get('/api/v1/dealers'),
+        Api.get('/api/v1/centres')
+      ]);
+      var allDealers = Api.itemsOf(dRes).items;
+      var allCentres = Api.itemsOf(cRes).items;
+      var isEdit = Boolean(existingInvoice && existingInvoice.id);
+      var dealers = allDealers.filter(function (d) { return d.active !== false || (isEdit && Number(d.id) === Number(existingInvoice.dealer_id)); });
+      var centres = allCentres.filter(function (c) { return c.active !== false || (isEdit && Number(c.id) === Number(existingInvoice.centre_id)); });
+      var products = ov.products || [];
+      var ranges = ov.ranges || [];
+      var models = ov.models || [];
+      var spareParts = ov.spare_parts || [];
+      var firstProd = products[0] || null;
+      var firstRange = firstProd ? ranges.find(function (r) { return r.product_id === firstProd.id; }) : null;
+      var firstModel = firstRange ? models.find(function (mod) { return mod.range_id === firstRange.id; }) : (models[0] || null);
+      var firstPart = firstModel ? spareParts.find(function (pt) { return pt.model_id === firstModel.id; }) : (spareParts[0] || null);
+
+      function inferProductId(it) {
+        if (it.product_id) return Number(it.product_id);
+        var mod = it.model_id ? models.find(function (x) { return x.id === Number(it.model_id); }) : null;
+        return mod ? mod.product_id : (firstProd ? firstProd.id : null);
+      }
+      function inferRangeId(it) {
+        if (it.range_id) return Number(it.range_id);
+        var mod = it.model_id ? models.find(function (x) { return x.id === Number(it.model_id); }) : null;
+        return mod ? mod.range_id : (firstRange ? firstRange.id : null);
+      }
+
+      var batchCache = {};
+      var lines = isEdit && (existingInvoice.items || []).length
+        ? existingInvoice.items.map(function (it) {
+            return {
+              item_type: it.item_type || (it.part_id ? 'part' : 'finished_product'),
+              product_id: inferProductId(it),
+              range_id: inferRangeId(it),
+              model_id: it.model_id ? Number(it.model_id) : (firstModel ? firstModel.id : null),
+              part_id: it.part_id ? Number(it.part_id) : null,
+              batch_id: it.batch_id ? Number(it.batch_id) : null,
+              credit_centre_stock: it.credit_centre_stock !== false,
+              qty: Number(it.qty || 1),
+              rate: Number(it.rate || 0),
+              gst_percent: Number(it.gst_percent != null ? it.gst_percent : 18)
+            };
+          })
+        : [{
+            item_type: 'finished_product',
+            product_id: firstProd ? firstProd.id : null,
+            range_id: firstRange ? firstRange.id : null,
+            model_id: firstModel ? firstModel.id : null,
+            part_id: firstPart ? firstPart.id : null,
+            batch_id: null,
+            credit_centre_stock: true,
+            qty: 2,
+            rate: 2200,
+            gst_percent: 18
+          }];
+
+      var initBt = isEdit ? (existingInvoice.buyer_type || 'dealer') : 'dealer';
+      var initGst = isEdit ? (existingInvoice.gst_type || 'cgst_sgst') : 'cgst_sgst';
+      var m = openModal(
+        isEdit ? ('Edit Sales Invoice — ' + existingInvoice.invoice_no) : 'New Sales Invoice (Dealers / Service Centres / Direct Buyers)',
+        '<div class="form-row cols-3">' +
+        '<div class="field"><label for="nsi-bt">Buyer Type *</label><select id="nsi-bt">' +
+        '<option value="dealer"' + (initBt === 'dealer' ? ' selected' : '') + '>Dealer / Distributor</option>' +
+        '<option value="centre"' + (initBt === 'centre' ? ' selected' : '') + '>Service Centre</option>' +
+        '<option value="direct"' + (initBt === 'direct' ? ' selected' : '') + '>Direct Customer / Counter Sale</option>' +
+        '</select></div>' +
+        '<div class="field" id="nsi-party-wrap"></div>' +
+        '<div class="field"><label for="nsi-date">Invoice Date *</label><input id="nsi-date" type="date" value="' + esc(isEdit ? (existingInvoice.invoice_date || new Date().toISOString().slice(0, 10)) : new Date().toISOString().slice(0, 10)) + '"></div>' +
+        '</div>' +
+        '<div class="form-row cols-3">' +
+        '<div class="field"><label for="nsi-gst">GST Treatment</label><select id="nsi-gst">' +
+        '<option value="cgst_sgst"' + (initGst === 'cgst_sgst' ? ' selected' : '') + '>CGST + SGST (Intra-State)</option>' +
+        '<option value="igst"' + (initGst === 'igst' ? ' selected' : '') + '>IGST (Inter-State)</option>' +
+        '<option value="none"' + (initGst === 'none' ? ' selected' : '') + '>No GST</option></select></div>' +
+        '<div class="field"><label for="nsi-gstin">Buyer GSTIN (Optional)</label><input id="nsi-gstin" maxlength="15" value="' + esc(isEdit ? (existingInvoice.buyer_gstin || '') : '') + '" placeholder="27AABCD1234E1Z2" style="text-transform:uppercase"></div>' +
+        '<div class="field"><label for="nsi-mob">Buyer Mobile (Optional)</label><input id="nsi-mob" type="tel" value="' + esc(isEdit ? (existingInvoice.buyer_mobile || '') : '') + '" placeholder="Auto-filled for Dealer/Centre"></div>' +
+        '</div>' +
+        '<div class="form-row">' +
+        '<div class="field"><label for="nsi-addr">Billing / Dispatch Address</label><input id="nsi-addr" value="' + esc(isEdit ? (existingInvoice.buyer_address || '') : '') + '" placeholder="Auto-filled for Dealer/Centre or enter manually"></div>' +
+        '<div class="field"><label for="nsi-note">Notes / Transport Ref</label><input id="nsi-note" value="' + esc(isEdit ? (existingInvoice.notes || '') : '') + '" placeholder="Dispatch / LR / Warranty batch remarks"></div>' +
+        '</div>' +
+        (isEdit ? '<div class="callout" style="margin-top:0;margin-bottom:10px">Editing updates Warehouse Stock, Centre Stock, Finished Stock &amp; Serial Dispatch safely. Existing payment receipts stay linked.</div>' : '') +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">' +
+        '<h4 style="margin:0">Invoice Line Items &amp; Serial Batch Attachment</h4>' +
+        '<button type="button" class="btn secondary small" id="nsi-add-line">+ Add Line Item</button>' +
+        '</div>' +
+        '<div id="nsi-lines"></div>' +
+        '<div class="inv-totals-box" id="nsi-totals"></div>' +
+        (isEdit ? '' : (
+          '<div class="card" style="background:#F8FAFC;margin-bottom:0">' +
+          '<h4 style="margin-bottom:8px">Initial Receipt Collected Now (Optional — Leave 0 for Credit/Unpaid)</h4>' +
+          '<div class="form-row cols-3">' +
+          '<div class="field"><label for="nsi-pamt">Amount Received (Rs.)</label><input id="nsi-pamt" type="number" step="0.01" min="0" value="0"></div>' +
+          '<div class="field"><label for="nsi-pmode">Mode</label><select id="nsi-pmode"><option value="NEFT">NEFT</option><option value="UPI">UPI</option><option value="RTGS">RTGS</option><option value="Bank Transfer">Bank Transfer</option><option value="Cheque">Cheque</option><option value="Cash">Cash</option></select></div>' +
+          '<div class="field"><label for="nsi-pref">Transaction Ref No.</label><input id="nsi-pref" placeholder="Optional Ref No."></div>' +
+          '</div></div>'
+        )) +
+        '<div class="modal-actions">' +
+        '<button type="button" class="btn secondary" id="nsi-cancel">Cancel</button>' +
+        '<button type="button" class="btn" id="nsi-save">' + (isEdit ? 'Save Invoice Changes &amp; Sync Stock' : 'Create Sales Invoice') + '</button>' +
+        '</div>',
+        true
+      );
+
+      var btEl = m.querySelector('#nsi-bt');
+      var partyWrap = m.querySelector('#nsi-party-wrap');
+      var linesEl = m.querySelector('#nsi-lines');
+      var totalsEl = m.querySelector('#nsi-totals');
+
+      function renderPartyField() {
+        var bt = btEl.value;
+        if (bt === 'dealer') {
+          var selDid = isEdit && existingInvoice.dealer_id ? Number(existingInvoice.dealer_id) : null;
+          partyWrap.innerHTML = '<label for="nsi-did">Select Dealer *</label><select id="nsi-did">' +
+            (dealers.length ? dealers.map(function (d) {
+              var sel = selDid === d.id ? ' selected' : '';
+              return '<option value="' + d.id + '"' + sel + '>' + esc(d.name + (d.city ? ' (' + d.city + ')' : '')) + '</option>';
+            }).join('') : '<option value="">No dealers found</option>') +
+            '</select>';
+        } else if (bt === 'centre') {
+          var selCid = isEdit && existingInvoice.centre_id ? Number(existingInvoice.centre_id) : null;
+          partyWrap.innerHTML = '<label for="nsi-cid">Select Service Centre *</label><select id="nsi-cid">' +
+            (centres.length ? centres.map(function (c) {
+              var sel = selCid === c.id ? ' selected' : '';
+              return '<option value="' + c.id + '"' + sel + '>' + esc(c.name + (c.city ? ' (' + c.city + ')' : '')) + '</option>';
+            }).join('') : '<option value="">No centres found</option>') +
+            '</select>';
+        } else {
+          var initBname = isEdit && existingInvoice.buyer_type === 'direct' ? (existingInvoice.buyer_name || '') : '';
+          partyWrap.innerHTML = '<label for="nsi-bname">Direct Buyer Name *</label><input id="nsi-bname" value="' + esc(initBname) + '" placeholder="Customer / Retail Firm Name">';
+        }
+      }
+
+      async function loadBatchesForModel(modelId) {
+        if (!modelId) return [];
+        if (batchCache[modelId]) return batchCache[modelId];
+        try {
+          var res = await Api.get('/api/v1/sales/serial-batches/' + modelId);
+          batchCache[modelId] = res.batches || [];
+        } catch (e) { batchCache[modelId] = []; }
+        return batchCache[modelId];
+      }
+
+      function refreshTotals() {
+        var gstType = m.querySelector('#nsi-gst').value;
+        var sub = 0, gst = 0;
+        lines.forEach(function (ln) {
+          var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
+          var pct = gstType === 'none' ? 0 : Number(ln.gst_percent || 0);
+          var gAmt = Math.round(((tax * pct) / 100) * 100) / 100;
+          sub += tax;
+          gst += gAmt;
+        });
+        sub = Math.round(sub * 100) / 100;
+        gst = Math.round(gst * 100) / 100;
+        var grand = Math.round((sub + gst) * 100) / 100;
+        var gstSubLbl = gstType === 'cgst_sgst'
+          ? ('CGST ' + fmtRs(gst / 2) + ' + SGST ' + fmtRs(gst / 2))
+          : (gstType === 'igst' ? ('IGST ' + fmtRs(gst)) : 'No GST');
+        totalsEl.innerHTML =
+          '<div class="tot-item"><div class="tot-lbl">Amount Before GST</div><div class="tot-val">' + fmtRs(sub) + '</div></div>' +
+          '<div class="tot-item"><div class="tot-lbl">GST Total</div><div class="tot-val">' + fmtRs(gst) + '</div><div class="small muted">' + esc(gstSubLbl) + '</div></div>' +
+          '<div class="tot-item"><div class="tot-lbl">Invoice Grand Total</div><div class="tot-val" style="color:var(--navy)">' + fmtRs(grand) + '</div></div>';
+      }
+
+      async function renderLines() {
+        var gstType = m.querySelector('#nsi-gst').value;
+        var bt = btEl.value;
+        var neededModels = Array.from(new Set(lines.filter(function (ln) { return ln.item_type === 'finished_product' && ln.model_id; }).map(function (ln) { return ln.model_id; })));
+        await Promise.all(neededModels.map(loadBatchesForModel));
+
+        linesEl.innerHTML = lines.map(function (ln, idx) {
+          var pRanges = ranges.filter(function (r) { return r.product_id === Number(ln.product_id); });
+          if (!pRanges.some(function (r) { return r.id === Number(ln.range_id); })) {
+            ln.range_id = pRanges[0] ? pRanges[0].id : null;
+          }
+          var rModels = models.filter(function (mod) { return mod.range_id === Number(ln.range_id); });
+          if (!rModels.some(function (mod) { return mod.id === Number(ln.model_id); })) {
+            ln.model_id = rModels[0] ? rModels[0].id : null;
+          }
+          var mParts = spareParts.filter(function (pt) { return pt.model_id === Number(ln.model_id); });
+          if (ln.item_type === 'part' && !mParts.some(function (pt) { return pt.id === Number(ln.part_id); })) {
+            ln.part_id = mParts[0] ? mParts[0].id : null;
+          }
+          var selModelObj = models.find(function (mod) { return mod.id === Number(ln.model_id); });
+          var modelBatches = (ln.model_id && batchCache[ln.model_id]) ? batchCache[ln.model_id] : [];
+          var availBatches = modelBatches.filter(function (b) {
+            return b.available_count > 0 || (isEdit && Number(ln.batch_id) === b.id);
+          });
+          var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
+          var pct = gstType === 'none' ? 0 : Number(ln.gst_percent || 0);
+          var lineTot = Math.round((tax + (tax * pct) / 100) * 100) / 100;
+
+          return '<div class="inv-line-card" data-lidx="' + idx + '">' +
+            '<div class="inv-line-head">' +
+            '<b>Line #' + (idx + 1) + '</b>' +
+            '<div style="display:flex;align-items:center;gap:10px">' +
+            '<span class="small strong">Item Total: ' + fmtRs(lineTot) + '</span>' +
+            (lines.length > 1 ? '<button type="button" class="btn danger small" data-rm-line="' + idx + '">Remove</button>' : '') +
+            '</div></div>' +
+            '<div class="inv-line-grid">' +
+            '<div class="field"><label>Item Type</label><select data-lf="item_type" data-idx="' + idx + '">' +
+            '<option value="finished_product"' + (ln.item_type === 'finished_product' ? ' selected' : '') + '>Finished Product</option>' +
+            '<option value="part"' + (ln.item_type === 'part' ? ' selected' : '') + '>Spare Part</option>' +
+            '</select></div>' +
+            '<div class="field"><label>Product</label><select data-lf="product_id" data-idx="' + idx + '">' +
+            products.map(function (p) { return '<option value="' + p.id + '"' + (Number(ln.product_id) === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
+            '</select></div>' +
+            '<div class="field"><label>Range</label><select data-lf="range_id" data-idx="' + idx + '">' +
+            (pRanges.length ? pRanges.map(function (r) { return '<option value="' + r.id + '"' + (Number(ln.range_id) === r.id ? ' selected' : '') + '>' + esc(r.name + ' (' + r.code + ')') + '</option>'; }).join('') : '<option value="">No ranges</option>') +
+            '</select></div>' +
+            '<div class="field"><label>Model' + (selModelObj && ln.item_type === 'finished_product' ? (' (On Hand: ' + (selModelObj.finished_good_qty || 0) + ')') : '') + '</label><select data-lf="model_id" data-idx="' + idx + '">' +
+            (rModels.length ? rModels.map(function (mod) { return '<option value="' + mod.id + '"' + (Number(ln.model_id) === mod.id ? ' selected' : '') + '>' + esc(mod.name + ' (' + mod.code + ')') + '</option>'; }).join('') : '<option value="">No models</option>') +
+            '</select></div>' +
+            (ln.item_type === 'part'
+              ? '<div class="field span-6"><label>Spare Part (Deducts Warehouse Good)</label><select data-lf="part_id" data-idx="' + idx + '">' +
+                (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + ' (Warehouse Good: ' + pt.warehouse_good + ')') + '</option>'; }).join('') : '<option value="">No spare parts on this model</option>') +
+                '</select>' +
+                (bt === 'centre' ? '<label class="checkbox-row" style="margin-top:6px;font-size:12.5px"><input type="checkbox" data-lf="credit_centre_stock" data-idx="' + idx + '"' + (ln.credit_centre_stock !== false ? ' checked' : '') + '> <span>Credit purchased parts to Service Centre Good Stock</span></label>' : '') +
+                '</div>'
+              : '<div class="field span-6"><label>Attach Serial Batch (' + (bt === 'dealer' ? 'Dealer Dispatch Trace' : 'Optional') + ')</label><select data-lf="batch_id" data-idx="' + idx + '">' +
+                '<option value="">No Batch Attached (Count Only)</option>' +
+                availBatches.map(function (b) {
+                  var lbl = b.batch_no + ' — ' + b.available_count + ' avail' + (b.available_range ? ' (' + b.available_range + ')' : '');
+                  return '<option value="' + b.id + '"' + (Number(ln.batch_id) === b.id ? ' selected' : '') + '>' + esc(lbl) + '</option>';
+                }).join('') +
+                '</select></div>') +
+            '<div class="field span-2"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
+            '<div class="field span-2"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
+            '<div class="field span-2"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + (gstType === 'none' ? 0 : ln.gst_percent) + '"' + (gstType === 'none' ? ' disabled' : '') + '></div>' +
+            '</div></div>';
+        }).join('');
+
+        linesEl.querySelectorAll('[data-rm-line]').forEach(function (b) {
+          b.onclick = function () { lines.splice(Number(b.dataset.rmLine), 1); renderLines(); refreshTotals(); };
+        });
+        linesEl.querySelectorAll('select[data-lf], input[type="checkbox"][data-lf]').forEach(function (el) {
+          el.onchange = function () {
+            var i = Number(el.dataset.idx), f = el.dataset.lf;
+            if (el.type === 'checkbox') lines[i][f] = el.checked;
+            else if (f === 'product_id' || f === 'range_id' || f === 'model_id' || f === 'part_id' || f === 'batch_id') {
+              lines[i][f] = el.value ? Number(el.value) : null;
+              if (f === 'product_id' || f === 'range_id' || f === 'model_id') lines[i].batch_id = null;
+            } else {
+              lines[i][f] = el.value;
+            }
+            renderLines();
+            refreshTotals();
+          };
+        });
+        linesEl.querySelectorAll('input[type="number"][data-lf]').forEach(function (el) {
+          el.oninput = function () {
+            var i = Number(el.dataset.idx), f = el.dataset.lf;
+            lines[i][f] = Number(el.value || 0);
+            var card = el.closest('.inv-line-card');
+            var gstTypeNow = m.querySelector('#nsi-gst').value;
+            var taxNow = Math.round((Number(lines[i].qty || 0) * Number(lines[i].rate || 0)) * 100) / 100;
+            var pctNow = gstTypeNow === 'none' ? 0 : Number(lines[i].gst_percent || 0);
+            var totNow = Math.round((taxNow + (taxNow * pctNow) / 100) * 100) / 100;
+            var lbl = card ? card.querySelector('.inv-line-head .strong') : null;
+            if (lbl) lbl.textContent = 'Item Total: ' + fmtRs(totNow);
+            refreshTotals();
+          };
+        });
+      }
+
+      btEl.onchange = function () {
+        renderPartyField();
+        if (!isEdit && btEl.value === 'centre' && lines.length === 1 && lines[0].item_type === 'finished_product' && firstPart) {
+          lines[0].item_type = 'part';
+          lines[0].rate = 450;
+        }
+        renderLines();
+        refreshTotals();
+      };
+      m.querySelector('#nsi-gst').onchange = function () { renderLines(); refreshTotals(); };
+      m.querySelector('#nsi-add-line').onclick = function () {
+        lines.push({
+          item_type: btEl.value === 'centre' ? 'part' : 'finished_product',
+          product_id: firstProd ? firstProd.id : null,
+          range_id: firstRange ? firstRange.id : null,
+          model_id: firstModel ? firstModel.id : null,
+          part_id: firstPart ? firstPart.id : null,
+          batch_id: null,
+          credit_centre_stock: true,
+          qty: 1,
+          rate: 500,
+          gst_percent: 18
+        });
+        renderLines();
+        refreshTotals();
+      };
+      m.querySelector('#nsi-cancel').onclick = closeModal;
+
+      renderPartyField();
+      renderLines();
+      refreshTotals();
+
+      m.querySelector('#nsi-save').onclick = async function () {
+        var bt = btEl.value;
+        var dealerId = bt === 'dealer' ? (m.querySelector('#nsi-did') && m.querySelector('#nsi-did').value) : null;
+        var centreId = bt === 'centre' ? (m.querySelector('#nsi-cid') && m.querySelector('#nsi-cid').value) : null;
+        var buyerName = bt === 'direct' ? (m.querySelector('#nsi-bname') && m.querySelector('#nsi-bname').value.trim()) : null;
+        if (bt === 'dealer' && !dealerId) { toast('Select a Dealer', 'error'); return; }
+        if (bt === 'centre' && !centreId) { toast('Select a Service Centre', 'error'); return; }
+        if (bt === 'direct' && !buyerName) { toast('Enter Direct Buyer Name', 'error'); return; }
+
+        for (var k = 0; k < lines.length; k++) {
+          if (lines[k].item_type === 'part' && !lines[k].part_id) {
+            toast('Line ' + (k + 1) + ': Select a valid Spare Part', 'error');
+            return;
+          }
+          if (lines[k].item_type === 'finished_product' && !lines[k].model_id) {
+            toast('Line ' + (k + 1) + ': Select a valid Model', 'error');
+            return;
+          }
+        }
+
+        var pAmtEl = m.querySelector('#nsi-pamt');
+        var pAmt = pAmtEl ? Number(pAmtEl.value || 0) : 0;
+        var payload = {
+          buyer_type: bt,
+          dealer_id: dealerId ? Number(dealerId) : null,
+          centre_id: centreId ? Number(centreId) : null,
+          buyer_name: buyerName || null,
+          buyer_mobile: m.querySelector('#nsi-mob').value.trim() || null,
+          buyer_gstin: m.querySelector('#nsi-gstin').value.trim().toUpperCase() || null,
+          buyer_address: m.querySelector('#nsi-addr').value.trim() || null,
+          invoice_date: m.querySelector('#nsi-date').value,
+          gst_type: m.querySelector('#nsi-gst').value,
+          notes: m.querySelector('#nsi-note').value.trim() || null,
+          items: lines.map(function (ln) {
+            return {
+              item_type: ln.item_type,
+              product_id: ln.product_id,
+              range_id: ln.range_id,
+              model_id: ln.model_id,
+              part_id: ln.item_type === 'part' ? ln.part_id : null,
+              batch_id: ln.item_type === 'finished_product' && ln.batch_id ? Number(ln.batch_id) : null,
+              credit_centre_stock: bt === 'centre' && ln.item_type === 'part' ? (ln.credit_centre_stock !== false) : false,
+              qty: Number(ln.qty),
+              rate: Number(ln.rate),
+              gst_percent: Number(ln.gst_percent)
+            };
+          })
+        };
+        if (!isEdit && pAmt > 0) {
+          payload.initial_payment = {
+            amount: pAmt,
+            mode: m.querySelector('#nsi-pmode').value,
+            reference_id: m.querySelector('#nsi-pref').value.trim() || null,
+            paid_at: m.querySelector('#nsi-date').value
+          };
+        }
+
+        try {
+          var res = isEdit
+            ? await Api.put('/api/v1/sales/' + existingInvoice.id, payload)
+            : await Api.post('/api/v1/sales', payload);
+          toast('Sales Invoice ' + res.invoice_no + (isEdit ? ' updated & stock synced' : ' created'), 'success');
+          closeModal();
+          if (onSaved) onSaved(res);
+        } catch (e) { toast(e.message, 'error'); }
+      };
+    } catch (e) { toast(e.message || 'Unable to prepare sales invoice form', 'error'); }
   }
 
   async function openSalesDetailModal(id, options) {
@@ -5419,8 +6315,10 @@
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">' +
         '<div>' + payBadge(inv.payment_status) + ' ' + badge(inv.buyer_type === 'centre' ? 'Service Centre' : inv.buyer_type === 'dealer' ? 'Dealer' : 'Direct Buyer', 'grey') +
         ' <span class="small muted">Date: ' + esc(inv.invoice_date) + '</span></div>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        (!readOnly ? '<button type="button" class="btn small" id="si-edit">Edit Invoice</button>' : '') +
         '<button type="button" class="btn secondary small" id="si-pdf">Download Tax Invoice PDF</button>' +
-        '</div>' +
+        '</div></div>' +
         '<dl class="kv mb">' +
         '<dt>Billed To</dt><dd><b>' + esc(inv.buyer_name) + '</b>' + (inv.buyer_gstin ? ' · GSTIN <span class="mono">' + esc(inv.buyer_gstin) + '</span>' : '') + '</dd>' +
         '<dt>Contact &amp; Address</dt><dd>' + esc([inv.buyer_mobile, inv.buyer_address].filter(Boolean).join(' · ') || '—') + '</dd>' +
@@ -5436,6 +6334,15 @@
         true
       );
 
+      var siEditBtn = m.querySelector('#si-edit');
+      if (siEditBtn) {
+        siEditBtn.onclick = function () {
+          openSalesFormModal(inv, function () {
+            if (opts.onUpdated) opts.onUpdated();
+            openSalesDetailModal(inv.id, opts);
+          });
+        };
+      }
       m.querySelector('#si-pdf').onclick = function () {
         Api.download('/api/v1/sales/' + inv.id + '/pdf', null, inv.invoice_no + '.pdf')
           .then(function () { toast('Tax Invoice PDF downloaded', 'success'); })
@@ -5463,9 +6370,16 @@
 
   function noteStatusBadge(st) {
     if (st === 'cancelled') return badge('Cancelled', 'grey');
+    if (st === 'rejected') return badge('Rejected', 'red');
+    if (st === 'pending_approval') return badge('Pending Approval', 'amber');
     if (st === 'applied') return badge('Applied', 'blue');
     if (st === 'settled') return badge('Settled', 'blue');
     return badge('Issued', 'green');
+  }
+  function stockConditionBadge(cond) {
+    return cond === 'good'
+      ? badge('Good Stock', 'green')
+      : badge('Defective Stock', 'amber');
   }
 
   async function openDebitNoteDetailModal(id, onUpdated) {
@@ -5477,6 +6391,7 @@
           : (esc(it.model_name || 'Finished Unit'));
         return '<tr><td class="tnum">' + (idx + 1) + '</td>' +
           '<td>' + badge(it.item_type === 'part' ? 'Spare Part' : 'Finished Unit', it.item_type === 'part' ? 'grey' : 'navy') + '</td>' +
+          '<td>' + stockConditionBadge(it.stock_condition || dn.stock_condition) + '</td>' +
           '<td>' + title + '</td>' +
           '<td class="tnum">' + it.qty + '</td>' +
           '<td class="tnum">' + fmtRs(it.rate) + '</td>' +
@@ -5484,24 +6399,30 @@
           '<td class="tnum strong">' + fmtRs(it.line_total) + '</td></tr>';
       }).join('');
 
+      var editBtnHtml = dn.status !== 'cancelled'
+        ? '<button type="button" class="btn small" id="dn-edit-act">Edit Debit Note</button>'
+        : '';
       var cancelBtnHtml = dn.status !== 'cancelled'
         ? '<button type="button" class="btn danger small" id="dn-cancel-act">Cancel Debit Note</button>'
         : '';
 
       var m = openModal('Debit Note — ' + dn.dn_no,
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">' +
-        '<div>' + noteStatusBadge(dn.status) + ' <span class="small muted">Date: ' + esc(dn.dn_date) + (dn.purchase_id ? ' · Adjusted against Purchase Bill ID #' + dn.purchase_id : '') + '</span></div>' +
-        '<div style="display:flex;gap:6px">' +
+        '<div>' + noteStatusBadge(dn.status) + ' ' + stockConditionBadge(dn.stock_condition) +
+        ' <span class="small muted">Date: ' + esc(dn.dn_date) + (dn.purchase_no ? ' · Bill: <b class="mono">' + esc(dn.purchase_no) + '</b>' : (dn.purchase_id ? ' · Bill #' + dn.purchase_id : '')) + '</span></div>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        editBtnHtml +
         '<button type="button" class="btn secondary small" id="dn-pdf-act">Download PDF</button>' +
         cancelBtnHtml +
         '</div></div>' +
         '<dl class="kv mb">' +
         '<dt>Vendor / Supplier</dt><dd><b>' + esc(dn.vendor_name || '—') + '</b>' + (dn.vendor_city ? ' · ' + esc(dn.vendor_city) : '') + (dn.vendor_mobile ? ' · ' + esc(dn.vendor_mobile) : '') + '</dd>' +
+        '<dt>Stock Impact</dt><dd>' + (dn.stock_condition === 'good' ? 'Deducts from <b>Warehouse Good Stock</b>' : 'Deducts from <b>Warehouse Defective / Damaged Store</b>') + '</dd>' +
         '<dt>Reason for Return / Adjustment</dt><dd><b>' + esc(dn.reason) + '</b></dd>' +
         (dn.notes ? '<dt>Remarks / Notes</dt><dd>' + esc(dn.notes) + '</dd>' : '') +
         '<dt>Created By</dt><dd>' + esc(dn.created_by || 'Owner') + ' <span class="small muted">(' + fmtDT(dn.created_at) + ')</span></dd>' +
         '</dl>' +
-        '<div class="table-wrap mb"><table><thead><tr><th>#</th><th>Type</th><th>Item / Model</th><th>Qty</th><th>Rate</th><th>GST</th><th>Item Total</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>' +
+        '<div class="table-wrap mb"><table><thead><tr><th>#</th><th>Type</th><th>Condition</th><th>Item / Model</th><th>Qty</th><th>Rate</th><th>GST</th><th>Item Total</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>' +
         '<div class="inv-totals-box">' +
         '<div class="tot-item"><div class="tot-lbl">Amount Before GST</div><div class="tot-val">' + fmtRs(dn.subtotal) + '</div></div>' +
         '<div class="tot-item"><div class="tot-lbl">GST Total</div><div class="tot-val">' + fmtRs(dn.gst_total) + '</div></div>' +
@@ -5510,6 +6431,15 @@
         true
       );
 
+      var editBtn = m.querySelector('#dn-edit-act');
+      if (editBtn) {
+        editBtn.onclick = function () {
+          openDebitNoteFormModal(null, function () {
+            if (onUpdated) onUpdated();
+            openDebitNoteDetailModal(dn.id, onUpdated);
+          }, dn);
+        };
+      }
       m.querySelector('#dn-pdf-act').onclick = function () {
         Api.download('/api/v1/debit-notes/' + dn.id + '/pdf', null, dn.dn_no + '.pdf')
           .then(function () { toast('Debit Note PDF downloaded', 'success'); })
@@ -5518,7 +6448,7 @@
       var cancelBtn = m.querySelector('#dn-cancel-act');
       if (cancelBtn) {
         cancelBtn.onclick = function () {
-          openConfirmModal('Cancel Debit Note ' + dn.dn_no, 'Warehouse damaged inventory and linked vendor bill balances will be restored. Continue?', 'Yes, Cancel Debit Note', async function () {
+          openConfirmModal('Cancel Debit Note ' + dn.dn_no, 'Warehouse inventory and linked vendor bill balances will be restored. Continue?', 'Yes, Cancel Debit Note', async function () {
             try {
               await Api.post('/api/v1/debit-notes/' + dn.id + '/cancel', {});
               toast('Debit Note ' + dn.dn_no + ' cancelled', 'success');
@@ -5531,18 +6461,21 @@
     } catch (e) { toast(e.message || 'Unable to load debit note', 'error'); }
   }
 
-  async function openNewDebitNoteModal(vendors, onSaved) {
+  async function openDebitNoteFormModal(vendorsArg, onSaved, existingDn) {
     try {
-      var [ov, purRes] = await Promise.all([
+      var [ov, purRes, venRes] = await Promise.all([
         Api.get('/api/v1/inventory/overview'),
-        Api.get('/api/v1/purchases')
+        Api.get('/api/v1/purchases'),
+        vendorsArg ? Promise.resolve({ items: vendorsArg }) : Api.get('/api/v1/vendors')
       ]);
+      var vendors = Api.itemsOf(venRes).items;
       var products = ov.products || [];
       var ranges = ov.ranges || [];
       var models = ov.models || [];
       var spareParts = ov.spare_parts || [];
       var allBills = Api.itemsOf(purRes).items || [];
-      var activeVendors = (vendors || []).filter(function (v) { return v.active; });
+      var isEdit = Boolean(existingDn && existingDn.id);
+      var activeVendors = (vendors || []).filter(function (v) { return v.active || (isEdit && Number(v.id) === Number(existingDn.vendor_id)); });
       if (!activeVendors.length) {
         toast('Please add at least one active vendor first', 'error');
         return;
@@ -5553,28 +6486,66 @@
       var firstModel = firstRange ? models.find(function (m) { return m.range_id === firstRange.id; }) : (models[0] || null);
       var firstPart = firstModel ? spareParts.find(function (pt) { return pt.model_id === firstModel.id; }) : (spareParts[0] || null);
 
-      var lines = [{
-        item_type: firstPart ? 'part' : 'finished_product',
-        product_id: firstProd ? firstProd.id : null,
-        range_id: firstRange ? firstRange.id : null,
-        model_id: firstModel ? firstModel.id : null,
-        part_id: firstPart ? firstPart.id : null,
-        qty: 1,
-        rate: firstPart ? 80 : 1500,
-        gst_percent: 18
-      }];
+      function inferModProdRange(it) {
+        var mod = it.model_id ? models.find(function (m) { return m.id === Number(it.model_id); }) : null;
+        if (!mod && it.part_id) {
+          var pt = spareParts.find(function (p) { return p.id === Number(it.part_id); });
+          if (pt && pt.model_id) mod = models.find(function (m) { return m.id === Number(pt.model_id); });
+        }
+        return {
+          product_id: it.product_id ? Number(it.product_id) : (mod ? mod.product_id : (firstProd ? firstProd.id : null)),
+          range_id: it.range_id ? Number(it.range_id) : (mod ? mod.range_id : (firstRange ? firstRange.id : null)),
+          model_id: mod ? mod.id : (it.model_id ? Number(it.model_id) : (firstModel ? firstModel.id : null))
+        };
+      }
 
-      var m = openModal('Issue Debit Note (Vendor Returns & Dues Adjustment)',
+      var initialCond = (isEdit && existingDn.stock_condition === 'good') ? 'good' : 'defective';
+      var lines = isEdit && (existingDn.items || []).length
+        ? existingDn.items.map(function (it) {
+            var refs = inferModProdRange(it);
+            return {
+              item_type: it.item_type || (it.part_id ? 'part' : 'finished_product'),
+              product_id: refs.product_id,
+              range_id: refs.range_id,
+              model_id: refs.model_id,
+              part_id: it.part_id ? Number(it.part_id) : null,
+              stock_condition: it.stock_condition || initialCond,
+              qty: Number(it.qty || 1),
+              rate: Number(it.rate || 0),
+              gst_percent: Number(it.gst_percent != null ? it.gst_percent : 18)
+            };
+          })
+        : [{
+            item_type: firstPart ? 'part' : 'finished_product',
+            product_id: firstProd ? firstProd.id : null,
+            range_id: firstRange ? firstRange.id : null,
+            model_id: firstModel ? firstModel.id : null,
+            part_id: firstPart ? firstPart.id : null,
+            stock_condition: initialCond,
+            qty: 1,
+            rate: firstPart ? 80 : 1500,
+            gst_percent: 18
+          }];
+
+      var m = openModal(
+        isEdit ? ('Edit Debit Note — ' + existingDn.dn_no) : 'Issue Debit Note (Vendor Returns & Dues Adjustment)',
         '<div class="form-row cols-3">' +
         '<div class="field"><label for="ndn-v">Vendor / Supplier *</label><select id="ndn-v">' +
-        activeVendors.map(function (v) { return '<option value="' + v.id + '">' + esc(v.name + (v.city ? ' (' + v.city + ')' : '')) + '</option>'; }).join('') +
+        activeVendors.map(function (v) {
+          var sel = isEdit && Number(v.id) === Number(existingDn.vendor_id) ? ' selected' : '';
+          return '<option value="' + v.id + '"' + sel + '>' + esc(v.name + (v.city ? ' (' + v.city + ')' : '')) + '</option>';
+        }).join('') +
         '</select></div>' +
         '<div class="field"><label for="ndn-pb">Adjust Against Purchase Bill (Optional)</label><select id="ndn-pb"><option value="">Standalone / Unlinked Debit Note</option></select></div>' +
-        '<div class="field"><label for="ndn-date">Debit Note Date *</label><input id="ndn-date" type="date" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
+        '<div class="field"><label for="ndn-date">Debit Note Date *</label><input id="ndn-date" type="date" value="' + esc(isEdit ? existingDn.dn_date : new Date().toISOString().slice(0, 10)) + '"></div>' +
         '</div>' +
-        '<div class="form-row cols-2">' +
-        '<div class="field"><label for="ndn-reason">Reason for Debit Note *</label><input id="ndn-reason" placeholder="e.g. Defective parts returned to vendor / Damaged goods"></div>' +
-        '<div class="field"><label for="ndn-note">Internal Remarks / Notes</label><input id="ndn-note" placeholder="Optional reference / dispatch slip"></div>' +
+        '<div class="form-row cols-3">' +
+        '<div class="field"><label for="ndn-cond">Stock Condition *</label><select id="ndn-cond">' +
+        '<option value="defective"' + (initialCond === 'defective' ? ' selected' : '') + '>Damaged / Defective Stock</option>' +
+        '<option value="good"' + (initialCond === 'good' ? ' selected' : '') + '>Good / Usable Stock</option>' +
+        '</select></div>' +
+        '<div class="field"><label for="ndn-reason">Reason for Debit Note *</label><input id="ndn-reason" value="' + esc(isEdit ? existingDn.reason : '') + '" placeholder="e.g. Defective parts / Excess good stock returned to vendor"></div>' +
+        '<div class="field"><label for="ndn-note">Internal Remarks / Notes</label><input id="ndn-note" value="' + esc(isEdit ? (existingDn.notes || '') : '') + '" placeholder="Optional reference / dispatch slip"></div>' +
         '</div>' +
         '<div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">' +
         '<h4 style="margin:0">Returned Items &amp; Deductions</h4>' +
@@ -5584,22 +6555,25 @@
         '<div class="inv-totals-box" id="ndn-totals"></div>' +
         '<div class="modal-actions">' +
         '<button type="button" class="btn secondary" id="ndn-cancel">Cancel</button>' +
-        '<button type="button" class="btn" id="ndn-save">Issue Debit Note &amp; Adjust Stock</button>' +
+        '<button type="button" class="btn" id="ndn-save">' + (isEdit ? 'Save Debit Note Changes &amp; Sync Stock' : 'Issue Debit Note &amp; Adjust Stock') + '</button>' +
         '</div>',
         true
       );
 
       var vSelect = m.querySelector('#ndn-v');
       var pbSelect = m.querySelector('#ndn-pb');
+      var condSelect = m.querySelector('#ndn-cond');
       var linesEl = m.querySelector('#ndn-lines');
       var totalsEl = m.querySelector('#ndn-totals');
 
       function updateBillOptions() {
         var selVId = Number(vSelect.value);
         var matching = allBills.filter(function (b) { return b.vendor_id === selVId; });
+        var curPb = isEdit && existingDn.purchase_id ? String(existingDn.purchase_id) : pbSelect.value;
         pbSelect.innerHTML = '<option value="">Standalone / Unlinked Debit Note</option>' +
           matching.map(function (b) {
-            return '<option value="' + b.id + '">' + esc(b.purchase_no + ' (' + b.bill_date + ') — Total ' + fmtRs(b.grand_total) + ', Due ' + fmtRs(b.balance_due)) + '</option>';
+            var sel = String(b.id) === String(curPb) ? ' selected' : '';
+            return '<option value="' + b.id + '"' + sel + '>' + esc(b.purchase_no + ' (' + b.bill_date + ') — Total ' + fmtRs(b.grand_total) + ', Due ' + fmtRs(b.balance_due)) + '</option>';
           }).join('');
       }
       vSelect.onchange = updateBillOptions;
@@ -5624,6 +6598,10 @@
       }
 
       function renderLines() {
+        var noteCond = condSelect.value === 'good' ? 'good' : 'defective';
+        var partLbl = noteCond === 'good'
+          ? 'Spare Part (Deducts from Warehouse Good Stock)'
+          : 'Spare Part (Deducts from Warehouse Damaged Store)';
         linesEl.innerHTML = lines.map(function (ln, idx) {
           var pRanges = ranges.filter(function (r) { return r.product_id === Number(ln.product_id); });
           if (!pRanges.some(function (r) { return r.id === Number(ln.range_id); })) {
@@ -5637,6 +6615,7 @@
           if (ln.item_type === 'part' && !mParts.some(function (pt) { return pt.id === Number(ln.part_id); })) {
             ln.part_id = mParts[0] ? mParts[0].id : null;
           }
+          var selModel = models.find(function (mod) { return mod.id === Number(ln.model_id); });
           var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
           var pct = Number(ln.gst_percent || 0);
           var lineTot = Math.round((tax + (tax * pct) / 100) * 100) / 100;
@@ -5663,10 +6642,12 @@
             (rModels.length ? rModels.map(function (mod) { return '<option value="' + mod.id + '"' + (Number(ln.model_id) === mod.id ? ' selected' : '') + '>' + esc(mod.name + ' (' + mod.code + ')') + '</option>'; }).join('') : '<option value="">No models</option>') +
             '</select></div>' +
             (ln.item_type === 'part'
-              ? '<div class="field span-6"><label>Spare Part (Deducts from Warehouse Damaged Store)</label><select data-lf="part_id" data-idx="' + idx + '">' +
-                (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + ' (Warehouse Damaged: ' + (pt.warehouse_defective || 0) + ')') + '</option>'; }).join('') : '<option value="">No parts on this model</option>') +
+              ? '<div class="field span-6"><label>' + esc(partLbl) + '</label><select data-lf="part_id" data-idx="' + idx + '">' +
+                (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + ' (WH Good: ' + (pt.warehouse_good || 0) + ' | WH Damaged: ' + (pt.warehouse_defective || 0) + ')') + '</option>'; }).join('') : '<option value="">No parts on this model</option>') +
                 '</select></div>'
-              : '<div class="field span-6"><label>Model Return</label><div class="small muted" style="padding-top:8px">Returns unit to supplier</div></div>') +
+              : '<div class="field span-6"><label>Finished Model Return (' + (noteCond === 'good' ? 'Deducts On Hand Good' : 'Deducts Defective') + ')</label><div class="small muted" style="padding-top:8px">' +
+                esc(selModel ? (selModel.name + ' — Good On Hand: ' + (selModel.finished_good_qty || 0) + ' · Defective: ' + (selModel.finished_defective_qty || 0)) : 'Returns finished unit to supplier') +
+                '</div></div>') +
             '<div class="field span-2"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
             '<div class="field span-2"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
             '<div class="field span-2"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + ln.gst_percent + '"></div>' +
@@ -5694,6 +6675,11 @@
         });
       }
 
+      condSelect.onchange = function () {
+        var c = condSelect.value === 'good' ? 'good' : 'defective';
+        lines.forEach(function (ln) { ln.stock_condition = c; });
+        renderLines();
+      };
       m.querySelector('#ndn-add-line').onclick = function () {
         lines.push({
           item_type: 'part',
@@ -5701,6 +6687,7 @@
           range_id: firstRange ? firstRange.id : null,
           model_id: firstModel ? firstModel.id : null,
           part_id: firstPart ? firstPart.id : null,
+          stock_condition: condSelect.value === 'good' ? 'good' : 'defective',
           qty: 1,
           rate: 100,
           gst_percent: 18
@@ -5728,10 +6715,12 @@
             return;
           }
         }
+        var noteCond = condSelect.value === 'good' ? 'good' : 'defective';
         var payload = {
           vendor_id: Number(vId),
           purchase_id: pbSelect.value ? Number(pbSelect.value) : null,
           dn_date: m.querySelector('#ndn-date').value,
+          stock_condition: noteCond,
           reason: reason,
           notes: m.querySelector('#ndn-note').value.trim() || null,
           items: lines.map(function (ln) {
@@ -5741,6 +6730,7 @@
               range_id: ln.range_id,
               model_id: ln.model_id,
               part_id: ln.item_type === 'part' ? ln.part_id : null,
+              stock_condition: noteCond,
               qty: Number(ln.qty),
               rate: Number(ln.rate),
               gst_percent: Number(ln.gst_percent)
@@ -5749,18 +6739,26 @@
         };
 
         try {
-          var res = await Api.post('/api/v1/debit-notes', payload);
-          toast('Debit Note ' + res.dn_no + ' issued successfully for ' + fmtRs(res.grand_total), 'success');
+          var res = isEdit
+            ? await Api.put('/api/v1/debit-notes/' + existingDn.id, payload)
+            : await Api.post('/api/v1/debit-notes', payload);
+          toast('Debit Note ' + res.dn_no + (isEdit ? ' updated & stock synced' : ' issued successfully') + ' (' + fmtRs(res.grand_total) + ')', 'success');
           closeModal();
-          if (onSaved) onSaved();
+          if (onSaved) onSaved(res);
         } catch (e) { toast(e.message, 'error'); }
       };
     } catch (e) { toast(e.message || 'Unable to prepare debit note modal', 'error'); }
+  }
+  function openNewDebitNoteModal(vendors, onSaved) {
+    return openDebitNoteFormModal(vendors, onSaved, null);
   }
 
   async function openCreditNoteDetailModal(id, options) {
     var opts = options || {};
     var readOnly = Boolean(opts.readOnly);
+    var ws = currentWorkspace();
+    var isOwner = ws.role === 'owner';
+    var isCentre = ws.role === 'centre_admin';
     try {
       var cn = await Api.get('/api/v1/credit-notes/' + id);
       var itemRows = (cn.items || []).map(function (it, idx) {
@@ -5769,6 +6767,7 @@
           : (esc(it.model_name || 'Finished Unit'));
         return '<tr><td class="tnum">' + (idx + 1) + '</td>' +
           '<td>' + badge(it.item_type === 'part' ? 'Spare Part' : 'Finished Unit', it.item_type === 'part' ? 'grey' : 'navy') + '</td>' +
+          '<td>' + stockConditionBadge(it.stock_condition || cn.stock_condition) + '</td>' +
           '<td>' + title + '</td>' +
           '<td class="tnum">' + it.qty + '</td>' +
           '<td class="tnum">' + fmtRs(it.rate) + '</td>' +
@@ -5776,25 +6775,47 @@
           '<td class="tnum strong">' + fmtRs(it.line_total) + '</td></tr>';
       }).join('');
 
-      var cancelBtnHtml = (!readOnly && cn.status !== 'cancelled')
-        ? '<button type="button" class="btn danger small" id="cn-cancel-act">Cancel Credit Note</button>'
-        : '';
+      var canEdit = !readOnly && (
+        (isOwner && cn.status !== 'cancelled' && cn.status !== 'rejected') ||
+        (isCentre && cn.status === 'pending_approval')
+      );
+      var canApprove = !readOnly && isOwner && cn.status === 'pending_approval';
+      var canCancel = !readOnly && (
+        (isOwner && cn.status !== 'cancelled' && cn.status !== 'rejected') ||
+        (isCentre && cn.status === 'pending_approval')
+      );
+
+      var actionBtns = [];
+      if (canApprove) {
+        actionBtns.push('<button type="button" class="btn small" id="cn-approve-act">Approve &amp; Sync Stock</button>');
+        actionBtns.push('<button type="button" class="btn danger small" id="cn-reject-act">Reject</button>');
+      }
+      if (canEdit) {
+        actionBtns.push('<button type="button" class="btn secondary small" id="cn-edit-act">' + (isCentre ? 'Edit Request' : 'Edit') + '</button>');
+      }
+      actionBtns.push('<button type="button" class="btn secondary small" id="cn-pdf-act">Download PDF</button>');
+      if (canCancel) {
+        actionBtns.push('<button type="button" class="btn danger small" id="cn-cancel-act">' + (isCentre ? 'Cancel Request' : 'Cancel Credit Note') + '</button>');
+      }
 
       var m = openModal('Credit Note — ' + cn.cn_no,
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">' +
-        '<div>' + noteStatusBadge(cn.status) + ' ' + badge(cn.recipient_type === 'centre' ? 'Service Centre' : 'Dealer', 'grey') +
+        '<div>' + noteStatusBadge(cn.status) + ' ' + stockConditionBadge(cn.stock_condition) + ' ' + badge(cn.recipient_type === 'centre' ? 'Service Centre' : 'Dealer', 'grey') +
         ' <span class="small muted">Date: ' + esc(cn.cn_date) + '</span></div>' +
-        '<div style="display:flex;gap:6px">' +
-        '<button type="button" class="btn secondary small" id="cn-pdf-act">Download PDF</button>' +
-        cancelBtnHtml +
-        '</div></div>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap">' + actionBtns.join('') + '</div></div>' +
         '<dl class="kv mb">' +
         '<dt>Credited To</dt><dd><b>' + esc(cn.recipient_name || '—') + '</b>' + (cn.recipient_mobile ? ' · ' + esc(cn.recipient_mobile) : '') + '</dd>' +
+        '<dt>Stock Impact</dt><dd>' + (cn.stock_condition === 'good'
+          ? 'Updates <b>Good Stock</b>' + (cn.recipient_type === 'centre' ? ' (Centre Good &rarr; Owner Warehouse Good)' : ' (+Warehouse Good)')
+          : 'Updates <b>Defective Stock</b>' + (cn.recipient_type === 'centre' ? ' (Centre Defective &rarr; Owner Warehouse Defective)' : ' (+Warehouse Defective)')) +
+        (cn.status === 'pending_approval' ? ' <i>(applied upon Owner approval)</i>' : '') + '</dd>' +
         '<dt>Reason for Credit Note</dt><dd><b>' + esc(cn.reason) + '</b></dd>' +
         (cn.notes ? '<dt>Remarks / Notes</dt><dd>' + esc(cn.notes) + '</dd>' : '') +
-        '<dt>Issued By</dt><dd>' + esc(cn.created_by || 'Owner') + ' <span class="small muted">(' + fmtDT(cn.created_at) + ')</span></dd>' +
+        '<dt>' + (cn.requested_by_role === 'centre_admin' ? 'Requested By' : 'Issued By') + '</dt><dd>' + esc(cn.created_by || 'Owner') + ' <span class="small muted">(' + fmtDT(cn.created_at) + ')</span></dd>' +
+        (cn.approved_by ? '<dt>' + (cn.status === 'rejected' ? 'Rejected By' : 'Approved By') + '</dt><dd>' + esc(cn.approved_by) + (cn.approved_at ? ' <span class="small muted">(' + fmtDT(cn.approved_at) + ')</span>' : '') + '</dd>' : '') +
+        (cn.rejected_reason ? '<dt>Rejection Reason</dt><dd style="color:var(--red)">' + esc(cn.rejected_reason) + '</dd>' : '') +
         '</dl>' +
-        '<div class="table-wrap mb"><table><thead><tr><th>#</th><th>Type</th><th>Item / Model</th><th>Qty</th><th>Rate</th><th>GST</th><th>Item Total</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>' +
+        '<div class="table-wrap mb"><table><thead><tr><th>#</th><th>Type</th><th>Condition</th><th>Item / Model</th><th>Qty</th><th>Rate</th><th>GST</th><th>Item Total</th></tr></thead><tbody>' + itemRows + '</tbody></table></div>' +
         '<div class="inv-totals-box">' +
         '<div class="tot-item"><div class="tot-lbl">Amount Before GST</div><div class="tot-val">' + fmtRs(cn.subtotal) + '</div></div>' +
         '<div class="tot-item"><div class="tot-lbl">GST Total</div><div class="tot-val">' + fmtRs(cn.gst_total) + '</div></div>' +
@@ -5803,6 +6824,50 @@
         true
       );
 
+      var approveBtn = m.querySelector('#cn-approve-act');
+      if (approveBtn) {
+        approveBtn.onclick = async function () {
+          try {
+            await Api.post('/api/v1/credit-notes/' + cn.id + '/approve', {});
+            toast('Credit Note ' + cn.cn_no + ' approved & stock updated!', 'success');
+            if (opts.onUpdated) opts.onUpdated();
+            openCreditNoteDetailModal(cn.id, opts);
+          } catch (e) { toast(e.message, 'error'); }
+        };
+      }
+      var rejectBtn = m.querySelector('#cn-reject-act');
+      if (rejectBtn) {
+        rejectBtn.onclick = function () {
+          var rm = openModal('Reject Credit Note ' + cn.cn_no,
+            '<div class="field"><label for="cnr-why">Rejection Reason *</label><input id="cnr-why" placeholder="e.g. Quantity mismatch with physical dispatch"></div>' +
+            '<div class="modal-actions"><button type="button" class="btn secondary" id="cnr-no">Cancel</button><button type="button" class="btn danger" id="cnr-go">Confirm Reject</button></div>'
+          );
+          rm.querySelector('#cnr-no').onclick = function () { openCreditNoteDetailModal(cn.id, opts); };
+          rm.querySelector('#cnr-go').onclick = async function () {
+            try {
+              var why = rm.querySelector('#cnr-why').value.trim() || 'Rejected by Owner';
+              await Api.post('/api/v1/credit-notes/' + cn.id + '/reject', { reason: why });
+              toast('Credit Note ' + cn.cn_no + ' rejected', 'success');
+              if (opts.onUpdated) opts.onUpdated();
+              openCreditNoteDetailModal(cn.id, opts);
+            } catch (e) { toast(e.message, 'error'); }
+          };
+        };
+      }
+      var editBtn = m.querySelector('#cn-edit-act');
+      if (editBtn) {
+        editBtn.onclick = function () {
+          openCreditNoteFormModal({
+            mode: 'edit',
+            role: ws.role,
+            existing: cn,
+            onSaved: function () {
+              if (opts.onUpdated) opts.onUpdated();
+              openCreditNoteDetailModal(cn.id, opts);
+            }
+          });
+        };
+      }
       m.querySelector('#cn-pdf-act').onclick = function () {
         Api.download('/api/v1/credit-notes/' + cn.id + '/pdf', null, cn.cn_no + '.pdf')
           .then(function () { toast('Credit Note PDF downloaded', 'success'); })
@@ -5811,7 +6876,7 @@
       var cancelBtn = m.querySelector('#cn-cancel-act');
       if (cancelBtn) {
         cancelBtn.onclick = function () {
-          openConfirmModal('Cancel Credit Note ' + cn.cn_no, 'Are you sure you want to cancel Credit Note ' + cn.cn_no + '? Warehouse stock adjustments will be reversed.', 'Yes, Cancel Credit Note', async function () {
+          openConfirmModal('Cancel Credit Note ' + cn.cn_no, 'Are you sure you want to cancel Credit Note ' + cn.cn_no + '? Any applied stock adjustments will be reversed.', 'Yes, Cancel Credit Note', async function () {
             try {
               await Api.post('/api/v1/credit-notes/' + cn.id + '/cancel', {});
               toast('Credit Note ' + cn.cn_no + ' cancelled', 'success');
@@ -5824,48 +6889,111 @@
     } catch (e) { toast(e.message || 'Unable to load credit note', 'error'); }
   }
 
-  async function openNewCreditNoteModal(onSaved) {
+  async function openCreditNoteFormModal(options) {
+    var opts = typeof options === 'function' ? { mode: 'create', onSaved: options } : (options || {});
+    var ws = currentWorkspace();
+    var role = opts.role || ws.role;
+    var isCentre = role === 'centre_admin';
+    var existing = opts.existing || null;
+    var isEdit = opts.mode === 'edit' || Boolean(existing && existing.id);
     try {
-      var [ov, dRes, cRes] = await Promise.all([
-        Api.get('/api/v1/inventory/overview'),
-        Api.get('/api/v1/dealers'),
-        Api.get('/api/v1/centres')
-      ]);
-      var products = ov.products || [];
-      var ranges = ov.ranges || [];
-      var models = ov.models || [];
-      var spareParts = ov.spare_parts || [];
-      var dealers = Api.itemsOf(dRes).items.filter(function (d) { return d.active !== false; });
-      var centres = Api.itemsOf(cRes).items.filter(function (c) { return c.active !== false; });
+      var products = [], ranges = [], models = [], spareParts = [], dealers = [], centres = [];
+      if (isCentre) {
+        var [pRes, rRes, mRes, spRes] = await Promise.all([
+          Api.get('/api/v1/products'),
+          Api.get('/api/v1/ranges'),
+          Api.get('/api/v1/models'),
+          Api.get('/api/v1/stock/parts')
+        ]);
+        products = Api.itemsOf(pRes).items;
+        ranges = Api.itemsOf(rRes).items;
+        models = Api.itemsOf(mRes).items;
+        spareParts = Api.itemsOf(spRes).items.map(function (pt) {
+          return Object.assign({}, pt, { id: pt.id || pt.part_id });
+        });
+        centres = ws.centre_id ? [{ id: ws.centre_id, name: ws.centre_name || ('Service Centre #' + ws.centre_id), city: '' }] : [];
+      } else {
+        var [ov, dRes, cRes] = await Promise.all([
+          Api.get('/api/v1/inventory/overview'),
+          Api.get('/api/v1/dealers'),
+          Api.get('/api/v1/centres')
+        ]);
+        products = ov.products || [];
+        ranges = ov.ranges || [];
+        models = ov.models || [];
+        spareParts = ov.spare_parts || [];
+        dealers = Api.itemsOf(dRes).items.filter(function (d) { return d.active !== false; });
+        centres = Api.itemsOf(cRes).items.filter(function (c) { return c.active !== false; });
+      }
 
       var firstProd = products[0] || null;
       var firstRange = firstProd ? ranges.find(function (r) { return r.product_id === firstProd.id; }) : null;
       var firstModel = firstRange ? models.find(function (m) { return m.range_id === firstRange.id; }) : (models[0] || null);
       var firstPart = firstModel ? spareParts.find(function (pt) { return pt.model_id === firstModel.id; }) : (spareParts[0] || null);
 
-      var lines = [{
-        item_type: firstPart ? 'part' : 'finished_product',
-        product_id: firstProd ? firstProd.id : null,
-        range_id: firstRange ? firstRange.id : null,
-        model_id: firstModel ? firstModel.id : null,
-        part_id: firstPart ? firstPart.id : null,
-        qty: 1,
-        rate: firstPart ? 80 : 1500,
-        gst_percent: 18
-      }];
+      function inferModProdRange(it) {
+        var mod = it.model_id ? models.find(function (m) { return m.id === Number(it.model_id); }) : null;
+        if (!mod && it.part_id) {
+          var pt = spareParts.find(function (p) { return p.id === Number(it.part_id); });
+          if (pt && pt.model_id) mod = models.find(function (m) { return m.id === Number(pt.model_id); });
+        }
+        return {
+          product_id: it.product_id ? Number(it.product_id) : (mod ? mod.product_id : (firstProd ? firstProd.id : null)),
+          range_id: it.range_id ? Number(it.range_id) : (mod ? mod.range_id : (firstRange ? firstRange.id : null)),
+          model_id: mod ? mod.id : (it.model_id ? Number(it.model_id) : (firstModel ? firstModel.id : null))
+        };
+      }
 
-      var m = openModal('Issue Credit Note (Service Centre / Dealer Credit Adjustment)',
+      var initialCond = (isEdit && existing.stock_condition === 'good') ? 'good' : 'defective';
+      var initialRt = isCentre ? 'centre' : ((isEdit && existing.recipient_type) ? existing.recipient_type : 'centre');
+      var lines = isEdit && (existing.items || []).length
+        ? existing.items.map(function (it) {
+            var refs = inferModProdRange(it);
+            return {
+              item_type: it.item_type || (it.part_id ? 'part' : 'finished_product'),
+              product_id: refs.product_id,
+              range_id: refs.range_id,
+              model_id: refs.model_id,
+              part_id: it.part_id ? Number(it.part_id) : null,
+              stock_condition: it.stock_condition || initialCond,
+              qty: Number(it.qty || 1),
+              rate: Number(it.rate || 0),
+              gst_percent: Number(it.gst_percent != null ? it.gst_percent : 18)
+            };
+          })
+        : [{
+            item_type: firstPart ? 'part' : 'finished_product',
+            product_id: firstProd ? firstProd.id : null,
+            range_id: firstRange ? firstRange.id : null,
+            model_id: firstModel ? firstModel.id : null,
+            part_id: firstPart ? firstPart.id : null,
+            stock_condition: initialCond,
+            qty: 1,
+            rate: firstPart ? 80 : 1500,
+            gst_percent: 18
+          }];
+
+      var modalTitle = isCentre
+        ? (isEdit ? ('Edit Credit Note Request — ' + existing.cn_no) : 'Request Credit Note (Pending Owner Approval)')
+        : (isEdit ? ('Edit Credit Note — ' + existing.cn_no) : 'Issue Credit Note (Service Centre / Dealer Credit Adjustment)');
+
+      var m = openModal(modalTitle,
+        (isCentre ? '<div class="callout" style="margin-top:0;margin-bottom:10px">Submit this Credit Note request to <b>Owner HQ</b>. Stock balances update automatically once Owner approves it.</div>' : '') +
         '<div class="form-row cols-3">' +
-        '<div class="field"><label for="ncn-rt">Recipient Type *</label><select id="ncn-rt">' +
-        '<option value="centre">Service Centre</option>' +
-        '<option value="dealer">Dealer / Distributor</option>' +
+        '<div class="field"><label for="ncn-rt">Recipient Type *</label><select id="ncn-rt"' + (isCentre ? ' disabled' : '') + '>' +
+        '<option value="centre"' + (initialRt === 'centre' ? ' selected' : '') + '>Service Centre</option>' +
+        (!isCentre ? '<option value="dealer"' + (initialRt === 'dealer' ? ' selected' : '') + '>Dealer / Distributor</option>' : '') +
         '</select></div>' +
         '<div class="field" id="ncn-party-wrap"></div>' +
-        '<div class="field"><label for="ncn-date">Credit Note Date *</label><input id="ncn-date" type="date" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
+        '<div class="field"><label for="ncn-date">Credit Note Date *</label><input id="ncn-date" type="date" value="' + esc(isEdit ? existing.cn_date : new Date().toISOString().slice(0, 10)) + '"></div>' +
         '</div>' +
-        '<div class="form-row cols-2">' +
-        '<div class="field"><label for="ncn-reason">Reason for Credit Note *</label><input id="ncn-reason" placeholder="e.g. Defective parts return credit / Volume rebate"></div>' +
-        '<div class="field"><label for="ncn-note">Remarks / Notes</label><input id="ncn-note" placeholder="Optional audit / approval remarks"></div>' +
+        '<div class="form-row cols-3">' +
+        '<div class="field"><label for="ncn-cond">Stock Condition *</label><select id="ncn-cond">' +
+        '<option value="defective"' + (initialCond === 'defective' ? ' selected' : '') + '>Damaged / Defective Stock</option>' +
+        '<option value="good"' + (initialCond === 'good' ? ' selected' : '') + '>Good / Usable Stock</option>' +
+        '</select></div>' +
+        '<div class="field"><label for="ncn-reason">Reason for Credit Note *</label><input id="ncn-reason" value="' + esc(isEdit ? existing.reason : '') + '" placeholder="e.g. Defective parts return credit / Unused good stock return"></div>' +
+        '<div class="field"><label for="ncn-note">Remarks / Notes</label><input id="ncn-note" value="' + esc(isEdit ? (existing.notes || '') : '') + '" placeholder="Optional audit / approval remarks"></div>' +
         '</div>' +
         '<div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">' +
         '<h4 style="margin:0">Items Credited &amp; Adjustments</h4>' +
@@ -5875,29 +7003,37 @@
         '<div class="inv-totals-box" id="ncn-totals"></div>' +
         '<div class="modal-actions">' +
         '<button type="button" class="btn secondary" id="ncn-cancel">Cancel</button>' +
-        '<button type="button" class="btn" id="ncn-save">Issue Credit Note</button>' +
+        '<button type="button" class="btn" id="ncn-save">' + (isCentre ? (isEdit ? 'Save Pending Request' : 'Submit Request to Owner') : (isEdit ? 'Save Changes &amp; Sync Stock' : 'Issue Credit Note')) + '</button>' +
         '</div>',
         true
       );
 
       var rtSelect = m.querySelector('#ncn-rt');
+      var condSelect = m.querySelector('#ncn-cond');
       var partyWrap = m.querySelector('#ncn-party-wrap');
       var linesEl = m.querySelector('#ncn-lines');
       var totalsEl = m.querySelector('#ncn-totals');
 
       function renderPartySelect() {
         var rt = rtSelect.value;
+        var selId = isCentre ? ws.centre_id : (isEdit ? existing.recipient_id : null);
         if (rt === 'centre') {
-          partyWrap.innerHTML = '<label for="ncn-cid">Select Service Centre *</label><select id="ncn-cid">' +
-            (centres.length ? centres.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name + (c.city ? ' (' + c.city + ')' : '')) + '</option>'; }).join('') : '<option value="">No centres found</option>') +
+          partyWrap.innerHTML = '<label for="ncn-cid">Select Service Centre *</label><select id="ncn-cid"' + (isCentre ? ' disabled' : '') + '>' +
+            (centres.length ? centres.map(function (c) {
+              var s = selId && Number(c.id) === Number(selId) ? ' selected' : '';
+              return '<option value="' + c.id + '"' + s + '>' + esc(c.name + (c.city ? ' (' + c.city + ')' : '')) + '</option>';
+            }).join('') : '<option value="">No centres found</option>') +
             '</select>';
         } else {
           partyWrap.innerHTML = '<label for="ncn-did">Select Dealer *</label><select id="ncn-did">' +
-            (dealers.length ? dealers.map(function (d) { return '<option value="' + d.id + '">' + esc(d.name + (d.city ? ' (' + d.city + ')' : '')) + '</option>'; }).join('') : '<option value="">No dealers found</option>') +
+            (dealers.length ? dealers.map(function (d) {
+              var s = selId && Number(d.id) === Number(selId) ? ' selected' : '';
+              return '<option value="' + d.id + '"' + s + '>' + esc(d.name + (d.city ? ' (' + d.city + ')' : '')) + '</option>';
+            }).join('') : '<option value="">No dealers found</option>') +
             '</select>';
         }
       }
-      rtSelect.onchange = renderPartySelect;
+      rtSelect.onchange = function () { renderPartySelect(); renderLines(); };
       renderPartySelect();
 
       function refreshTotals() {
@@ -5919,6 +7055,10 @@
       }
 
       function renderLines() {
+        var noteCond = condSelect.value === 'good' ? 'good' : 'defective';
+        var partLbl = noteCond === 'good'
+          ? ('Spare Part (Returned as Good Stock' + (rtSelect.value === 'centre' ? ': Centre Good -> WH Good' : ' -> WH Good') + ')')
+          : ('Spare Part (Returned as Damaged Stock' + (rtSelect.value === 'centre' ? ': Centre Defective -> WH Defective' : ' -> WH Defective') + ')');
         linesEl.innerHTML = lines.map(function (ln, idx) {
           var pRanges = ranges.filter(function (r) { return r.product_id === Number(ln.product_id); });
           if (!pRanges.some(function (r) { return r.id === Number(ln.range_id); })) {
@@ -5932,6 +7072,7 @@
           if (ln.item_type === 'part' && !mParts.some(function (pt) { return pt.id === Number(ln.part_id); })) {
             ln.part_id = mParts[0] ? mParts[0].id : null;
           }
+          var selModel = models.find(function (mod) { return mod.id === Number(ln.model_id); });
           var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
           var pct = Number(ln.gst_percent || 0);
           var lineTot = Math.round((tax + (tax * pct) / 100) * 100) / 100;
@@ -5958,10 +7099,15 @@
             (rModels.length ? rModels.map(function (mod) { return '<option value="' + mod.id + '"' + (Number(ln.model_id) === mod.id ? ' selected' : '') + '>' + esc(mod.name + ' (' + mod.code + ')') + '</option>'; }).join('') : '<option value="">No models</option>') +
             '</select></div>' +
             (ln.item_type === 'part'
-              ? '<div class="field span-6"><label>Spare Part (Accepted into Warehouse Damaged Store)</label><select data-lf="part_id" data-idx="' + idx + '">' +
-                (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name) + '</option>'; }).join('') : '<option value="">No parts on this model</option>') +
+              ? '<div class="field span-6"><label>' + esc(partLbl) + '</label><select data-lf="part_id" data-idx="' + idx + '">' +
+                (mParts.length ? mParts.map(function (pt) {
+                  var stkTxt = (pt.warehouse_good != null) ? (' (WH Good: ' + pt.warehouse_good + ' | WH Damaged: ' + (pt.warehouse_defective || 0) + ')') : '';
+                  return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + stkTxt) + '</option>';
+                }).join('') : '<option value="">No parts on this model</option>') +
                 '</select></div>'
-              : '<div class="field span-6"><label>Model Return / Adjustment</label><div class="small muted" style="padding-top:8px">Credits customer account</div></div>') +
+              : '<div class="field span-6"><label>Finished Model Return (' + (noteCond === 'good' ? 'Adds Good On Hand' : 'Adds Defective Stock') + ')</label><div class="small muted" style="padding-top:8px">' +
+                esc(selModel ? (selModel.name + (selModel.finished_good_qty != null ? (' — Good: ' + (selModel.finished_good_qty || 0) + ' · Defective: ' + (selModel.finished_defective_qty || 0)) : '')) : 'Model return') +
+                '</div></div>') +
             '<div class="field span-2"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
             '<div class="field span-2"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
             '<div class="field span-2"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + ln.gst_percent + '"></div>' +
@@ -5989,6 +7135,11 @@
         });
       }
 
+      condSelect.onchange = function () {
+        var c = condSelect.value === 'good' ? 'good' : 'defective';
+        lines.forEach(function (ln) { ln.stock_condition = c; });
+        renderLines();
+      };
       m.querySelector('#ncn-add-line').onclick = function () {
         lines.push({
           item_type: 'part',
@@ -5996,6 +7147,7 @@
           range_id: firstRange ? firstRange.id : null,
           model_id: firstModel ? firstModel.id : null,
           part_id: firstPart ? firstPart.id : null,
+          stock_condition: condSelect.value === 'good' ? 'good' : 'defective',
           qty: 1,
           rate: 100,
           gst_percent: 18
@@ -6009,9 +7161,9 @@
       refreshTotals();
 
       m.querySelector('#ncn-save').onclick = async function () {
-        var rt = rtSelect.value;
+        var rt = isCentre ? 'centre' : rtSelect.value;
         var partyEl = rt === 'centre' ? m.querySelector('#ncn-cid') : m.querySelector('#ncn-did');
-        var partyId = partyEl ? partyEl.value : null;
+        var partyId = isCentre ? ws.centre_id : (partyEl ? partyEl.value : null);
         if (!partyId) { toast('Select a valid recipient party', 'error'); return; }
         var reason = m.querySelector('#ncn-reason').value.trim();
         if (!reason) { toast('Reason for Credit Note is required', 'error'); return; }
@@ -6025,10 +7177,12 @@
             return;
           }
         }
+        var noteCond = condSelect.value === 'good' ? 'good' : 'defective';
         var payload = {
           recipient_type: rt,
           recipient_id: Number(partyId),
           cn_date: m.querySelector('#ncn-date').value,
+          stock_condition: noteCond,
           reason: reason,
           notes: m.querySelector('#ncn-note').value.trim() || null,
           items: lines.map(function (ln) {
@@ -6038,6 +7192,7 @@
               range_id: ln.range_id,
               model_id: ln.model_id,
               part_id: ln.item_type === 'part' ? ln.part_id : null,
+              stock_condition: noteCond,
               qty: Number(ln.qty),
               rate: Number(ln.rate),
               gst_percent: Number(ln.gst_percent)
@@ -6046,13 +7201,23 @@
         };
 
         try {
-          var res = await Api.post('/api/v1/credit-notes', payload);
-          toast('Credit Note ' + res.cn_no + ' issued successfully for ' + fmtRs(res.grand_total), 'success');
+          var res = isEdit
+            ? await Api.put('/api/v1/credit-notes/' + existing.id, payload)
+            : await Api.post('/api/v1/credit-notes', payload);
+          toast(
+            isCentre
+              ? ('Credit Note request ' + res.cn_no + (isEdit ? ' updated' : ' sent to Owner for approval'))
+              : ('Credit Note ' + res.cn_no + (isEdit ? ' updated & stock synced' : ' issued successfully') + ' (' + fmtRs(res.grand_total) + ')'),
+            'success'
+          );
           closeModal();
-          if (onSaved) onSaved();
+          if (opts.onSaved) opts.onSaved(res);
         } catch (e) { toast(e.message, 'error'); }
       };
     } catch (e) { toast(e.message || 'Unable to prepare credit note modal', 'error'); }
+  }
+  function openNewCreditNoteModal(onSaved) {
+    return openCreditNoteFormModal({ mode: 'create', role: currentWorkspace().role, onSaved: onSaved });
   }
 
   async function renderPurchases() {
@@ -6076,264 +7241,8 @@
     var dnStatus = '';
     var vSearch = '';
 
-    var ovCache = null;
-    async function ensureCatalog() {
-      if (!ovCache) ovCache = await Api.get('/api/v1/inventory/overview');
-      return ovCache;
-    }
-
     function openNewPurchaseModal(vendors) {
-      ensureCatalog().then(function (ov) {
-        var products = ov.products || [];
-        var ranges = ov.ranges || [];
-        var models = ov.models || [];
-        var spareParts = ov.spare_parts || [];
-        var activeVendors = vendors.filter(function (v) { return v.active; });
-        var firstProd = products[0] || null;
-        var firstRange = firstProd ? ranges.find(function (r) { return r.product_id === firstProd.id; }) : null;
-        var firstModel = firstRange ? models.find(function (m) { return m.range_id === firstRange.id; }) : (models[0] || null);
-        var firstPart = firstModel ? spareParts.find(function (pt) { return pt.model_id === firstModel.id; }) : (spareParts[0] || null);
-
-        var lines = [{
-          item_type: firstPart ? 'part' : 'finished_product',
-          product_id: firstProd ? firstProd.id : null,
-          range_id: firstRange ? firstRange.id : null,
-          model_id: firstModel ? firstModel.id : null,
-          part_id: firstPart ? firstPart.id : null,
-          qty: 10,
-          rate: 250,
-          gst_percent: 18,
-          generate_serial_batch: false,
-          mfg_date: new Date().toISOString().slice(0, 10)
-        }];
-
-        var m = openModal('New Purchase Bill (Spare Parts & Finished Units)',
-          '<div class="form-row cols-3">' +
-          '<div class="field"><label for="npb-v">Vendor / Supplier *</label><select id="npb-v">' +
-          (activeVendors.length ? activeVendors.map(function (v) { return '<option value="' + v.id + '">' + esc(v.name + (v.city ? ' (' + v.city + ')' : '')) + '</option>'; }).join('') : '<option value="">No active vendor — add one first</option>') +
-          '</select></div>' +
-          '<div class="field"><label for="npb-sbn">Supplier Bill / Slip No.</label><input id="npb-sbn" placeholder="e.g. ACW/26-27/114"></div>' +
-          '<div class="field"><label for="npb-date">Bill Date *</label><input id="npb-date" type="date" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
-          '</div>' +
-          '<div class="form-row cols-3">' +
-          '<div class="field"><label for="npb-gst">GST Treatment</label><select id="npb-gst"><option value="cgst_sgst">CGST + SGST (Intra-State)</option><option value="igst">IGST (Inter-State)</option><option value="none">No GST</option></select></div>' +
-          '<div class="field"><label for="npb-file">Bill Photo / PDF (Optional)</label><input id="npb-file" type="file" accept="image/*,.pdf"></div>' +
-          '<div class="field"><label for="npb-note">Notes</label><input id="npb-note" placeholder="Batch / inward remarks"></div>' +
-          '</div>' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">' +
-          '<h4 style="margin:0">Bill Line Items (Product &rsaquo; Range &rsaquo; Model &rsaquo; Spare Part)</h4>' +
-          '<button type="button" class="btn secondary small" id="npb-add-line">+ Add Line Item</button>' +
-          '</div>' +
-          '<div id="npb-lines"></div>' +
-          '<div class="inv-totals-box" id="npb-totals"></div>' +
-          '<div class="card" style="background:#F8FAFC;margin-bottom:0">' +
-          '<h4 style="margin-bottom:8px">Initial Payment to Vendor (Optional — Leave 0 for Unpaid)</h4>' +
-          '<div class="form-row cols-3">' +
-          '<div class="field"><label for="npb-pamt">Amount Paid Now (Rs.)</label><input id="npb-pamt" type="number" step="0.01" min="0" value="0"></div>' +
-          '<div class="field"><label for="npb-pmode">Mode</label><select id="npb-pmode"><option value="NEFT">NEFT</option><option value="UPI">UPI</option><option value="RTGS">RTGS</option><option value="Bank Transfer">Bank Transfer</option><option value="Cheque">Cheque</option><option value="Cash">Cash</option></select></div>' +
-          '<div class="field"><label for="npb-pref">Transaction Ref No.</label><input id="npb-pref" placeholder="Optional Ref No."></div>' +
-          '</div></div>' +
-          '<div class="modal-actions">' +
-          '<button type="button" class="btn secondary" id="npb-cancel">Cancel</button>' +
-          '<button type="button" class="btn" id="npb-save">Save Purchase Bill &amp; Restock Warehouse</button>' +
-          '</div>',
-          true
-        );
-
-        var linesEl = m.querySelector('#npb-lines');
-        var totalsEl = m.querySelector('#npb-totals');
-
-        function refreshTotals() {
-          var gstType = m.querySelector('#npb-gst').value;
-          var sub = 0, gst = 0;
-          lines.forEach(function (ln) {
-            var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
-            var pct = gstType === 'none' ? 0 : Number(ln.gst_percent || 0);
-            var gAmt = Math.round(((tax * pct) / 100) * 100) / 100;
-            sub += tax;
-            gst += gAmt;
-          });
-          sub = Math.round(sub * 100) / 100;
-          gst = Math.round(gst * 100) / 100;
-          var grand = Math.round((sub + gst) * 100) / 100;
-          var gstSubLbl = gstType === 'cgst_sgst'
-            ? ('CGST ' + fmtRs(gst / 2) + ' + SGST ' + fmtRs(gst / 2))
-            : (gstType === 'igst' ? ('IGST ' + fmtRs(gst)) : 'No GST');
-          totalsEl.innerHTML =
-            '<div class="tot-item"><div class="tot-lbl">Amount Before GST</div><div class="tot-val">' + fmtRs(sub) + '</div></div>' +
-            '<div class="tot-item"><div class="tot-lbl">GST Total</div><div class="tot-val">' + fmtRs(gst) + '</div><div class="small muted">' + esc(gstSubLbl) + '</div></div>' +
-            '<div class="tot-item"><div class="tot-lbl">Grand Total</div><div class="tot-val" style="color:var(--navy)">' + fmtRs(grand) + '</div></div>';
-        }
-
-        function renderLines() {
-          var gstType = m.querySelector('#npb-gst').value;
-          linesEl.innerHTML = lines.map(function (ln, idx) {
-            var pRanges = ranges.filter(function (r) { return r.product_id === Number(ln.product_id); });
-            if (!pRanges.some(function (r) { return r.id === Number(ln.range_id); })) {
-              ln.range_id = pRanges[0] ? pRanges[0].id : null;
-            }
-            var rModels = models.filter(function (mod) { return mod.range_id === Number(ln.range_id); });
-            if (!rModels.some(function (mod) { return mod.id === Number(ln.model_id); })) {
-              ln.model_id = rModels[0] ? rModels[0].id : null;
-            }
-            var mParts = spareParts.filter(function (pt) { return pt.model_id === Number(ln.model_id); });
-            if (ln.item_type === 'part' && !mParts.some(function (pt) { return pt.id === Number(ln.part_id); })) {
-              ln.part_id = mParts[0] ? mParts[0].id : null;
-            }
-            var selModelObj = models.find(function (mod) { return mod.id === Number(ln.model_id); });
-            var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
-            var pct = gstType === 'none' ? 0 : Number(ln.gst_percent || 0);
-            var lineTot = Math.round((tax + (tax * pct) / 100) * 100) / 100;
-
-            return '<div class="inv-line-card" data-lidx="' + idx + '">' +
-              '<div class="inv-line-head">' +
-              '<b>Line #' + (idx + 1) + '</b>' +
-              '<div style="display:flex;align-items:center;gap:10px">' +
-              '<span class="small strong">Item Total: ' + fmtRs(lineTot) + '</span>' +
-              (lines.length > 1 ? '<button type="button" class="btn danger small" data-rm-line="' + idx + '">Remove</button>' : '') +
-              '</div></div>' +
-              '<div class="inv-line-grid">' +
-              '<div class="field"><label>Item Type</label><select data-lf="item_type" data-idx="' + idx + '">' +
-              '<option value="part"' + (ln.item_type === 'part' ? ' selected' : '') + '>Spare Part</option>' +
-              '<option value="finished_product"' + (ln.item_type === 'finished_product' ? ' selected' : '') + '>Finished Product</option>' +
-              '</select></div>' +
-              '<div class="field"><label>Product</label><select data-lf="product_id" data-idx="' + idx + '">' +
-              products.map(function (p) { return '<option value="' + p.id + '"' + (Number(ln.product_id) === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
-              '</select></div>' +
-              '<div class="field"><label>Range</label><select data-lf="range_id" data-idx="' + idx + '">' +
-              (pRanges.length ? pRanges.map(function (r) { return '<option value="' + r.id + '"' + (Number(ln.range_id) === r.id ? ' selected' : '') + '>' + esc(r.name + ' (' + r.code + ')') + '</option>'; }).join('') : '<option value="">No ranges</option>') +
-              '</select></div>' +
-              '<div class="field"><label>Model</label><select data-lf="model_id" data-idx="' + idx + '">' +
-              (rModels.length ? rModels.map(function (mod) { return '<option value="' + mod.id + '"' + (Number(ln.model_id) === mod.id ? ' selected' : '') + '>' + esc(mod.name + ' (' + mod.code + ')') + '</option>'; }).join('') : '<option value="">No models</option>') +
-              '</select></div>' +
-              (ln.item_type === 'part'
-                ? '<div class="field span-6"><label>Spare Part (Adds to Warehouse Good Stock)</label><select data-lf="part_id" data-idx="' + idx + '">' +
-                  (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + ' (Warehouse Good: ' + pt.warehouse_good + ')') + '</option>'; }).join('') : '<option value="">No spare parts on this model</option>') +
-                  '</select></div>'
-                : '<div class="field span-6"><label>Finished Units (' + esc(selModelObj ? ('Current On Hand: ' + (selModelObj.finished_good_qty || 0)) : '') + ')</label>' +
-                  '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
-                  '<label class="checkbox-row" style="font-size:12.5px"><input type="checkbox" data-lf="generate_serial_batch" data-idx="' + idx + '"' + (ln.generate_serial_batch ? ' checked' : '') + '> <span>Auto-Generate Serial Batch</span></label>' +
-                  (ln.generate_serial_batch ? '<input type="date" data-lf="mfg_date" data-idx="' + idx + '" value="' + esc(ln.mfg_date || new Date().toISOString().slice(0, 10)) + '" style="width:auto;padding:5px 8px">' : '') +
-                  '</div></div>') +
-              '<div class="field span-2"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
-              '<div class="field span-2"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
-              '<div class="field span-2"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + (gstType === 'none' ? 0 : ln.gst_percent) + '"' + (gstType === 'none' ? ' disabled' : '') + '></div>' +
-              '</div></div>';
-          }).join('');
-
-          linesEl.querySelectorAll('[data-rm-line]').forEach(function (b) {
-            b.onclick = function () { lines.splice(Number(b.dataset.rmLine), 1); renderLines(); refreshTotals(); };
-          });
-          linesEl.querySelectorAll('select[data-lf], input[type="checkbox"][data-lf], input[type="date"][data-lf]').forEach(function (el) {
-            el.onchange = function () {
-              var i = Number(el.dataset.idx), f = el.dataset.lf;
-              if (el.type === 'checkbox') lines[i][f] = el.checked;
-              else if (f === 'product_id' || f === 'range_id' || f === 'model_id' || f === 'part_id') lines[i][f] = el.value ? Number(el.value) : null;
-              else lines[i][f] = el.value;
-              renderLines();
-              refreshTotals();
-            };
-          });
-          linesEl.querySelectorAll('input[type="number"][data-lf]').forEach(function (el) {
-            el.oninput = function () {
-              var i = Number(el.dataset.idx), f = el.dataset.lf;
-              lines[i][f] = Number(el.value || 0);
-              var card = el.closest('.inv-line-card');
-              var gstTypeNow = m.querySelector('#npb-gst').value;
-              var taxNow = Math.round((Number(lines[i].qty || 0) * Number(lines[i].rate || 0)) * 100) / 100;
-              var pctNow = gstTypeNow === 'none' ? 0 : Number(lines[i].gst_percent || 0);
-              var totNow = Math.round((taxNow + (taxNow * pctNow) / 100) * 100) / 100;
-              var lbl = card ? card.querySelector('.inv-line-head .strong') : null;
-              if (lbl) lbl.textContent = 'Item Total: ' + fmtRs(totNow);
-              refreshTotals();
-            };
-          });
-        }
-
-        m.querySelector('#npb-gst').onchange = function () { renderLines(); refreshTotals(); };
-        m.querySelector('#npb-add-line').onclick = function () {
-          lines.push({
-            item_type: 'part',
-            product_id: firstProd ? firstProd.id : null,
-            range_id: firstRange ? firstRange.id : null,
-            model_id: firstModel ? firstModel.id : null,
-            part_id: firstPart ? firstPart.id : null,
-            qty: 1,
-            rate: 100,
-            gst_percent: 18,
-            generate_serial_batch: false,
-            mfg_date: new Date().toISOString().slice(0, 10)
-          });
-          renderLines();
-          refreshTotals();
-        };
-        m.querySelector('#npb-cancel').onclick = closeModal;
-
-        renderLines();
-        refreshTotals();
-
-        m.querySelector('#npb-save').onclick = async function () {
-          var vId = m.querySelector('#npb-v').value;
-          if (!vId) { toast('Add and select a Vendor first', 'error'); return; }
-          for (var k = 0; k < lines.length; k++) {
-            if (lines[k].item_type === 'part' && !lines[k].part_id) {
-              toast('Line ' + (k + 1) + ': Select a valid Spare Part', 'error');
-              return;
-            }
-            if (lines[k].item_type === 'finished_product' && !lines[k].model_id) {
-              toast('Line ' + (k + 1) + ': Select a valid Model', 'error');
-              return;
-            }
-          }
-          var pAmt = Number(m.querySelector('#npb-pamt').value || 0);
-          var payload = {
-            vendor_id: Number(vId),
-            supplier_bill_no: m.querySelector('#npb-sbn').value.trim() || null,
-            bill_date: m.querySelector('#npb-date').value,
-            gst_type: m.querySelector('#npb-gst').value,
-            notes: m.querySelector('#npb-note').value.trim() || null,
-            items: lines.map(function (ln) {
-              return {
-                item_type: ln.item_type,
-                product_id: ln.product_id,
-                range_id: ln.range_id,
-                model_id: ln.model_id,
-                part_id: ln.item_type === 'part' ? ln.part_id : null,
-                qty: Number(ln.qty),
-                rate: Number(ln.rate),
-                gst_percent: Number(ln.gst_percent),
-                generate_serial_batch: ln.item_type === 'finished_product' ? Boolean(ln.generate_serial_batch) : false,
-                mfg_date: ln.mfg_date
-              };
-            }),
-            initial_payment: pAmt > 0 ? {
-              amount: pAmt,
-              mode: m.querySelector('#npb-pmode').value,
-              reference_id: m.querySelector('#npb-pref').value.trim() || null,
-              paid_at: m.querySelector('#npb-date').value
-            } : null
-          };
-          var fileInput = m.querySelector('#npb-file');
-          try {
-            var res;
-            if (fileInput && fileInput.files && fileInput.files[0]) {
-              var fd = new FormData();
-              fd.append('payload', JSON.stringify(payload));
-              fd.append('attachment', fileInput.files[0]);
-              res = await Api.post('/api/v1/purchases', fd);
-            } else {
-              res = await Api.post('/api/v1/purchases', payload);
-            }
-            ovCache = null;
-            var batchInfo = (res.generated_batches && res.generated_batches.length)
-              ? (' · Batches: ' + res.generated_batches.map(function (b) { return b.batch_no; }).join(', '))
-              : '';
-            toast('Purchase Bill ' + res.purchase.purchase_no + ' saved & stocked' + batchInfo, 'success');
-            closeModal();
-            load();
-          } catch (e) { toast(e.message, 'error'); }
-        };
-      }).catch(function (e) { toast(e.message, 'error'); });
+      openPurchaseFormModal(vendors, null, function () { load(); });
     }
 
     async function load(silent) {
@@ -6417,6 +7326,7 @@
                   '<td>' + payBadge(b.payment_status) + '</td>' +
                   '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
                   '<button type="button" class="btn secondary small" data-pb-view="' + b.id + '">Inspect / Pay</button>' +
+                  '<button type="button" class="btn small" data-pb-edit="' + b.id + '">Edit</button>' +
                   '<button type="button" class="btn ghost small" data-pb-pdf="' + b.id + '" data-no="' + esc(b.purchase_no) + '">PDF</button>' +
                   '</div></td></tr>';
               }).join('') + '</tbody></table></div>' : '<div class="empty">No purchase bills match your filters. Click "+ New Purchase Bill" to record one.</div>') +
@@ -6434,21 +7344,22 @@
             '<button type="button" class="btn small" id="dn-go">Filter</button>' +
             '<button type="button" class="btn ghost small" id="dn-reset">Reset</button>' +
             '</div>' +
-            (debitNotes.length ? '<div class="table-wrap"><table><thead><tr><th>DN No &amp; Date</th><th>Vendor &amp; Bill Ref</th><th>Reason</th><th>Items Summary</th><th>Subtotal &amp; GST</th><th>Grand Total</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+            (debitNotes.length ? '<div class="table-wrap"><table><thead><tr><th>DN No &amp; Date</th><th>Vendor &amp; Bill Ref</th><th>Condition &amp; Reason</th><th>Items Summary</th><th>Subtotal &amp; GST</th><th>Grand Total</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
               debitNotes.map(function (d) {
                 var itemSummary = (d.items || []).map(function (it) {
                   return (it.part_name || it.model_name || 'Item') + ' × ' + it.qty;
                 }).join(', ');
                 return '<tr>' +
                   '<td><b class="mono">' + esc(d.dn_no) + '</b><div class="sub">' + esc(d.dn_date) + '</div></td>' +
-                  '<td><b>' + esc(d.vendor_name || '—') + '</b><div class="sub">' + (d.purchase_id ? ('Bill ID #' + d.purchase_id) : (d.vendor_city || '—')) + '</div></td>' +
-                  '<td><div>' + esc(d.reason) + '</div>' + (d.notes ? '<div class="sub">' + esc(d.notes) + '</div>' : '') + '</td>' +
+                  '<td><b>' + esc(d.vendor_name || '—') + '</b><div class="sub">' + esc(d.purchase_no ? ('Bill ' + d.purchase_no) : (d.purchase_id ? ('Bill ID #' + d.purchase_id) : (d.vendor_city || '—'))) + '</div></td>' +
+                  '<td>' + stockConditionBadge(d.stock_condition) + ' <span style="margin-left:4px">' + esc(d.reason) + '</span>' + (d.notes ? '<div class="sub">' + esc(d.notes) + '</div>' : '') + '</td>' +
                   '<td>' + esc(itemSummary || '—') + '</td>' +
                   '<td class="tnum">' + fmtRs(d.subtotal) + '<div class="sub">+ GST ' + fmtRs(d.gst_total) + '</div></td>' +
                   '<td class="tnum"><b>' + fmtRs(d.grand_total) + '</b></td>' +
                   '<td>' + noteStatusBadge(d.status) + '</td>' +
                   '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
                   '<button type="button" class="btn secondary small" data-dn-view="' + d.id + '">Inspect</button>' +
+                  (d.status !== 'cancelled' ? '<button type="button" class="btn small" data-dn-edit="' + d.id + '">Edit</button>' : '') +
                   '<button type="button" class="btn ghost small" data-dn-pdf="' + d.id + '" data-no="' + esc(d.dn_no) + '">PDF</button>' +
                   (d.status !== 'cancelled' ? '<button type="button" class="btn danger small" data-dn-cancel="' + d.id + '">Cancel</button>' : '') +
                   '</div></td></tr>';
@@ -6475,10 +7386,10 @@
             '</div>';
         }
 
-        var pGuide = renderFlowGuide('How Purchases & Vendor Debit Notes Sync', 'Purchase Bills restock your Warehouse immediately and Debit Notes return damaged stock back to vendors while updating bill dues.', [
-          ['Purchase Bills', 'Adding spare parts or finished units increases Warehouse Stock and optionally generates Serial Batches.'],
+        var pGuide = renderFlowGuide('How Purchases & Vendor Debit Notes Sync', 'Purchase Bills restock your Warehouse immediately and Debit Notes return Good or Defective stock back to vendors while updating bill dues.', [
+          ['Purchase Bills', 'Adding spare parts or finished units increases Warehouse Stock; edit bills anytime cleanly.'],
           ['Vendor Payments', 'Record partial or full payments to vendors and download GST Purchase Bill PDFs anytime.'],
-          ['Debit Notes (Returns)', 'Returning damaged stock deducts Warehouse Damaged Store and reduces linked unpaid Purchase Bill dues.']
+          ['Debit Notes (Returns)', 'Choose Good or Defective stock to return to vendors, adjust linked bills, or edit entries anytime.']
         ]);
         body.innerHTML = pGuide + kpis + tabsHtml + contentHtml;
         body.querySelectorAll('[data-ptab]').forEach(function (t) {
@@ -6500,6 +7411,12 @@
           body.querySelectorAll('[data-pb-view]').forEach(function (b) {
             b.onclick = function () { openPurchaseDetailModal(Number(b.dataset.pbView), load); };
           });
+          body.querySelectorAll('[data-pb-edit]').forEach(function (b) {
+            b.onclick = function () {
+              var bill = bills.find(function (x) { return String(x.id) === String(b.dataset.pbEdit); });
+              if (bill) openPurchaseFormModal(vendors, bill, function () { load(); });
+            };
+          });
           body.querySelectorAll('[data-pb-pdf]').forEach(function (b) {
             b.onclick = function () {
               Api.download('/api/v1/purchases/' + b.dataset.pbPdf + '/pdf', null, (b.dataset.no || 'purchase') + '.pdf')
@@ -6519,6 +7436,12 @@
           body.querySelector('#dn-reset').onclick = function () { dnSearch = ''; dnVendor = ''; dnStatus = ''; load(); };
           body.querySelectorAll('[data-dn-view]').forEach(function (b) {
             b.onclick = function () { openDebitNoteDetailModal(Number(b.dataset.dnView), load); };
+          });
+          body.querySelectorAll('[data-dn-edit]').forEach(function (b) {
+            b.onclick = function () {
+              var dn = debitNotes.find(function (x) { return String(x.id) === String(b.dataset.dnEdit); });
+              if (dn) openDebitNoteFormModal(vendors, function () { load(); }, dn);
+            };
           });
           body.querySelectorAll('[data-dn-pdf]').forEach(function (b) {
             b.onclick = function () {
@@ -6573,7 +7496,8 @@
       '</div>'
     );
     var body = document.getElementById('main-body');
-    var curTab = 'invoices';
+    var curTab = STATE.salesTab === 'credit_notes' ? 'credit_notes' : 'invoices';
+    STATE.salesTab = 'invoices';
     var fSearch = '';
     var fBuyerType = '';
     var fStatus = '';
@@ -6583,333 +7507,8 @@
     var cnRecipientType = '';
     var cnStatus = '';
 
-    var refCache = null;
-    async function ensureSalesRefs() {
-      if (!refCache) {
-        var [ov, dRes, cRes] = await Promise.all([
-          Api.get('/api/v1/inventory/overview'),
-          Api.get('/api/v1/dealers'),
-          Api.get('/api/v1/centres')
-        ]);
-        refCache = {
-          ov: ov,
-          dealers: Api.itemsOf(dRes).items,
-          centres: Api.itemsOf(cRes).items
-        };
-      }
-      return refCache;
-    }
-
     function openNewSalesModal() {
-      ensureSalesRefs().then(function (refs) {
-        var ov = refs.ov;
-        var dealers = refs.dealers.filter(function (d) { return d.active !== false; });
-        var centres = refs.centres.filter(function (c) { return c.active !== false; });
-        var products = ov.products || [];
-        var ranges = ov.ranges || [];
-        var models = ov.models || [];
-        var spareParts = ov.spare_parts || [];
-        var firstProd = products[0] || null;
-        var firstRange = firstProd ? ranges.find(function (r) { return r.product_id === firstProd.id; }) : null;
-        var firstModel = firstRange ? models.find(function (m) { return m.range_id === firstRange.id; }) : (models[0] || null);
-        var firstPart = firstModel ? spareParts.find(function (pt) { return pt.model_id === firstModel.id; }) : (spareParts[0] || null);
-
-        var batchCache = {};
-        var lines = [{
-          item_type: 'finished_product',
-          product_id: firstProd ? firstProd.id : null,
-          range_id: firstRange ? firstRange.id : null,
-          model_id: firstModel ? firstModel.id : null,
-          part_id: firstPart ? firstPart.id : null,
-          batch_id: null,
-          credit_centre_stock: true,
-          qty: 2,
-          rate: 2200,
-          gst_percent: 18
-        }];
-
-        var m = openModal('New Sales Invoice (Dealers / Service Centres / Direct Buyers)',
-          '<div class="form-row cols-3">' +
-          '<div class="field"><label for="nsi-bt">Buyer Type *</label><select id="nsi-bt">' +
-          '<option value="dealer">Dealer / Distributor</option>' +
-          '<option value="centre">Service Centre</option>' +
-          '<option value="direct">Direct Customer / Counter Sale</option>' +
-          '</select></div>' +
-          '<div class="field" id="nsi-party-wrap"></div>' +
-          '<div class="field"><label for="nsi-date">Invoice Date *</label><input id="nsi-date" type="date" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
-          '</div>' +
-          '<div class="form-row cols-3">' +
-          '<div class="field"><label for="nsi-gst">GST Treatment</label><select id="nsi-gst"><option value="cgst_sgst">CGST + SGST (Intra-State)</option><option value="igst">IGST (Inter-State)</option><option value="none">No GST</option></select></div>' +
-          '<div class="field"><label for="nsi-gstin">Buyer GSTIN (Optional)</label><input id="nsi-gstin" maxlength="15" placeholder="27AABCD1234E1Z2" style="text-transform:uppercase"></div>' +
-          '<div class="field"><label for="nsi-mob">Buyer Mobile (Optional)</label><input id="nsi-mob" type="tel" placeholder="Auto-filled for Dealer/Centre"></div>' +
-          '</div>' +
-          '<div class="form-row">' +
-          '<div class="field"><label for="nsi-addr">Billing / Dispatch Address</label><input id="nsi-addr" placeholder="Auto-filled for Dealer/Centre or enter manually"></div>' +
-          '<div class="field"><label for="nsi-note">Notes / Transport Ref</label><input id="nsi-note" placeholder="Dispatch / LR / Warranty batch remarks"></div>' +
-          '</div>' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">' +
-          '<h4 style="margin:0">Invoice Line Items &amp; Serial Batch Attachment</h4>' +
-          '<button type="button" class="btn secondary small" id="nsi-add-line">+ Add Line Item</button>' +
-          '</div>' +
-          '<div id="nsi-lines"></div>' +
-          '<div class="inv-totals-box" id="nsi-totals"></div>' +
-          '<div class="card" style="background:#F8FAFC;margin-bottom:0">' +
-          '<h4 style="margin-bottom:8px">Initial Receipt Collected Now (Optional — Leave 0 for Credit/Unpaid)</h4>' +
-          '<div class="form-row cols-3">' +
-          '<div class="field"><label for="nsi-pamt">Amount Received (Rs.)</label><input id="nsi-pamt" type="number" step="0.01" min="0" value="0"></div>' +
-          '<div class="field"><label for="nsi-pmode">Mode</label><select id="nsi-pmode"><option value="NEFT">NEFT</option><option value="UPI">UPI</option><option value="RTGS">RTGS</option><option value="Bank Transfer">Bank Transfer</option><option value="Cheque">Cheque</option><option value="Cash">Cash</option></select></div>' +
-          '<div class="field"><label for="nsi-pref">Transaction Ref No.</label><input id="nsi-pref" placeholder="Optional Ref No."></div>' +
-          '</div></div>' +
-          '<div class="modal-actions">' +
-          '<button type="button" class="btn secondary" id="nsi-cancel">Cancel</button>' +
-          '<button type="button" class="btn" id="nsi-save">Create Sales Invoice</button>' +
-          '</div>',
-          true
-        );
-
-        var btEl = m.querySelector('#nsi-bt');
-        var partyWrap = m.querySelector('#nsi-party-wrap');
-        var linesEl = m.querySelector('#nsi-lines');
-        var totalsEl = m.querySelector('#nsi-totals');
-
-        function renderPartyField() {
-          var bt = btEl.value;
-          if (bt === 'dealer') {
-            partyWrap.innerHTML = '<label for="nsi-did">Select Dealer *</label><select id="nsi-did">' +
-              (dealers.length ? dealers.map(function (d) { return '<option value="' + d.id + '">' + esc(d.name + (d.city ? ' (' + d.city + ')' : '')) + '</option>'; }).join('') : '<option value="">No dealers found</option>') +
-              '</select>';
-          } else if (bt === 'centre') {
-            partyWrap.innerHTML = '<label for="nsi-cid">Select Service Centre *</label><select id="nsi-cid">' +
-              (centres.length ? centres.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name + (c.city ? ' (' + c.city + ')' : '')) + '</option>'; }).join('') : '<option value="">No centres found</option>') +
-              '</select>';
-          } else {
-            partyWrap.innerHTML = '<label for="nsi-bname">Direct Buyer Name *</label><input id="nsi-bname" placeholder="Customer / Retail Firm Name">';
-          }
-        }
-
-        async function loadBatchesForModel(modelId) {
-          if (!modelId) return [];
-          if (batchCache[modelId]) return batchCache[modelId];
-          try {
-            var res = await Api.get('/api/v1/sales/serial-batches/' + modelId);
-            batchCache[modelId] = res.batches || [];
-          } catch (e) { batchCache[modelId] = []; }
-          return batchCache[modelId];
-        }
-
-        function refreshTotals() {
-          var gstType = m.querySelector('#nsi-gst').value;
-          var sub = 0, gst = 0;
-          lines.forEach(function (ln) {
-            var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
-            var pct = gstType === 'none' ? 0 : Number(ln.gst_percent || 0);
-            var gAmt = Math.round(((tax * pct) / 100) * 100) / 100;
-            sub += tax;
-            gst += gAmt;
-          });
-          sub = Math.round(sub * 100) / 100;
-          gst = Math.round(gst * 100) / 100;
-          var grand = Math.round((sub + gst) * 100) / 100;
-          var gstSubLbl = gstType === 'cgst_sgst'
-            ? ('CGST ' + fmtRs(gst / 2) + ' + SGST ' + fmtRs(gst / 2))
-            : (gstType === 'igst' ? ('IGST ' + fmtRs(gst)) : 'No GST');
-          totalsEl.innerHTML =
-            '<div class="tot-item"><div class="tot-lbl">Amount Before GST</div><div class="tot-val">' + fmtRs(sub) + '</div></div>' +
-            '<div class="tot-item"><div class="tot-lbl">GST Total</div><div class="tot-val">' + fmtRs(gst) + '</div><div class="small muted">' + esc(gstSubLbl) + '</div></div>' +
-            '<div class="tot-item"><div class="tot-lbl">Invoice Grand Total</div><div class="tot-val" style="color:var(--navy)">' + fmtRs(grand) + '</div></div>';
-        }
-
-        async function renderLines() {
-          var gstType = m.querySelector('#nsi-gst').value;
-          var bt = btEl.value;
-          var neededModels = Array.from(new Set(lines.filter(function (ln) { return ln.item_type === 'finished_product' && ln.model_id; }).map(function (ln) { return ln.model_id; })));
-          await Promise.all(neededModels.map(loadBatchesForModel));
-
-          linesEl.innerHTML = lines.map(function (ln, idx) {
-            var pRanges = ranges.filter(function (r) { return r.product_id === Number(ln.product_id); });
-            if (!pRanges.some(function (r) { return r.id === Number(ln.range_id); })) {
-              ln.range_id = pRanges[0] ? pRanges[0].id : null;
-            }
-            var rModels = models.filter(function (mod) { return mod.range_id === Number(ln.range_id); });
-            if (!rModels.some(function (mod) { return mod.id === Number(ln.model_id); })) {
-              ln.model_id = rModels[0] ? rModels[0].id : null;
-            }
-            var mParts = spareParts.filter(function (pt) { return pt.model_id === Number(ln.model_id); });
-            if (ln.item_type === 'part' && !mParts.some(function (pt) { return pt.id === Number(ln.part_id); })) {
-              ln.part_id = mParts[0] ? mParts[0].id : null;
-            }
-            var selModelObj = models.find(function (mod) { return mod.id === Number(ln.model_id); });
-            var modelBatches = (ln.model_id && batchCache[ln.model_id]) ? batchCache[ln.model_id] : [];
-            var availBatches = modelBatches.filter(function (b) { return b.available_count > 0; });
-            var tax = Math.round((Number(ln.qty || 0) * Number(ln.rate || 0)) * 100) / 100;
-            var pct = gstType === 'none' ? 0 : Number(ln.gst_percent || 0);
-            var lineTot = Math.round((tax + (tax * pct) / 100) * 100) / 100;
-
-            return '<div class="inv-line-card" data-lidx="' + idx + '">' +
-              '<div class="inv-line-head">' +
-              '<b>Line #' + (idx + 1) + '</b>' +
-              '<div style="display:flex;align-items:center;gap:10px">' +
-              '<span class="small strong">Item Total: ' + fmtRs(lineTot) + '</span>' +
-              (lines.length > 1 ? '<button type="button" class="btn danger small" data-rm-line="' + idx + '">Remove</button>' : '') +
-              '</div></div>' +
-              '<div class="inv-line-grid">' +
-              '<div class="field"><label>Item Type</label><select data-lf="item_type" data-idx="' + idx + '">' +
-              '<option value="finished_product"' + (ln.item_type === 'finished_product' ? ' selected' : '') + '>Finished Product</option>' +
-              '<option value="part"' + (ln.item_type === 'part' ? ' selected' : '') + '>Spare Part</option>' +
-              '</select></div>' +
-              '<div class="field"><label>Product</label><select data-lf="product_id" data-idx="' + idx + '">' +
-              products.map(function (p) { return '<option value="' + p.id + '"' + (Number(ln.product_id) === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
-              '</select></div>' +
-              '<div class="field"><label>Range</label><select data-lf="range_id" data-idx="' + idx + '">' +
-              (pRanges.length ? pRanges.map(function (r) { return '<option value="' + r.id + '"' + (Number(ln.range_id) === r.id ? ' selected' : '') + '>' + esc(r.name + ' (' + r.code + ')') + '</option>'; }).join('') : '<option value="">No ranges</option>') +
-              '</select></div>' +
-              '<div class="field"><label>Model' + (selModelObj && ln.item_type === 'finished_product' ? (' (On Hand: ' + (selModelObj.finished_good_qty || 0) + ')') : '') + '</label><select data-lf="model_id" data-idx="' + idx + '">' +
-              (rModels.length ? rModels.map(function (mod) { return '<option value="' + mod.id + '"' + (Number(ln.model_id) === mod.id ? ' selected' : '') + '>' + esc(mod.name + ' (' + mod.code + ')') + '</option>'; }).join('') : '<option value="">No models</option>') +
-              '</select></div>' +
-              (ln.item_type === 'part'
-                ? '<div class="field span-6"><label>Spare Part (Deducts Warehouse Good)</label><select data-lf="part_id" data-idx="' + idx + '">' +
-                  (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + ' (Warehouse Good: ' + pt.warehouse_good + ')') + '</option>'; }).join('') : '<option value="">No spare parts on this model</option>') +
-                  '</select>' +
-                  (bt === 'centre' ? '<label class="checkbox-row" style="margin-top:6px;font-size:12.5px"><input type="checkbox" data-lf="credit_centre_stock" data-idx="' + idx + '"' + (ln.credit_centre_stock !== false ? ' checked' : '') + '> <span>Credit purchased parts to Service Centre Good Stock</span></label>' : '') +
-                  '</div>'
-                : '<div class="field span-6"><label>Attach Serial Batch (' + (bt === 'dealer' ? 'Dealer Dispatch Trace' : 'Optional') + ')</label><select data-lf="batch_id" data-idx="' + idx + '">' +
-                  '<option value="">No Batch Attached (Count Only)</option>' +
-                  availBatches.map(function (b) { return '<option value="' + b.id + '"' + (Number(ln.batch_id) === b.id ? ' selected' : '') + '>' + esc(b.batch_no + ' — ' + b.available_count + ' avail (' + b.available_range + ')') + '</option>'; }).join('') +
-                  '</select></div>') +
-              '<div class="field span-2"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
-              '<div class="field span-2"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
-              '<div class="field span-2"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + (gstType === 'none' ? 0 : ln.gst_percent) + '"' + (gstType === 'none' ? ' disabled' : '') + '></div>' +
-              '</div></div>';
-          }).join('');
-
-          linesEl.querySelectorAll('[data-rm-line]').forEach(function (b) {
-            b.onclick = function () { lines.splice(Number(b.dataset.rmLine), 1); renderLines(); refreshTotals(); };
-          });
-          linesEl.querySelectorAll('select[data-lf], input[type="checkbox"][data-lf]').forEach(function (el) {
-            el.onchange = function () {
-              var i = Number(el.dataset.idx), f = el.dataset.lf;
-              if (el.type === 'checkbox') lines[i][f] = el.checked;
-              else if (f === 'product_id' || f === 'range_id' || f === 'model_id' || f === 'part_id' || f === 'batch_id') {
-                lines[i][f] = el.value ? Number(el.value) : null;
-                if (f === 'product_id' || f === 'range_id' || f === 'model_id') lines[i].batch_id = null;
-              } else {
-                lines[i][f] = el.value;
-              }
-              renderLines();
-              refreshTotals();
-            };
-          });
-          linesEl.querySelectorAll('input[type="number"][data-lf]').forEach(function (el) {
-            el.oninput = function () {
-              var i = Number(el.dataset.idx), f = el.dataset.lf;
-              lines[i][f] = Number(el.value || 0);
-              var card = el.closest('.inv-line-card');
-              var gstTypeNow = m.querySelector('#nsi-gst').value;
-              var taxNow = Math.round((Number(lines[i].qty || 0) * Number(lines[i].rate || 0)) * 100) / 100;
-              var pctNow = gstTypeNow === 'none' ? 0 : Number(lines[i].gst_percent || 0);
-              var totNow = Math.round((taxNow + (taxNow * pctNow) / 100) * 100) / 100;
-              var lbl = card ? card.querySelector('.inv-line-head .strong') : null;
-              if (lbl) lbl.textContent = 'Item Total: ' + fmtRs(totNow);
-              refreshTotals();
-            };
-          });
-        }
-
-        btEl.onchange = function () {
-          renderPartyField();
-          if (btEl.value === 'centre' && lines.length === 1 && lines[0].item_type === 'finished_product' && firstPart) {
-            lines[0].item_type = 'part';
-            lines[0].rate = 450;
-          }
-          renderLines();
-          refreshTotals();
-        };
-        m.querySelector('#nsi-gst').onchange = function () { renderLines(); refreshTotals(); };
-        m.querySelector('#nsi-add-line').onclick = function () {
-          lines.push({
-            item_type: btEl.value === 'centre' ? 'part' : 'finished_product',
-            product_id: firstProd ? firstProd.id : null,
-            range_id: firstRange ? firstRange.id : null,
-            model_id: firstModel ? firstModel.id : null,
-            part_id: firstPart ? firstPart.id : null,
-            batch_id: null,
-            credit_centre_stock: true,
-            qty: 1,
-            rate: 500,
-            gst_percent: 18
-          });
-          renderLines();
-          refreshTotals();
-        };
-        m.querySelector('#nsi-cancel').onclick = closeModal;
-
-        renderPartyField();
-        renderLines();
-        refreshTotals();
-
-        m.querySelector('#nsi-save').onclick = async function () {
-          var bt = btEl.value;
-          var dealerId = bt === 'dealer' ? (m.querySelector('#nsi-did') && m.querySelector('#nsi-did').value) : null;
-          var centreId = bt === 'centre' ? (m.querySelector('#nsi-cid') && m.querySelector('#nsi-cid').value) : null;
-          var buyerName = bt === 'direct' ? (m.querySelector('#nsi-bname') && m.querySelector('#nsi-bname').value.trim()) : null;
-          if (bt === 'dealer' && !dealerId) { toast('Select a Dealer', 'error'); return; }
-          if (bt === 'centre' && !centreId) { toast('Select a Service Centre', 'error'); return; }
-          if (bt === 'direct' && !buyerName) { toast('Enter Direct Buyer Name', 'error'); return; }
-
-          for (var k = 0; k < lines.length; k++) {
-            if (lines[k].item_type === 'part' && !lines[k].part_id) {
-              toast('Line ' + (k + 1) + ': Select a valid Spare Part', 'error');
-              return;
-            }
-            if (lines[k].item_type === 'finished_product' && !lines[k].model_id) {
-              toast('Line ' + (k + 1) + ': Select a valid Model', 'error');
-              return;
-            }
-          }
-
-          var pAmt = Number(m.querySelector('#nsi-pamt').value || 0);
-          var payload = {
-            buyer_type: bt,
-            dealer_id: dealerId ? Number(dealerId) : null,
-            centre_id: centreId ? Number(centreId) : null,
-            buyer_name: buyerName || null,
-            buyer_mobile: m.querySelector('#nsi-mob').value.trim() || null,
-            buyer_gstin: m.querySelector('#nsi-gstin').value.trim().toUpperCase() || null,
-            buyer_address: m.querySelector('#nsi-addr').value.trim() || null,
-            invoice_date: m.querySelector('#nsi-date').value,
-            gst_type: m.querySelector('#nsi-gst').value,
-            notes: m.querySelector('#nsi-note').value.trim() || null,
-            items: lines.map(function (ln) {
-              return {
-                item_type: ln.item_type,
-                product_id: ln.product_id,
-                range_id: ln.range_id,
-                model_id: ln.model_id,
-                part_id: ln.item_type === 'part' ? ln.part_id : null,
-                batch_id: ln.item_type === 'finished_product' && ln.batch_id ? Number(ln.batch_id) : null,
-                credit_centre_stock: bt === 'centre' && ln.item_type === 'part' ? (ln.credit_centre_stock !== false) : false,
-                qty: Number(ln.qty),
-                rate: Number(ln.rate),
-                gst_percent: Number(ln.gst_percent)
-              };
-            }),
-            initial_payment: pAmt > 0 ? {
-              amount: pAmt,
-              mode: m.querySelector('#nsi-pmode').value,
-              reference_id: m.querySelector('#nsi-pref').value.trim() || null,
-              paid_at: m.querySelector('#nsi-date').value
-            } : null
-          };
-
-          try {
-            var created = await Api.post('/api/v1/sales', payload);
-            refCache = null;
-            toast('Sales Invoice ' + created.invoice_no + ' created', 'success');
-            closeModal();
-            load();
-          } catch (e) { toast(e.message, 'error'); }
-        };
-      }).catch(function (e) { toast(e.message, 'error'); });
+      openSalesFormModal(null, function () { load(); });
     }
 
     async function load(silent) {
@@ -6989,25 +7588,31 @@
                   '<td>' + payBadge(inv.payment_status) + '</td>' +
                   '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
                   '<button type="button" class="btn secondary small" data-si-view="' + inv.id + '">Inspect / Collect</button>' +
+                  '<button type="button" class="btn small" data-si-edit="' + inv.id + '">Edit</button>' +
                   '<button type="button" class="btn ghost small" data-si-pdf="' + inv.id + '" data-no="' + esc(inv.invoice_no) + '">PDF</button>' +
                   '</div></td></tr>';
               }).join('') + '</tbody></table></div>' : '<div class="empty">No sales invoices match your filters. Click "+ New Sales Invoice" to raise one.</div>') +
             '</div>';
         } else {
-          contentHtml = '<div class="card"><div class="toolbar">' +
+          var pendingCnCount = creditNotes.filter(function (c) { return c.status === 'pending_approval'; }).length;
+          contentHtml = '<div class="card">' +
+            (pendingCnCount > 0 ? '<div class="callout" style="margin-top:0;margin-bottom:10px"><b>' + pendingCnCount + ' Credit Note Request(s) from Service Centres awaiting Owner approval.</b> Click <b>Approve</b> to sync stock and settle credit, or <b>Reject</b> with a reason.</div>' : '') +
+            '<div class="toolbar">' +
             '<div class="field" style="flex:1.4"><label for="cn-q">Search Credit Notes</label><input id="cn-q" value="' + esc(cnSearch) + '" placeholder="CN No, Recipient, Reason, Item"></div>' +
             '<div class="field"><label for="cn-rt">Recipient Type</label><select id="cn-rt"><option value="">All Recipients</option>' +
             '<option value="centre"' + (cnRecipientType === 'centre' ? ' selected' : '') + '>Service Centre</option>' +
             '<option value="dealer"' + (cnRecipientType === 'dealer' ? ' selected' : '') + '>Dealer / Distributor</option>' +
             '</select></div>' +
             '<div class="field"><label for="cn-st">Status</label><select id="cn-st"><option value="">All</option>' +
+            '<option value="pending_approval"' + (cnStatus === 'pending_approval' ? ' selected' : '') + '>Pending Approval</option>' +
             '<option value="issued"' + (cnStatus === 'issued' ? ' selected' : '') + '>Issued</option>' +
+            '<option value="rejected"' + (cnStatus === 'rejected' ? ' selected' : '') + '>Rejected</option>' +
             '<option value="cancelled"' + (cnStatus === 'cancelled' ? ' selected' : '') + '>Cancelled</option>' +
             '</select></div>' +
             '<button type="button" class="btn small" id="cn-go">Filter</button>' +
             '<button type="button" class="btn ghost small" id="cn-reset">Reset</button>' +
             '</div>' +
-            (creditNotes.length ? '<div class="table-wrap"><table><thead><tr><th>Credit Note No &amp; Date</th><th>Credited To</th><th>Reason &amp; Items</th><th>Credit Value</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+            (creditNotes.length ? '<div class="table-wrap"><table><thead><tr><th>Credit Note No &amp; Date</th><th>Credited To</th><th>Condition, Reason &amp; Items</th><th>Credit Value</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
               creditNotes.map(function (c) {
                 var itemSummary = (c.items || []).slice(0, 2).map(function (it) {
                   return (it.part_name || it.model_name || 'Item') + ' × ' + it.qty;
@@ -7015,22 +7620,24 @@
                 return '<tr>' +
                   '<td><b class="mono">' + esc(c.cn_no) + '</b><div class="sub">' + esc(c.cn_date) + '</div></td>' +
                   '<td><b>' + esc(c.recipient_name || '—') + '</b><div class="sub">' + badge(c.recipient_type === 'centre' ? 'Service Centre' : 'Dealer', 'grey') + '</div></td>' +
-                  '<td><div>' + esc(c.reason) + '</div><div class="sub">' + esc(itemSummary || '—') + '</div></td>' +
+                  '<td><div>' + stockConditionBadge(c.stock_condition) + ' <span style="margin-left:4px">' + esc(c.reason) + '</span></div><div class="sub">' + esc(itemSummary || '—') + '</div></td>' +
                   '<td class="tnum"><b>' + fmtRs(c.grand_total) + '</b></td>' +
                   '<td>' + noteStatusBadge(c.status) + '</td>' +
                   '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
+                  (c.status === 'pending_approval' ? '<button type="button" class="btn small" data-cn-approve="' + c.id + '">Approve</button><button type="button" class="btn danger small" data-cn-reject="' + c.id + '">Reject</button>' : '') +
                   '<button type="button" class="btn secondary small" data-cn-view="' + c.id + '">Inspect</button>' +
+                  (c.status !== 'cancelled' && c.status !== 'rejected' ? '<button type="button" class="btn small" data-cn-edit="' + c.id + '">Edit</button>' : '') +
                   '<button type="button" class="btn ghost small" data-cn-pdf="' + c.id + '" data-no="' + esc(c.cn_no) + '">PDF</button>' +
-                  (c.status !== 'cancelled' ? '<button type="button" class="btn danger small" data-cn-cancel="' + c.id + '">Cancel</button>' : '') +
+                  (c.status !== 'cancelled' && c.status !== 'rejected' ? '<button type="button" class="btn danger small" data-cn-cancel="' + c.id + '">Cancel</button>' : '') +
                   '</div></td></tr>';
               }).join('') + '</tbody></table></div>' : '<div class="empty">No credit notes found. Click "+ New Credit Note" to issue a return or credit adjustment.</div>') +
             '</div>';
         }
 
-        var sGuide = renderFlowGuide('How Sales Invoices & Credit Notes Sync', 'Dispatching stock reduces Warehouse inventory, links dealer serials for warranty lookup, and credits Service Centre stock.', [
+        var sGuide = renderFlowGuide('How Sales Invoices & Credit Notes Sync', 'Dispatching stock reduces Warehouse inventory, links dealer serials for warranty lookup, and Credit Notes sync Good or Defective stock.', [
           ['Tax Invoices', 'Select Dealers, Service Centres, or Direct Customers; attach Serial Batches for warranty tracking.'],
           ['Centre Stock Sync', 'Parts billed to a Service Centre can automatically add to that Centre\'s Good Stock.'],
-          ['Credit Notes', 'Record returned parts from Centres or Dealers into Warehouse Damaged Store cleanly.']
+          ['Credit Notes (Good / Defective)', 'Approve Service Centre Credit Note requests or issue Good/Defective return notes anytime.']
         ]);
         body.innerHTML = sGuide + kpis + tabsHtml + contentHtml;
         body.querySelectorAll('[data-stab]').forEach(function (t) {
@@ -7052,6 +7659,12 @@
           body.querySelectorAll('[data-si-view]').forEach(function (b) {
             b.onclick = function () { openSalesDetailModal(Number(b.dataset.siView), { readOnly: false, onUpdated: load }); };
           });
+          body.querySelectorAll('[data-si-edit]').forEach(function (b) {
+            b.onclick = function () {
+              var inv = invoices.find(function (x) { return String(x.id) === String(b.dataset.siEdit); });
+              if (inv) openSalesFormModal(inv, function () { load(); });
+            };
+          });
           body.querySelectorAll('[data-si-pdf]').forEach(function (b) {
             b.onclick = function () {
               Api.download('/api/v1/sales/' + b.dataset.siPdf + '/pdf', null, (b.dataset.no || 'invoice') + '.pdf')
@@ -7069,8 +7682,41 @@
           body.querySelector('#cn-go').onclick = applyCnF;
           body.querySelector('#cn-q').onkeydown = function (ev) { if (ev.key === 'Enter') applyCnF(); };
           body.querySelector('#cn-reset').onclick = function () { cnSearch = ''; cnRecipientType = ''; cnStatus = ''; load(); };
+          body.querySelectorAll('[data-cn-approve]').forEach(function (b) {
+            b.onclick = async function () {
+              try {
+                await Api.post('/api/v1/credit-notes/' + b.dataset.cnApprove + '/approve', {});
+                toast('Credit Note approved & stock updated!', 'success');
+                load();
+              } catch (e) { toast(e.message, 'error'); }
+            };
+          });
+          body.querySelectorAll('[data-cn-reject]').forEach(function (b) {
+            b.onclick = function () {
+              var rm = openModal('Reject Credit Note Request',
+                '<div class="field"><label for="cn-rj-r">Rejection Reason *</label><input id="cn-rj-r" placeholder="e.g. Discrepancy in returned qty"></div>' +
+                '<div class="modal-actions"><button type="button" class="btn secondary" id="cn-rj-no">Cancel</button><button type="button" class="btn danger" id="cn-rj-go">Confirm Reject</button></div>'
+              );
+              rm.querySelector('#cn-rj-no').onclick = closeModal;
+              rm.querySelector('#cn-rj-go').onclick = async function () {
+                try {
+                  var why = rm.querySelector('#cn-rj-r').value.trim() || 'Rejected by Owner';
+                  await Api.post('/api/v1/credit-notes/' + b.dataset.cnReject + '/reject', { reason: why });
+                  toast('Credit Note request rejected', 'success');
+                  closeModal();
+                  load();
+                } catch (e) { toast(e.message, 'error'); }
+              };
+            };
+          });
           body.querySelectorAll('[data-cn-view]').forEach(function (b) {
             b.onclick = function () { openCreditNoteDetailModal(Number(b.dataset.cnView), { readOnly: false, onUpdated: load }); };
+          });
+          body.querySelectorAll('[data-cn-edit]').forEach(function (b) {
+            b.onclick = function () {
+              var cn = creditNotes.find(function (x) { return String(x.id) === String(b.dataset.cnEdit); });
+              if (cn) openCreditNoteFormModal({ mode: 'edit', role: 'owner', existing: cn, onSaved: load });
+            };
           });
           body.querySelectorAll('[data-cn-pdf]').forEach(function (b) {
             b.onclick = function () {
@@ -7102,7 +7748,10 @@
 
   async function renderCentreInvoices() {
     renderStaffShell('#/app/centre-invoices', 'HQ Invoices & Credit Notes', '<div class="loading"><div class="spinner"></div>Loading invoices and credit notes from LUMOVIR HQ…</div>',
-      '<span class="badge green" title="Automatically refreshes every 5 seconds">Auto-Refresh: 5s</span>'
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<span class="badge green" title="Automatically refreshes every 5 seconds">Auto-Refresh: 5s</span>' +
+      '<button type="button" class="btn small" id="ci-new-cn-btn">+ Request Credit Note</button>' +
+      '</div>'
     );
     var body = document.getElementById('main-body');
     var curTab = 'invoices';
@@ -7128,22 +7777,36 @@
         var creditNotes = Api.itemsOf(cnRes).items;
         var sum = res.summary || {};
 
-        var note = renderFlowGuide('How HQ Invoices & Credit Notes Sync', 'Read-only view of GST spare part bills and damaged return credits issued to your Service Centre by Owner HQ.', [
+        function launchCentreCnModal(existing) {
+          openCreditNoteFormModal({
+            mode: existing ? 'edit' : 'create',
+            role: 'centre_admin',
+            existing: existing || null,
+            onSaved: function () {
+              curTab = 'credit_notes';
+              load(true);
+            }
+          });
+        }
+        var topCnBtn = document.getElementById('ci-new-cn-btn');
+        if (topCnBtn) topCnBtn.onclick = function () { launchCentreCnModal(null); };
+
+        var note = renderFlowGuide('How HQ Invoices & Credit Notes Sync', 'Inspect GST bills from HQ and request Good or Defective Credit Notes (synced to stock as soon as Owner approves).', [
           ['Spare Part Invoices', 'Covers spare parts billed to your branch (automatically added to Centre Good Stock when credited).'],
-          ['Payment Status', 'Track paid vs balance payable on HQ bills and download Tax Invoice PDFs anytime.'],
-          ['Credit Notes', 'Credit Notes confirm damaged warranty parts returned back to Owner HQ.']
+          ['Request Credit Notes', 'Submit Good or Defective stock return Credit Notes to Owner HQ and edit pending requests anytime.'],
+          ['Stock Updates on Approval', 'Once Owner approves a Credit Note, Centre & Warehouse Good/Defective counts adjust automatically.']
         ]);
         var kpis = '<div class="stat-grid">' +
           '<div class="stat"><div class="label">Total Invoices</div><div class="value">' + (sum.total_invoices != null ? sum.total_invoices : invoices.length) + '</div><div class="hint">Billed by Owner HQ</div></div>' +
           '<div class="stat"><div class="label">Total Billed</div><div class="value">' + fmtRs(sum.total_billed || 0) + '</div><div class="hint">Incl. GST</div></div>' +
-          '<div class="stat"><div class="label">Credit Notes</div><div class="value" style="color:var(--navy)">' + creditNotes.length + '</div><div class="hint">Damaged returns credited</div></div>' +
+          '<div class="stat"><div class="label">Credit Notes</div><div class="value" style="color:var(--navy)">' + creditNotes.length + '</div><div class="hint">' + creditNotes.filter(function (c) { return c.status === 'pending_approval'; }).length + ' pending Owner approval</div></div>' +
           '<div class="stat"><div class="label">Paid</div><div class="value" style="color:var(--green)">' + fmtRs(sum.total_paid || 0) + '</div><div class="hint">Settled with HQ</div></div>' +
           '<div class="stat"><div class="label">Balance Due</div><div class="value" style="color:' + ((sum.balance_due || 0) > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(sum.balance_due || 0) + '</div><div class="hint">Remaining payable</div></div>' +
           '</div>';
 
         var tabsHtml = '<div class="tabs">' +
           '<button type="button" class="' + (curTab === 'invoices' ? 'active' : '') + '" data-citab="invoices">Invoices from HQ (' + invoices.length + ')</button>' +
-          '<button type="button" class="' + (curTab === 'credit_notes' ? 'active' : '') + '" data-citab="credit_notes">Credit Notes from HQ (' + creditNotes.length + ')</button>' +
+          '<button type="button" class="' + (curTab === 'credit_notes' ? 'active' : '') + '" data-citab="credit_notes">Credit Notes &amp; Requests (' + creditNotes.length + ')</button>' +
           '</div>';
 
         var contentHtml = '';
@@ -7179,28 +7842,32 @@
           contentHtml = '<div class="card"><div class="toolbar">' +
             '<div class="field" style="flex:1.5"><label for="cicn-q">Search Credit Notes</label><input id="cicn-q" value="' + esc(cnSearch) + '" placeholder="CN No, Reason, Part"></div>' +
             '<div class="field"><label for="cicn-st">Status</label><select id="cicn-st"><option value="">All</option>' +
-            '<option value="issued"' + (cnStatus === 'issued' ? ' selected' : '') + '>Issued</option>' +
+            '<option value="pending_approval"' + (cnStatus === 'pending_approval' ? ' selected' : '') + '>Pending Approval</option>' +
+            '<option value="issued"' + (cnStatus === 'issued' ? ' selected' : '') + '>Approved / Issued</option>' +
+            '<option value="rejected"' + (cnStatus === 'rejected' ? ' selected' : '') + '>Rejected</option>' +
             '<option value="cancelled"' + (cnStatus === 'cancelled' ? ' selected' : '') + '>Cancelled</option>' +
             '</select></div>' +
             '<button type="button" class="btn small" id="cicn-go">Filter</button>' +
             '<button type="button" class="btn ghost small" id="cicn-reset">Reset</button>' +
+            '<button type="button" class="btn small" id="cicn-new-btn">+ Request Credit Note</button>' +
             '</div>' +
-            (creditNotes.length ? '<div class="table-wrap"><table><thead><tr><th>CN No &amp; Date</th><th>Reason &amp; Remarks</th><th>Items Credited</th><th>GST &amp; Grand Total</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+            (creditNotes.length ? '<div class="table-wrap"><table><thead><tr><th>CN No &amp; Date</th><th>Condition &amp; Reason</th><th>Items Credited</th><th>GST &amp; Grand Total</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
               creditNotes.map(function (c) {
                 var itemSummary = (c.items || []).map(function (it) {
                   return (it.part_name || it.model_name || 'Item') + ' × ' + it.qty;
                 }).join(', ');
                 return '<tr>' +
                   '<td><b class="mono">' + esc(c.cn_no) + '</b><div class="sub">' + esc(c.cn_date) + '</div></td>' +
-                  '<td><div>' + esc(c.reason) + '</div>' + (c.notes ? '<div class="sub">' + esc(c.notes) + '</div>' : '') + '</td>' +
+                  '<td>' + stockConditionBadge(c.stock_condition) + ' <span style="margin-left:4px">' + esc(c.reason) + '</span>' + (c.rejected_reason ? '<div class="sub" style="color:var(--red)">Rejected: ' + esc(c.rejected_reason) + '</div>' : (c.notes ? '<div class="sub">' + esc(c.notes) + '</div>' : '')) + '</td>' +
                   '<td>' + esc(itemSummary || '—') + '</td>' +
                   '<td class="tnum"><b>' + fmtRs(c.grand_total) + '</b><div class="sub">' + fmtRs(c.subtotal) + ' + GST ' + fmtRs(c.gst_total) + '</div></td>' +
                   '<td>' + noteStatusBadge(c.status) + '</td>' +
-                  '<td><div style="display:flex;gap:6px">' +
+                  '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
                   '<button type="button" class="btn secondary small" data-cicn-view="' + c.id + '">Inspect</button>' +
+                  (c.status === 'pending_approval' ? '<button type="button" class="btn small" data-cicn-edit="' + c.id + '">Edit</button>' : '') +
                   '<button type="button" class="btn ghost small" data-cicn-pdf="' + c.id + '" data-no="' + esc(c.cn_no) + '">PDF</button>' +
                   '</div></td></tr>';
-              }).join('') + '</tbody></table></div>' : '<div class="empty">No credit notes issued to your Service Centre yet.</div>') +
+              }).join('') + '</tbody></table></div>' : '<div class="empty">No credit notes or requests yet. Click "+ Request Credit Note" to submit one to Owner.</div>') +
             '</div>';
         }
 
@@ -7227,6 +7894,8 @@
             };
           });
         } else {
+          var newCnInTab = body.querySelector('#cicn-new-btn');
+          if (newCnInTab) newCnInTab.onclick = function () { launchCentreCnModal(null); };
           body.querySelector('#cicn-go').onclick = function () {
             cnSearch = body.querySelector('#cicn-q').value.trim();
             cnStatus = body.querySelector('#cicn-st').value;
@@ -7234,7 +7903,13 @@
           };
           body.querySelector('#cicn-reset').onclick = function () { cnSearch = ''; cnStatus = ''; load(); };
           body.querySelectorAll('[data-cicn-view]').forEach(function (b) {
-            b.onclick = function () { openCreditNoteDetailModal(Number(b.dataset.cicnView), { readOnly: true }); };
+            b.onclick = function () { openCreditNoteDetailModal(Number(b.dataset.cicnView), { readOnly: false, onUpdated: load }); };
+          });
+          body.querySelectorAll('[data-cicn-edit]').forEach(function (b) {
+            b.onclick = function () {
+              var cn = creditNotes.find(function (x) { return String(x.id) === String(b.dataset.cicnEdit); });
+              if (cn) launchCentreCnModal(cn);
+            };
           });
           body.querySelectorAll('[data-cicn-pdf]').forEach(function (b) {
             b.onclick = function () {
@@ -7294,22 +7969,20 @@
       location.hash = '#/staff-login';
       return renderStaffLogin();
     }
-    if (!STATE.lastMeCheck || (Date.now() - STATE.lastMeCheck) > 4000) {
+    if (!STATE.lastMeCheck || (Date.now() - STATE.lastMeCheck) > 60000) {
       STATE.lastMeCheck = Date.now();
-      try {
-        var me = await Api.get('/api/v1/auth/me');
+      Api.get('/api/v1/auth/me').then(function (me) {
         if (me && me.role) {
           Api.setSession(Api.getToken(), me);
-          u = me;
         }
-      } catch (meErr) {
+      }).catch(function (meErr) {
         if (meErr && (meErr.status === 401 || meErr.status === 403)) {
           Api.clearSession();
           toast(meErr.message || 'Session expired. Please sign in again.', 'error');
           location.hash = '#/staff-login';
-          return renderStaffLogin();
+          renderStaffLogin();
         }
-      }
+      });
     }
     if (path === '#/app' || path === '#/app/tech-jobs' || path === '#/app/care') {
       location.hash = roleHome(u.role);

@@ -662,7 +662,17 @@ centreRouter.post('/complaints/:cid/no-spare', centreOnly, (req: AuthRequest, re
     res.status(409).json({ detail: `Complaint is already ${c.status}` });
     return;
   }
-  if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
+  if (['registered', 'centre_assigned', 'technician_assigned'].includes(c.status)) {
+    c.status = 'in_progress';
+    db.complaintEvents.push({
+      id: nextId('complaint_events'),
+      complaint_id: c.id,
+      step: 'In Progress',
+      note: 'Site visit marked In Progress automatically during spares check',
+      actor_name: req.user!.name,
+      created_at: nowIso(),
+    });
+  } else if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
     res.status(409).json({ detail: 'Mark site visit In Progress (Step 2) before confirming spares' });
     return;
   }
@@ -699,7 +709,17 @@ centreRouter.post('/complaints/:cid/replacement-decision', centreOnly, (req: Aut
     res.status(409).json({ detail: `Complaint is already ${c.status}` });
     return;
   }
-  if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
+  if (['registered', 'centre_assigned', 'technician_assigned'].includes(c.status)) {
+    c.status = 'in_progress';
+    db.complaintEvents.push({
+      id: nextId('complaint_events'),
+      complaint_id: c.id,
+      step: 'In Progress',
+      note: 'Site visit marked In Progress automatically during unit replacement check',
+      actor_name: req.user!.name,
+      created_at: nowIso(),
+    });
+  } else if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
     res.status(409).json({ detail: 'Mark site visit In Progress (Step 2) before Unit Replacement check' });
     return;
   }
@@ -741,7 +761,17 @@ centreRouter.post('/complaints/:cid/service-report', centreOnly, (req: AuthReque
       res.status(409).json({ detail: `Complaint is already ${c.status}` });
       return;
     }
-    if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
+    if (['registered', 'centre_assigned', 'technician_assigned'].includes(c.status)) {
+      c.status = 'in_progress';
+      db.complaintEvents.push({
+        id: nextId('complaint_events'),
+        complaint_id: c.id,
+        step: 'In Progress',
+        note: 'Site visit marked In Progress automatically',
+        actor_name: req.user!.name,
+        created_at: nowIso(),
+      });
+    } else if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
       res.status(409).json({ detail: 'Mark site visit In Progress (Step 2) before submitting Service Report' });
       return;
     }
@@ -798,7 +828,17 @@ centreRouter.post('/complaints/:cid/use-parts', centreOnly, (req: AuthRequest, r
       res.status(409).json({ detail: `Cannot log parts on a ${c.status} complaint` });
       return;
     }
-    if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
+    if (['registered', 'centre_assigned', 'technician_assigned'].includes(c.status)) {
+      c.status = 'in_progress';
+      db.complaintEvents.push({
+        id: nextId('complaint_events'),
+        complaint_id: c.id,
+        step: 'In Progress',
+        note: 'Site visit marked In Progress automatically',
+        actor_name: req.user!.name,
+        created_at: nowIso(),
+      });
+    } else if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
       res.status(409).json({ detail: 'Mark site visit In Progress (Step 2) before logging spare parts' });
       return;
     }

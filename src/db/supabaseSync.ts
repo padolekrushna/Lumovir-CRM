@@ -47,6 +47,8 @@ const missingTablesWarned = new Set<string>();
 let serialDispatchUnsupported = false;
 let complaintExtraColsUnsupported = false;
 let paymentSpareDeductionUnsupported = false;
+let finishedDefectiveUnsupported = false;
+let noteExtraColsUnsupported = false;
 
 function isMissingRelationOrCacheErr(msg: string): boolean {
   return /does not exist|schema cache|PGRST205|Could not find the table/i.test(msg || '');
@@ -149,6 +151,27 @@ function stripPaymentSpareDeduction(rows: Array<Record<string, unknown>>): Array
   });
 }
 
+function stripFinishedDefective(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const { defective_qty: _dq, ...rest } = row;
+    return rest;
+  });
+}
+
+function stripNoteExtraCols(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const {
+      stock_condition: _sc,
+      requested_by_role: _rbr,
+      approved_by: _ab,
+      approved_at: _aa,
+      rejected_reason: _rr,
+      ...rest
+    } = row;
+    return rest;
+  });
+}
+
 async function upsertChunks(
   client: SupabaseClient,
   table: string,
@@ -166,6 +189,15 @@ async function upsertChunks(
   }
   if (table === 'payments' && paymentSpareDeductionUnsupported) {
     payload = stripPaymentSpareDeduction(payload);
+  }
+  if (table === 'finished_goods_stock' && finishedDefectiveUnsupported) {
+    payload = stripFinishedDefective(payload);
+  }
+  if (
+    (table === 'credit_notes' || table === 'credit_note_items' || table === 'debit_notes' || table === 'debit_note_items') &&
+    noteExtraColsUnsupported
+  ) {
+    payload = stripNoteExtraCols(payload);
   }
   const chunkSize = 250;
   for (let i = 0; i < payload.length; i += chunkSize) {
@@ -222,6 +254,23 @@ async function upsertChunks(
           `[SupabaseSync] 'payments.spare_part_deduction' column not present yet; retrying without it. Apply supabase/schema.sql migration.`
         );
         return upsertChunks(client, table, stripPaymentSpareDeduction(rows), onConflict, optional);
+      }
+      if (
+        table === 'finished_goods_stock' &&
+        !finishedDefectiveUnsupported &&
+        /defective_qty/i.test(error.message) &&
+        /column|schema cache/i.test(error.message)
+      ) {
+        finishedDefectiveUnsupported = true;
+        return upsertChunks(client, table, stripFinishedDefective(rows), onConflict, optional);
+      }
+      if (
+        (table === 'credit_notes' || table === 'credit_note_items' || table === 'debit_notes' || table === 'debit_note_items') &&
+        !noteExtraColsUnsupported &&
+        /(stock_condition|requested_by_role|approved_by|approved_at|rejected_reason|check constraint)/i.test(error.message)
+      ) {
+        noteExtraColsUnsupported = true;
+        return upsertChunks(client, table, stripNoteExtraCols(rows), onConflict, optional);
       }
       if (
         !talukaUnsupportedTables.has(table) &&
@@ -812,6 +861,7 @@ export function buildSnapshotPayload(includePinDirectory: boolean) {
       rows: db.finishedStock.map((fs) => ({
         model_id: fs.model_id,
         good_qty: fs.good_qty,
+        defective_qty: fs.defective_qty ?? 0,
         sold_qty: fs.sold_qty,
       })),
     },
@@ -935,11 +985,16 @@ export function buildSnapshotPayload(includePinDirectory: boolean) {
         cn_date: cleanDate(cn.cn_date),
         recipient_type: cn.recipient_type,
         recipient_id: cn.recipient_id,
+        stock_condition: cn.stock_condition || 'defective',
         reason: cn.reason,
         subtotal: cn.subtotal,
         gst_total: cn.gst_total,
         grand_total: cn.grand_total,
-        status: cn.status,
+        status: noteExtraColsUnsupported && cn.status === 'pending_approval' ? 'issued' : cn.status,
+        requested_by_role: cn.requested_by_role ?? null,
+        approved_by: cn.approved_by ?? null,
+        approved_at: cn.approved_at ?? null,
+        rejected_reason: cn.rejected_reason ?? null,
         notes: cn.notes ?? null,
         created_by: cn.created_by ?? null,
         created_at: cn.created_at,
@@ -954,6 +1009,7 @@ export function buildSnapshotPayload(includePinDirectory: boolean) {
         product_id: it.product_id ?? null,
         model_id: it.model_id ?? null,
         part_id: it.part_id ?? null,
+        stock_condition: it.stock_condition || 'defective',
         qty: it.qty,
         rate: it.rate,
         gst_percent: it.gst_percent,
@@ -970,6 +1026,7 @@ export function buildSnapshotPayload(includePinDirectory: boolean) {
         dn_date: cleanDate(dn.dn_date),
         vendor_id: dn.vendor_id,
         purchase_id: dn.purchase_id ?? null,
+        stock_condition: dn.stock_condition || 'defective',
         reason: dn.reason,
         subtotal: dn.subtotal,
         gst_total: dn.gst_total,
@@ -989,6 +1046,7 @@ export function buildSnapshotPayload(includePinDirectory: boolean) {
         product_id: it.product_id ?? null,
         model_id: it.model_id ?? null,
         part_id: it.part_id ?? null,
+        stock_condition: it.stock_condition || 'defective',
         qty: it.qty,
         rate: it.rate,
         gst_percent: it.gst_percent,
@@ -1155,8 +1213,13 @@ export async function syncDbToSupabase(includePinDirectory = false): Promise<voi
     ]);
   }
 
-  // Persist a fallback JSON ledger in Supabase `settings` whenever credit_notes / debit_notes SQL tables are absent
-  if (missingTablesWarned.has('credit_notes') || missingTablesWarned.has('debit_notes')) {
+  // Persist a fallback JSON ledger in Supabase `settings` whenever credit_notes / debit_notes SQL tables or extra columns are absent
+  if (
+    missingTablesWarned.has('credit_notes') ||
+    missingTablesWarned.has('debit_notes') ||
+    noteExtraColsUnsupported ||
+    finishedDefectiveUnsupported
+  ) {
     try {
       await client.from('settings').upsert(
         {
@@ -1166,6 +1229,7 @@ export async function syncDbToSupabase(includePinDirectory = false): Promise<voi
             creditNoteItems: db.creditNoteItems,
             debitNotes: db.debitNotes,
             debitNoteItems: db.debitNoteItems,
+            finishedStockDefective: db.finishedStock.map((f) => ({ model_id: f.model_id, defective_qty: f.defective_qty || 0 })),
           }),
           updated_by: 'SystemSync',
           updated_at: new Date().toISOString(),
@@ -1474,7 +1538,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     photo_product_url: cleanStr(r.photo_product_url),
     photo_serial_url: cleanStr(r.photo_serial_url),
     photo_card_url: cleanStr(r.photo_card_url),
-    status: r.status as 'active' | 'expired' | 'transferred',
+    status: r.status as 'active' | 'expired' | 'transferred' | 'void',
     manual_verified: Boolean(r.manual_verified),
     manual_verified_by: cleanStr(r.manual_verified_by),
     manual_verified_at: cleanStr(r.manual_verified_at),
@@ -1855,6 +1919,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
   db.finishedStock = finishedGoodsStock.map((r) => ({
     model_id: Number(r.model_id),
     good_qty: cleanNum(r.good_qty, 0),
+    defective_qty: cleanNum(r.defective_qty, 0),
     sold_qty: cleanNum(r.sold_qty, 0),
   }));
 
@@ -1964,11 +2029,16 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     cn_date: cleanDate(r.cn_date) || String(r.created_at || '').slice(0, 10),
     recipient_type: (r.recipient_type || 'centre') as 'centre' | 'dealer',
     recipient_id: Number(r.recipient_id),
+    stock_condition: r.stock_condition === 'good' ? 'good' : 'defective',
     reason: String(r.reason || ''),
     subtotal: cleanNum(r.subtotal, 0),
     gst_total: cleanNum(r.gst_total, 0),
     grand_total: cleanNum(r.grand_total, 0),
-    status: (r.status || 'issued') as 'issued' | 'applied' | 'cancelled',
+    status: (r.status || 'issued') as 'pending_approval' | 'issued' | 'applied' | 'rejected' | 'cancelled',
+    requested_by_role: cleanStr(r.requested_by_role),
+    approved_by: cleanStr(r.approved_by),
+    approved_at: cleanStr(r.approved_at),
+    rejected_reason: cleanStr(r.rejected_reason),
     notes: cleanStr(r.notes),
     created_by: cleanStr(r.created_by),
     created_at: String(r.created_at),
@@ -1981,6 +2051,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     product_id: r.product_id != null ? Number(r.product_id) : null,
     model_id: r.model_id != null ? Number(r.model_id) : null,
     part_id: r.part_id != null ? Number(r.part_id) : null,
+    stock_condition: r.stock_condition === 'good' ? 'good' : 'defective',
     qty: cleanNum(r.qty, 1),
     rate: cleanNum(r.rate, 0),
     gst_percent: cleanNum(r.gst_percent, 0),
@@ -1995,6 +2066,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     dn_date: cleanDate(r.dn_date) || String(r.created_at || '').slice(0, 10),
     vendor_id: Number(r.vendor_id),
     purchase_id: r.purchase_id != null ? Number(r.purchase_id) : null,
+    stock_condition: r.stock_condition === 'good' ? 'good' : 'defective',
     reason: String(r.reason || ''),
     subtotal: cleanNum(r.subtotal, 0),
     gst_total: cleanNum(r.gst_total, 0),
@@ -2012,6 +2084,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     product_id: r.product_id != null ? Number(r.product_id) : null,
     model_id: r.model_id != null ? Number(r.model_id) : null,
     part_id: r.part_id != null ? Number(r.part_id) : null,
+    stock_condition: r.stock_condition === 'good' ? 'good' : 'defective',
     qty: cleanNum(r.qty, 1),
     rate: cleanNum(r.rate, 0),
     gst_percent: cleanNum(r.gst_percent, 0),
@@ -2020,19 +2093,61 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     line_total: cleanNum(r.line_total, 0),
   }));
 
-  // Restore Credit/Debit Notes from fallback Supabase `settings` ledger if relational SQL tables aren't migrated yet
-  if (
-    fallbackNotesRaw &&
-    (missingTablesWarned.has('credit_notes') || missingTablesWarned.has('debit_notes')) &&
-    db.creditNotes.length === 0 &&
-    db.debitNotes.length === 0
-  ) {
+  // Restore Credit/Debit Notes from fallback Supabase `settings` ledger if relational SQL tables or extra columns aren't migrated yet
+  if (fallbackNotesRaw) {
     try {
       const parsed = JSON.parse(fallbackNotesRaw);
-      if (Array.isArray(parsed?.creditNotes)) db.creditNotes = parsed.creditNotes;
-      if (Array.isArray(parsed?.creditNoteItems)) db.creditNoteItems = parsed.creditNoteItems;
-      if (Array.isArray(parsed?.debitNotes)) db.debitNotes = parsed.debitNotes;
-      if (Array.isArray(parsed?.debitNoteItems)) db.debitNoteItems = parsed.debitNoteItems;
+      if ((missingTablesWarned.has('credit_notes') || missingTablesWarned.has('debit_notes')) && db.creditNotes.length === 0 && db.debitNotes.length === 0) {
+        if (Array.isArray(parsed?.creditNotes)) db.creditNotes = parsed.creditNotes;
+        if (Array.isArray(parsed?.creditNoteItems)) db.creditNoteItems = parsed.creditNoteItems;
+        if (Array.isArray(parsed?.debitNotes)) db.debitNotes = parsed.debitNotes;
+        if (Array.isArray(parsed?.debitNoteItems)) db.debitNoteItems = parsed.debitNoteItems;
+      } else {
+        // Merge extended fields (stock_condition / approval fields) if DB rows lacked those columns
+        if (Array.isArray(parsed?.creditNotes)) {
+          const mapCn = new Map<number, any>(parsed.creditNotes.map((x: any) => [Number(x.id), x]));
+          for (const cn of db.creditNotes) {
+            const fb = mapCn.get(cn.id);
+            if (fb) {
+              if (fb.stock_condition) cn.stock_condition = fb.stock_condition;
+              if (fb.status) cn.status = fb.status;
+              if (fb.requested_by_role !== undefined) cn.requested_by_role = fb.requested_by_role;
+              if (fb.approved_by !== undefined) cn.approved_by = fb.approved_by;
+              if (fb.approved_at !== undefined) cn.approved_at = fb.approved_at;
+              if (fb.rejected_reason !== undefined) cn.rejected_reason = fb.rejected_reason;
+            }
+          }
+        }
+        if (Array.isArray(parsed?.creditNoteItems)) {
+          const mapCni = new Map<number, any>(parsed.creditNoteItems.map((x: any) => [Number(x.id), x]));
+          for (const it of db.creditNoteItems) {
+            const fb = mapCni.get(it.id);
+            if (fb?.stock_condition) it.stock_condition = fb.stock_condition;
+          }
+        }
+        if (Array.isArray(parsed?.debitNotes)) {
+          const mapDn = new Map<number, any>(parsed.debitNotes.map((x: any) => [Number(x.id), x]));
+          for (const dn of db.debitNotes) {
+            const fb = mapDn.get(dn.id);
+            if (fb?.stock_condition) dn.stock_condition = fb.stock_condition;
+          }
+        }
+        if (Array.isArray(parsed?.debitNoteItems)) {
+          const mapDni = new Map<number, any>(parsed.debitNoteItems.map((x: any) => [Number(x.id), x]));
+          for (const it of db.debitNoteItems) {
+            const fb = mapDni.get(it.id);
+            if (fb?.stock_condition) it.stock_condition = fb.stock_condition;
+          }
+        }
+      }
+      if (Array.isArray(parsed?.finishedStockDefective)) {
+        for (const row of parsed.finishedStockDefective) {
+          const fs = db.finishedStock.find((f) => f.model_id === Number(row.model_id));
+          if (fs && (!fs.defective_qty || fs.defective_qty === 0) && Number(row.defective_qty) > 0) {
+            fs.defective_qty = Number(row.defective_qty);
+          }
+        }
+      }
     } catch {}
   }
 
@@ -2391,4 +2506,31 @@ export async function flushSupabaseSync(): Promise<void> {
     syncChain = syncChain.then(() => runBackgroundSync(includePinDir, 'Flush'));
   }
   await syncChain;
+}
+
+export async function pullSupabaseStateNow(): Promise<{
+  configured: boolean;
+  synced: boolean;
+  totalComplaints: number;
+  error?: string;
+}> {
+  if (isTestRuntime() || !isSupabaseConfigured()) {
+    return { configured: false, synced: false, totalComplaints: db.complaints.length };
+  }
+  const client = getSupabaseAdmin();
+  if (!client) {
+    return { configured: false, synced: false, totalComplaints: db.complaints.length };
+  }
+  try {
+    await flushSupabaseSync();
+    await hydrateFromSupabase(client);
+    return { configured: true, synced: true, totalComplaints: db.complaints.length };
+  } catch (err: any) {
+    return {
+      configured: true,
+      synced: false,
+      totalComplaints: db.complaints.length,
+      error: err?.message || 'Supabase sync error',
+    };
+  }
 }
