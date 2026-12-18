@@ -49,6 +49,7 @@ let complaintExtraColsUnsupported = false;
 let paymentSpareDeductionUnsupported = false;
 let finishedDefectiveUnsupported = false;
 let noteExtraColsUnsupported = false;
+let modelWarrantyColsUnsupported = false;
 
 function isMissingRelationOrCacheErr(msg: string): boolean {
   return /does not exist|schema cache|PGRST205|Could not find the table/i.test(msg || '');
@@ -172,6 +173,18 @@ function stripNoteExtraCols(rows: Array<Record<string, unknown>>): Array<Record<
   });
 }
 
+function stripModelWarrantyCols(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const {
+      warranty_months: _wm,
+      motor_warranty_months: _mwm,
+      electrical_warranty_months: _ewm,
+      ...rest
+    } = row;
+    return rest;
+  });
+}
+
 async function upsertChunks(
   client: SupabaseClient,
   table: string,
@@ -198,6 +211,9 @@ async function upsertChunks(
     noteExtraColsUnsupported
   ) {
     payload = stripNoteExtraCols(payload);
+  }
+  if (table === 'product_models' && modelWarrantyColsUnsupported) {
+    payload = stripModelWarrantyCols(payload);
   }
   const chunkSize = 250;
   for (let i = 0; i < payload.length; i += chunkSize) {
@@ -271,6 +287,18 @@ async function upsertChunks(
       ) {
         noteExtraColsUnsupported = true;
         return upsertChunks(client, table, stripNoteExtraCols(rows), onConflict, optional);
+      }
+      if (
+        table === 'product_models' &&
+        !modelWarrantyColsUnsupported &&
+        /(warranty_months|motor_warranty_months|electrical_warranty_months)/i.test(error.message) &&
+        /column|schema cache/i.test(error.message)
+      ) {
+        modelWarrantyColsUnsupported = true;
+        console.warn(
+          `[SupabaseSync] 'product_models' warranty columns not present yet; retrying without them. Apply supabase/schema.sql migration.`
+        );
+        return upsertChunks(client, table, stripModelWarrantyCols(rows), onConflict, optional);
       }
       if (
         !talukaUnsupportedTables.has(table) &&
@@ -1218,7 +1246,8 @@ export async function syncDbToSupabase(includePinDirectory = false): Promise<voi
     missingTablesWarned.has('credit_notes') ||
     missingTablesWarned.has('debit_notes') ||
     noteExtraColsUnsupported ||
-    finishedDefectiveUnsupported
+    finishedDefectiveUnsupported ||
+    modelWarrantyColsUnsupported
   ) {
     try {
       await client.from('settings').upsert(
@@ -1230,6 +1259,12 @@ export async function syncDbToSupabase(includePinDirectory = false): Promise<voi
             debitNotes: db.debitNotes,
             debitNoteItems: db.debitNoteItems,
             finishedStockDefective: db.finishedStock.map((f) => ({ model_id: f.model_id, defective_qty: f.defective_qty || 0 })),
+            modelWarranties: db.models.map((m) => ({
+              id: m.id,
+              warranty_months: m.warranty_months ?? null,
+              motor_warranty_months: m.motor_warranty_months ?? null,
+              electrical_warranty_months: m.electrical_warranty_months ?? null,
+            })),
           }),
           updated_by: 'SystemSync',
           updated_at: new Date().toISOString(),
@@ -1378,9 +1413,9 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     code: String(r.code),
     name: String(r.name),
     default_warranty_months: cleanNum(r.default_warranty_months, 24),
-    motor_warranty_months: r.motor_warranty_months !== null ? Number(r.motor_warranty_months) : null,
+    motor_warranty_months: r.motor_warranty_months != null ? Number(r.motor_warranty_months) : null,
     electrical_warranty_months:
-      r.electrical_warranty_months !== null ? Number(r.electrical_warranty_months) : null,
+      r.electrical_warranty_months != null ? Number(r.electrical_warranty_months) : null,
     active: Boolean(r.active),
   }));
 
@@ -1396,16 +1431,16 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
   db.models = models.map((r) => ({
     id: Number(r.id),
     product_id: Number(r.product_id),
-    range_id: r.range_id !== null ? Number(r.range_id) : null,
+    range_id: r.range_id != null ? Number(r.range_id) : null,
     code: String(r.code),
     name: String(r.name),
     series: String(r.series),
     size: cleanStr(r.size),
     colour: cleanStr(r.colour),
-    warranty_months: r.warranty_months !== null ? Number(r.warranty_months) : null,
-    motor_warranty_months: r.motor_warranty_months !== null ? Number(r.motor_warranty_months) : null,
+    warranty_months: r.warranty_months != null ? Number(r.warranty_months) : null,
+    motor_warranty_months: r.motor_warranty_months != null ? Number(r.motor_warranty_months) : null,
     electrical_warranty_months:
-      r.electrical_warranty_months !== null ? Number(r.electrical_warranty_months) : null,
+      r.electrical_warranty_months != null ? Number(r.electrical_warranty_months) : null,
     active: Boolean(r.active),
   }));
 
@@ -2145,6 +2180,16 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
           const fs = db.finishedStock.find((f) => f.model_id === Number(row.model_id));
           if (fs && (!fs.defective_qty || fs.defective_qty === 0) && Number(row.defective_qty) > 0) {
             fs.defective_qty = Number(row.defective_qty);
+          }
+        }
+      }
+      if (Array.isArray(parsed?.modelWarranties)) {
+        for (const row of parsed.modelWarranties) {
+          const m = db.models.find((mod) => mod.id === Number(row.id));
+          if (m) {
+            if (m.warranty_months == null && row.warranty_months != null) m.warranty_months = Number(row.warranty_months);
+            if (m.motor_warranty_months == null && row.motor_warranty_months != null) m.motor_warranty_months = Number(row.motor_warranty_months);
+            if (m.electrical_warranty_months == null && row.electrical_warranty_months != null) m.electrical_warranty_months = Number(row.electrical_warranty_months);
           }
         }
       }

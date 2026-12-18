@@ -168,7 +168,7 @@ create table if not exists warranties (
   photo_product_url text,
   photo_serial_url text,
   photo_card_url text,
-  status text not null default 'active' check (status in ('active', 'expired', 'transferred')),
+  status text not null default 'active' check (status in ('active', 'expired', 'transferred', 'void')),
   manual_verified boolean not null default false,
   manual_verified_by text,
   manual_verified_at timestamptz,
@@ -682,5 +682,11 @@ alter table if exists credit_notes add constraint credit_notes_status_check chec
 alter table if exists credit_note_items add column if not exists stock_condition text not null default 'defective';
 alter table if exists debit_notes add column if not exists stock_condition text not null default 'defective';
 alter table if exists debit_note_items add column if not exists stock_condition text not null default 'defective';
+alter table if exists product_models add column if not exists warranty_months integer;
+alter table if exists product_models add column if not exists motor_warranty_months integer;
+alter table if exists product_models add column if not exists electrical_warranty_months integer;
+alter table if exists sales_items add column if not exists credit_centre_stock boolean not null default false;
+alter table if exists warranties drop constraint if exists warranties_status_check;
+alter table if exists warranties add constraint warranties_status_check check (status in ('active', 'expired', 'transferred', 'void'));
 
 
