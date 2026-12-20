@@ -178,6 +178,18 @@ export const EXPECTED_SUPABASE_TABLES: TableSchemaExpectation[] = [
     requiredColumns: ['id', 'debit_note_id', 'item_type', 'model_id', 'part_id', 'stock_condition', 'qty', 'line_total'],
     criticalRecentColumns: ['stock_condition'],
   },
+  {
+    table: 'stock_ledger_entries',
+    requiredColumns: ['id', 'posting_date', 'item_type', 'warehouse', 'stock_condition', 'qty_change', 'voucher_type'],
+  },
+  {
+    table: 'batch_receipts',
+    requiredColumns: ['id', 'receipt_no', 'batch_id', 'model_id', 'inspected_by'],
+  },
+  {
+    table: 'supplier_claims',
+    requiredColumns: ['id', 'claim_no', 'vendor_id', 'item_type', 'qty_sent', 'status'],
+  },
 ];
 
 export interface TableCheckResult {

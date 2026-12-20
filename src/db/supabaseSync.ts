@@ -1082,6 +1082,78 @@ export function buildSnapshotPayload(includePinDirectory: boolean) {
         gst_amount: it.gst_amount,
         line_total: it.line_total,
       })),
+    },
+    {
+      table: 'stock_ledger_entries',
+      rows: db.stockLedger.map((e) => ({
+        id: e.id,
+        posting_date: e.posting_date,
+        item_type: e.item_type,
+        part_id: e.part_id ?? null,
+        model_id: e.model_id ?? null,
+        batch_id: e.batch_id ?? null,
+        serial_no: e.serial_no ?? null,
+        warehouse: e.warehouse,
+        centre_id: e.centre_id ?? null,
+        technician_id: e.technician_id ?? null,
+        stock_condition: e.stock_condition,
+        qty_change: e.qty_change,
+        valuation_rate: e.valuation_rate,
+        stock_value_change: e.stock_value_change,
+        voucher_type: e.voucher_type,
+        voucher_id: e.voucher_id ?? null,
+        voucher_no: e.voucher_no ?? null,
+        complaint_id: e.complaint_id ?? null,
+        reversal_of_id: e.reversal_of_id ?? null,
+        actor_name: e.actor_name ?? null,
+        actor_role: e.actor_role ?? null,
+        notes: e.notes ?? null,
+        created_at: e.created_at,
+      })),
+    },
+    {
+      table: 'batch_receipts',
+      rows: db.batchReceipts.map((r) => ({
+        id: r.id,
+        receipt_no: r.receipt_no,
+        batch_id: r.batch_id,
+        model_id: r.model_id,
+        purchase_invoice_id: r.purchase_invoice_id ?? null,
+        accepted_serials: r.accepted_serials,
+        rejected_serials: r.rejected_serials,
+        missing_serials: r.missing_serials,
+        extra_serials: r.extra_serials,
+        notes: r.notes ?? null,
+        inspected_by: r.inspected_by,
+        created_at: r.created_at,
+      })),
+    },
+    {
+      table: 'supplier_claims',
+      rows: db.supplierClaims.map((c) => ({
+        id: c.id,
+        claim_no: c.claim_no,
+        vendor_id: c.vendor_id,
+        item_type: c.item_type,
+        part_id: c.part_id ?? null,
+        model_id: c.model_id ?? null,
+        qty_sent: c.qty_sent,
+        qty_replaced: c.qty_replaced,
+        qty_repaired: c.qty_repaired,
+        qty_credited: c.qty_credited,
+        qty_rejected: c.qty_rejected,
+        qty_scrapped: c.qty_scrapped,
+        serial_nos: c.serial_nos,
+        complaint_ids: c.complaint_ids,
+        challan_ref: c.challan_ref ?? null,
+        dispatch_date: c.dispatch_date,
+        status: c.status,
+        debit_note_id: c.debit_note_id ?? null,
+        notes: c.notes ?? null,
+        created_by: c.created_by,
+        outcomes: c.outcomes,
+        created_at: c.created_at,
+      })),
     }
   );
 
@@ -1101,6 +1173,9 @@ const OPTIONAL_SYNC_TABLES = new Set([
   'credit_note_items',
   'debit_notes',
   'debit_note_items',
+  'stock_ledger_entries',
+  'batch_receipts',
+  'supplier_claims',
 ]);
 
 const SYNC_TIERS: string[][] = [
@@ -1133,6 +1208,9 @@ const SYNC_TIERS: string[][] = [
     'payments',
     'feedback',
     'notifications',
+    'stock_ledger_entries',
+    'batch_receipts',
+    'supplier_claims',
     'alerts',
     'activity_log',
   ],
@@ -1323,6 +1401,9 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     creditNoteItems,
     debitNotes,
     debitNoteItems,
+    stockLedgerEntries,
+    batchReceiptsRows,
+    supplierClaimsRows,
   ] = await Promise.all([
     fetchAllRows(client, 'pin_directory'),
     fetchAllRows(client, 'products', 'id'),
@@ -1370,6 +1451,9 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     fetchAllRows(client, 'credit_note_items', 'id', true),
     fetchAllRows(client, 'debit_notes', 'id', true),
     fetchAllRows(client, 'debit_note_items', 'id', true),
+    fetchAllRows(client, 'stock_ledger_entries', 'id', true),
+    fetchAllRows(client, 'batch_receipts', 'id', true),
+    fetchAllRows(client, 'supplier_claims', 'id', true),
   ]);
 
   let upgradedPinDir = false;
@@ -2128,6 +2212,72 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     line_total: cleanNum(r.line_total, 0),
   }));
 
+  db.stockLedger = stockLedgerEntries.map((r) => ({
+    id: Number(r.id),
+    posting_date: String(r.posting_date),
+    item_type: (r.item_type === 'finished_product' ? 'finished_product' : 'part') as 'part' | 'finished_product',
+    part_id: r.part_id != null ? Number(r.part_id) : null,
+    model_id: r.model_id != null ? Number(r.model_id) : null,
+    batch_id: r.batch_id != null ? Number(r.batch_id) : null,
+    serial_no: cleanStr(r.serial_no),
+    warehouse: String(r.warehouse || 'owner_good') as any,
+    centre_id: r.centre_id != null ? Number(r.centre_id) : null,
+    technician_id: r.technician_id != null ? Number(r.technician_id) : null,
+    stock_condition: String(r.stock_condition || 'good') as any,
+    qty_change: cleanNum(r.qty_change, 0),
+    valuation_rate: cleanNum(r.valuation_rate, 0),
+    stock_value_change: cleanNum(r.stock_value_change, 0),
+    voucher_type: String(r.voucher_type || 'manual'),
+    voucher_id: r.voucher_id != null ? Number(r.voucher_id) : null,
+    voucher_no: cleanStr(r.voucher_no),
+    complaint_id: r.complaint_id != null ? Number(r.complaint_id) : null,
+    reversal_of_id: r.reversal_of_id != null ? Number(r.reversal_of_id) : null,
+    actor_name: cleanStr(r.actor_name),
+    actor_role: cleanStr(r.actor_role),
+    notes: cleanStr(r.notes),
+    created_at: String(r.created_at),
+  }));
+
+  db.batchReceipts = batchReceiptsRows.map((r) => ({
+    id: Number(r.id),
+    receipt_no: String(r.receipt_no),
+    batch_id: Number(r.batch_id),
+    model_id: Number(r.model_id),
+    purchase_invoice_id: r.purchase_invoice_id != null ? Number(r.purchase_invoice_id) : null,
+    accepted_serials: Array.isArray(r.accepted_serials) ? r.accepted_serials : [],
+    rejected_serials: Array.isArray(r.rejected_serials) ? r.rejected_serials : [],
+    missing_serials: Array.isArray(r.missing_serials) ? r.missing_serials : [],
+    extra_serials: Array.isArray(r.extra_serials) ? r.extra_serials : [],
+    notes: cleanStr(r.notes),
+    inspected_by: String(r.inspected_by || 'Owner'),
+    created_at: String(r.created_at),
+  }));
+
+  db.supplierClaims = supplierClaimsRows.map((r) => ({
+    id: Number(r.id),
+    claim_no: String(r.claim_no),
+    vendor_id: Number(r.vendor_id),
+    item_type: (r.item_type === 'finished_product' ? 'finished_product' : 'part') as 'part' | 'finished_product',
+    part_id: r.part_id != null ? Number(r.part_id) : null,
+    model_id: r.model_id != null ? Number(r.model_id) : null,
+    qty_sent: cleanNum(r.qty_sent, 0),
+    qty_replaced: cleanNum(r.qty_replaced, 0),
+    qty_repaired: cleanNum(r.qty_repaired, 0),
+    qty_credited: cleanNum(r.qty_credited, 0),
+    qty_rejected: cleanNum(r.qty_rejected, 0),
+    qty_scrapped: cleanNum(r.qty_scrapped, 0),
+    serial_nos: Array.isArray(r.serial_nos) ? r.serial_nos : [],
+    complaint_ids: Array.isArray(r.complaint_ids) ? r.complaint_ids : [],
+    challan_ref: cleanStr(r.challan_ref),
+    dispatch_date: String(r.dispatch_date),
+    status: (r.status || 'dispatched') as any,
+    debit_note_id: r.debit_note_id != null ? Number(r.debit_note_id) : null,
+    notes: cleanStr(r.notes),
+    created_by: String(r.created_by || 'Owner'),
+    outcomes: Array.isArray(r.outcomes) ? r.outcomes : [],
+    created_at: String(r.created_at),
+  }));
+
   // Restore Credit/Debit Notes from fallback Supabase `settings` ledger if relational SQL tables or extra columns aren't migrated yet
   if (fallbackNotesRaw) {
     try {
@@ -2236,6 +2386,11 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
   setCounter('credit_note_items', maxIdOf(db.creditNoteItems));
   setCounter('debit_notes', maxIdOf(db.debitNotes));
   setCounter('debit_note_items', maxIdOf(db.debitNoteItems));
+  setCounter('stock_ledger', maxIdOf(db.stockLedger));
+  setCounter('batch_receipts', maxIdOf(db.batchReceipts));
+  setCounter('supplier_claims', maxIdOf(db.supplierClaims));
+  db.batchReceiptSeq = Math.max(db.batchReceiptSeq, db.batchReceipts.length);
+  db.supplierClaimSeq = Math.max(db.supplierClaimSeq, db.supplierClaims.length);
 
   // One-time demo ledger backfill for existing Supabase DBs hydrated before Purchase/Sales/Notes were added
   const shouldSeedLedger =

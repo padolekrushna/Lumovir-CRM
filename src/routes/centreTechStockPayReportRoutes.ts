@@ -39,6 +39,7 @@ import {
   usePartOnJob,
   verifyHappyCodeAndClose,
 } from '../logic.js';
+import { recordWarehouseTransfer } from '../erpLedger.js';
 import {
   db,
   enrichComplaint,
@@ -1154,6 +1155,45 @@ centreRouter.post('/stock/return', centreOnly, (req: AuthRequest, res) => {
     created_at: nowIso(),
   };
   db.challans.push(ch);
+  const retPart = db.parts.find((p) => p.id === partId);
+  if (qtyGood > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: partId,
+      model_id: retPart?.model_id ?? null,
+      from_warehouse: 'centre_good',
+      from_centre_id: cid,
+      from_condition: 'good',
+      to_warehouse: 'in_transit',
+      to_centre_id: cid,
+      to_condition: 'in_transit',
+      qty: qtyGood,
+      voucher_type: 'return_challan_dispatch',
+      voucher_id: ch.id,
+      voucher_no: ch.challan_no,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
+  if (qtyDef > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: partId,
+      model_id: retPart?.model_id ?? null,
+      from_warehouse: 'centre_defective',
+      from_centre_id: cid,
+      from_condition: 'defective',
+      to_warehouse: 'in_transit',
+      to_centre_id: cid,
+      to_condition: 'in_transit',
+      qty: qtyDef,
+      voucher_type: 'return_challan_dispatch',
+      voucher_id: ch.id,
+      voucher_no: ch.challan_no,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
   res.json(ch);
 });
 
@@ -1714,6 +1754,38 @@ stockRouter.post('/warehouse/purchase', ownerOnly, (req: AuthRequest, res) => {
     entered_by: req.user!.name,
     created_at: nowIso(),
   });
+  if (qtyGood > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      from_warehouse: 'vendor_external',
+      from_condition: 'good',
+      to_warehouse: 'owner_good',
+      to_condition: 'good',
+      qty: qtyGood,
+      voucher_type: 'warehouse_direct_purchase',
+      voucher_id: part.id,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
+  if (qtyDef > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      from_warehouse: 'vendor_external',
+      from_condition: 'defective',
+      to_warehouse: 'owner_defective',
+      to_condition: 'defective',
+      qty: qtyDef,
+      voucher_type: 'warehouse_direct_purchase',
+      voucher_id: part.id,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
   logActivity(req.user!.name, req.user!.role, `Warehouse purchase ${part.code || part.name} (+${qtyGood} good, +${qtyDef} def)`, 'warehouse_stock', part.id);
   res.json(stock);
 });
@@ -1828,6 +1900,22 @@ stockRouter.post('/requests/:rid/dispatch', ownerOnly, (req, res) => {
   const ch = db.challans.find((c) => c.related_request_id === r.id && c.type === 'transfer') || null;
   if (ch) ch.status = 'dispatched';
   r.status = 'dispatched';
+  const reqPart = db.parts.find((p) => p.id === r.part_id);
+  recordWarehouseTransfer({
+    item_type: 'part',
+    part_id: r.part_id,
+    model_id: reqPart?.model_id ?? null,
+    from_warehouse: 'owner_good',
+    from_condition: 'good',
+    to_warehouse: 'in_transit',
+    to_centre_id: r.centre_id,
+    to_condition: 'in_transit',
+    qty: r.qty,
+    voucher_type: 'stock_transfer_dispatch',
+    voucher_id: ch ? ch.id : r.id,
+    voucher_no: ch ? ch.challan_no : `REQ-${r.id}`,
+    notes: `Dispatched ${r.qty} qty to centre #${r.centre_id}`,
+  });
   for (const al of db.alerts) {
     if (al.type === 'stock_request' && al.related_id === r.id) al.is_read = true;
   }
@@ -1852,10 +1940,36 @@ stockRouter.post('/requests/:rid/confirm-receipt', stockStaff, (req: AuthRequest
     return;
   }
   const received = req.body?.received_qty !== undefined ? Number(req.body.received_qty) : r.qty;
+  if (!Number.isFinite(received) || !Number.isInteger(received) || received < 0 || received > r.qty) {
+    res.status(400).json({
+      detail: `received_qty must be a whole number between 0 and dispatched qty (${r.qty})`,
+    });
+    return;
+  }
   const stock = getCentreStock(r.centre_id, r.part_id);
   stock.good_qty += received;
   stock.good_received += received;
   const ch = db.challans.find((c) => c.related_request_id === r.id && c.type === 'transfer') || null;
+  const recvPart = db.parts.find((p) => p.id === r.part_id);
+  if (received > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: r.part_id,
+      model_id: recvPart?.model_id ?? null,
+      from_warehouse: 'in_transit',
+      from_centre_id: r.centre_id,
+      from_condition: 'in_transit',
+      to_warehouse: 'centre_good',
+      to_centre_id: r.centre_id,
+      to_condition: 'good',
+      qty: received,
+      voucher_type: 'stock_transfer_receipt',
+      voucher_id: ch ? ch.id : r.id,
+      voucher_no: ch ? ch.challan_no : `REQ-${r.id}`,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
   if (received !== r.qty) {
     r.status = 'discrepancy';
     if (ch) ch.status = 'received';
@@ -2050,13 +2164,136 @@ stockRouter.post('/challans/:cid/cancel', ownerOnly, (req: AuthRequest, res) => 
     res.status(400).json({ detail: 'reason is compulsory' });
     return;
   }
+  const cPart = db.parts.find((p) => p.id === c.part_id);
   if (c.type === 'transfer' && c.status === 'dispatched') {
     const wh = getWarehouseStock(c.part_id);
     wh.good_qty += c.qty_good;
+    if (c.related_request_id) {
+      const linkedReq = db.stockRequests.find((r) => r.id === c.related_request_id);
+      if (linkedReq && linkedReq.status === 'dispatched') {
+        linkedReq.status = 'cancelled';
+      }
+    }
+    if (c.qty_good > 0) {
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: c.part_id,
+        model_id: cPart?.model_id ?? null,
+        from_warehouse: 'in_transit',
+        from_centre_id: c.centre_id,
+        from_condition: 'in_transit',
+        to_warehouse: 'owner_good',
+        to_condition: 'good',
+        qty: c.qty_good,
+        voucher_type: 'challan_cancel_reversal',
+        voucher_id: c.id,
+        voucher_no: c.challan_no,
+        actor_name: req.user!.name,
+        actor_role: req.user!.role,
+        notes: reason,
+      });
+    }
+  } else if (c.type === 'transfer' && c.status === 'created' && c.related_request_id) {
+    const linkedReq = db.stockRequests.find((r) => r.id === c.related_request_id);
+    if (linkedReq && (linkedReq.status === 'approved' || linkedReq.status === 'requested')) {
+      linkedReq.status = 'cancelled';
+    }
   } else if (c.type === 'return' && c.status === 'created') {
     const cs = getCentreStock(c.centre_id, c.part_id);
     cs.good_qty += c.qty_good;
     cs.defective_qty += c.qty_defective;
+    if (c.qty_good > 0) {
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: c.part_id,
+        model_id: cPart?.model_id ?? null,
+        from_warehouse: 'in_transit',
+        from_centre_id: c.centre_id,
+        from_condition: 'in_transit',
+        to_warehouse: 'centre_good',
+        to_centre_id: c.centre_id,
+        to_condition: 'good',
+        qty: c.qty_good,
+        voucher_type: 'return_challan_cancel_reversal',
+        voucher_id: c.id,
+        voucher_no: c.challan_no,
+        actor_name: req.user!.name,
+        actor_role: req.user!.role,
+        notes: reason,
+      });
+    }
+    if (c.qty_defective > 0) {
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: c.part_id,
+        model_id: cPart?.model_id ?? null,
+        from_warehouse: 'in_transit',
+        from_centre_id: c.centre_id,
+        from_condition: 'in_transit',
+        to_warehouse: 'centre_defective',
+        to_centre_id: c.centre_id,
+        to_condition: 'defective',
+        qty: c.qty_defective,
+        voucher_type: 'return_challan_cancel_reversal',
+        voucher_id: c.id,
+        voucher_no: c.challan_no,
+        actor_name: req.user!.name,
+        actor_role: req.user!.role,
+        notes: reason,
+      });
+    }
+  } else if (c.type === 'return' && c.status === 'confirmed') {
+    const wh = getWarehouseStock(c.part_id);
+    if (wh.good_qty < c.qty_good || wh.defective_qty < c.qty_defective) {
+      res.status(409).json({
+        detail: 'Cannot cancel confirmed return challan: returned stock has already been consumed/dispatched from Owner warehouse',
+      });
+      return;
+    }
+    wh.good_qty -= c.qty_good;
+    wh.defective_qty -= c.qty_defective;
+    const cs = getCentreStock(c.centre_id, c.part_id);
+    cs.good_qty += c.qty_good;
+    cs.defective_qty += c.qty_defective;
+    cs.defective_returned_owner = Math.max(0, cs.defective_returned_owner - c.qty_defective);
+    if (c.qty_good > 0) {
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: c.part_id,
+        model_id: cPart?.model_id ?? null,
+        from_warehouse: 'owner_good',
+        from_condition: 'good',
+        to_warehouse: 'centre_good',
+        to_centre_id: c.centre_id,
+        to_condition: 'good',
+        qty: c.qty_good,
+        voucher_type: 'confirmed_return_cancel_reversal',
+        voucher_id: c.id,
+        voucher_no: c.challan_no,
+        actor_name: req.user!.name,
+        actor_role: req.user!.role,
+        notes: reason,
+      });
+    }
+    if (c.qty_defective > 0) {
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: c.part_id,
+        model_id: cPart?.model_id ?? null,
+        from_warehouse: 'owner_defective',
+        from_condition: 'defective',
+        to_warehouse: 'centre_defective',
+        to_centre_id: c.centre_id,
+        to_condition: 'defective',
+        qty: c.qty_defective,
+        voucher_type: 'confirmed_return_cancel_reversal',
+        voucher_id: c.id,
+        voucher_no: c.challan_no,
+        actor_name: req.user!.name,
+        actor_role: req.user!.role,
+        notes: reason,
+      });
+    }
   }
   c.status = 'cancelled';
   if (!Array.isArray(c.revision_history)) c.revision_history = [];
@@ -2080,6 +2317,10 @@ stockRouter.post('/challans/:cid/confirm', ownerOnly, (req: AuthRequest, res) =>
     res.status(400).json({ detail: 'Only return challans are confirmed here' });
     return;
   }
+  if (c.status === 'cancelled') {
+    res.status(409).json({ detail: 'Cannot confirm a cancelled challan' });
+    return;
+  }
   if (c.status === 'confirmed' || c.status === 'received') {
     res.status(409).json({ detail: `Challan already ${c.status}` });
     return;
@@ -2090,6 +2331,43 @@ stockRouter.post('/challans/:cid/confirm', ownerOnly, (req: AuthRequest, res) =>
   const cs = getCentreStock(c.centre_id, c.part_id);
   cs.defective_returned_owner += c.qty_defective;
   c.status = 'confirmed';
+  const confPart = db.parts.find((p) => p.id === c.part_id);
+  if (c.qty_good > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: c.part_id,
+      model_id: confPart?.model_id ?? null,
+      from_warehouse: 'in_transit',
+      from_centre_id: c.centre_id,
+      from_condition: 'in_transit',
+      to_warehouse: 'owner_good',
+      to_condition: 'good',
+      qty: c.qty_good,
+      voucher_type: 'return_challan_confirm',
+      voucher_id: c.id,
+      voucher_no: c.challan_no,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
+  if (c.qty_defective > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: c.part_id,
+      model_id: confPart?.model_id ?? null,
+      from_warehouse: 'in_transit',
+      from_centre_id: c.centre_id,
+      from_condition: 'in_transit',
+      to_warehouse: 'owner_defective',
+      to_condition: 'defective',
+      qty: c.qty_defective,
+      voucher_type: 'return_challan_confirm',
+      voucher_id: c.id,
+      voucher_no: c.challan_no,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
   logActivity(req.user!.name, req.user!.role, `Confirmed return challan ${c.challan_no}`, 'challan', c.id);
   res.json(c);
 });

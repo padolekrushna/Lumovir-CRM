@@ -61,6 +61,7 @@ export interface Serial {
   dealer_id?: number | null;
   sales_invoice_id?: number | null;
   purchase_invoice_id?: number | null;
+  inspection_status?: 'reserved' | 'accepted' | 'rejected' | 'quarantine';
   created_at: string;
 }
 
@@ -612,6 +613,7 @@ export interface CreditNote {
   approved_by?: string | null;
   approved_at?: string | null;
   rejected_reason?: string | null;
+  update_stock?: boolean;
   notes: string | null;
   created_by: string | null;
   created_at: string;
@@ -645,6 +647,7 @@ export interface DebitNote {
   gst_total: number;
   grand_total: number;
   status: 'issued' | 'settled' | 'cancelled';
+  update_stock?: boolean;
   notes: string | null;
   created_by: string | null;
   created_at: string;
@@ -664,6 +667,102 @@ export interface DebitNoteItem {
   taxable_amount: number;
   gst_amount: number;
   line_total: number;
+}
+
+export type StockWarehouseCode =
+  | 'owner_good'
+  | 'owner_defective'
+  | 'owner_quarantine'
+  | 'owner_repair'
+  | 'owner_scrap'
+  | 'in_transit'
+  | 'oem_claim_transit'
+  | 'centre_good'
+  | 'centre_defective'
+  | 'tech_good'
+  | 'tech_defective'
+  | 'customer_sold'
+  | 'customer_fitted'
+  | 'vendor_external'
+  | 'opening_balance';
+
+export type StockConditionCode = 'good' | 'defective' | 'quarantine' | 'repair' | 'scrap' | 'in_transit';
+
+export interface StockLedgerEntry {
+  id: number;
+  posting_date: string;
+  item_type: 'part' | 'finished_product';
+  part_id: number | null;
+  model_id: number | null;
+  batch_id: number | null;
+  serial_no: string | null;
+  warehouse: StockWarehouseCode;
+  centre_id: number | null;
+  technician_id: number | null;
+  stock_condition: StockConditionCode;
+  qty_change: number;
+  valuation_rate: number;
+  stock_value_change: number;
+  voucher_type: string;
+  voucher_id: number | null;
+  voucher_no: string | null;
+  complaint_id: number | null;
+  reversal_of_id: number | null;
+  actor_name: string | null;
+  actor_role: string | null;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface BatchReceipt {
+  id: number;
+  receipt_no: string;
+  batch_id: number;
+  model_id: number;
+  purchase_invoice_id: number | null;
+  accepted_serials: string[];
+  rejected_serials: string[];
+  missing_serials: string[];
+  extra_serials: string[];
+  notes: string | null;
+  inspected_by: string;
+  created_at: string;
+}
+
+export interface SupplierClaimOutcome {
+  id: number;
+  outcome: 'replaced' | 'repaired' | 'credited' | 'rejected' | 'scrapped';
+  qty: number;
+  debit_note_id: number | null;
+  reference_no: string | null;
+  notes: string | null;
+  recorded_by: string;
+  created_at: string;
+}
+
+export interface SupplierClaim {
+  id: number;
+  claim_no: string;
+  vendor_id: number;
+  item_type: 'part' | 'finished_product';
+  part_id: number | null;
+  model_id: number | null;
+  qty_sent: number;
+  qty_replaced: number;
+  qty_repaired: number;
+  qty_credited: number;
+  qty_rejected: number;
+  qty_scrapped: number;
+  serial_nos: string[];
+  complaint_ids: number[];
+  challan_ref: string | null;
+  dispatch_date: string;
+  status: 'dispatched' | 'partial' | 'settled' | 'closed';
+  debit_note_id: number | null;
+  notes: string | null;
+  created_by: string;
+  outcomes: SupplierClaimOutcome[];
+  created_at: string;
 }
 
 export const db = {
@@ -707,6 +806,9 @@ export const db = {
   creditNoteItems: [] as CreditNoteItem[],
   debitNotes: [] as DebitNote[],
   debitNoteItems: [] as DebitNoteItem[],
+  stockLedger: [] as StockLedgerEntry[],
+  batchReceipts: [] as BatchReceipt[],
+  supplierClaims: [] as SupplierClaim[],
   feedback: [] as Feedback[],
   notifications: [] as NotificationRow[],
   alerts: [] as AlertRow[],
@@ -719,6 +821,8 @@ export const db = {
   salesSeq: 0,
   creditNoteSeq: 0,
   debitNoteSeq: 0,
+  batchReceiptSeq: 0,
+  supplierClaimSeq: 0,
   customerOtps: new Map<string, { codeHash: string; expiresAt: number }>(),
   plainHappyCodes: new Map<number, string>(),
 };

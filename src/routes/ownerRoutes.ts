@@ -42,6 +42,7 @@ import {
   verifyBackupSnapshot,
   verifyHappyCodeAndClose,
 } from '../logic.js';
+import { recordWarehouseTransfer } from '../erpLedger.js';
 import { scheduleSupabaseSync } from '../db/supabaseSync.js';
 import { getEmailProviderStatus } from '../emailOtp.js';
 import { resolveManyIndianPincodes } from '../pincodeService.js';
@@ -2324,11 +2325,18 @@ ownerRouter.post('/replacements/:rid/approve', ownerOnly, (req: AuthRequest, res
     series: oldSerial.series,
     mfg_date: todayIso(),
     quantity: 1,
+    seq_start: null as number | null,
+    seq_end: null as number | null,
     created_by: req.user!.name,
     created_at: nowIso(),
   };
   db.serialBatches.push(batch);
   const newNo = nextSerial(model, oldSerial.series, todayIso());
+  const seqTail = Number(String(newNo).slice(-6));
+  if (Number.isFinite(seqTail) && seqTail > 0) {
+    batch.seq_start = seqTail;
+    batch.seq_end = seqTail;
+  }
   const newSerial = {
     id: nextId('serials'),
     serial_no: newNo,
@@ -2337,12 +2345,48 @@ ownerRouter.post('/replacements/:rid/approve', ownerOnly, (req: AuthRequest, res
     batch_id: batch.id,
     mfg_date: todayIso(),
     status: 'registered' as const,
+    inspection_status: 'accepted' as const,
     cancel_reason: null,
     created_at: nowIso(),
   };
   db.serials.push(newSerial);
   oldSerial.status = 'cancelled';
   oldSerial.cancel_reason = `Unit replaced by ${newNo}`;
+  recordWarehouseTransfer({
+    item_type: 'finished_product',
+    model_id: model.id,
+    batch_id: batch.id,
+    serial_no: newNo,
+    from_warehouse: 'owner_good',
+    from_condition: 'good',
+    to_warehouse: 'customer_sold',
+    to_condition: 'good',
+    qty: 1,
+    voucher_type: 'warranty_replacement_issue',
+    voucher_id: r.id,
+    voucher_no: `REP-${r.id}`,
+    complaint_id: r.complaint_id,
+    actor_name: req.user!.name,
+    actor_role: req.user!.role,
+    notes: `Replacement serial ${newNo} issued for cancelled ${oldSerial.serial_no}`,
+  });
+  recordWarehouseTransfer({
+    item_type: 'finished_product',
+    model_id: model.id,
+    serial_no: oldSerial.serial_no,
+    from_warehouse: 'customer_sold',
+    from_condition: 'defective',
+    to_warehouse: 'owner_defective',
+    to_condition: 'defective',
+    qty: 1,
+    voucher_type: 'warranty_replacement_return',
+    voucher_id: r.id,
+    voucher_no: `REP-${r.id}`,
+    complaint_id: r.complaint_id,
+    actor_name: req.user!.name,
+    actor_role: req.user!.role,
+    notes: `Defective unit ${oldSerial.serial_no} superseded by ${newNo}`,
+  });
   if (oldWarranty) {
     oldWarranty.status = 'transferred';
     oldWarranty.transfer_reason = `Superseded by replacement serial ${newNo}`;

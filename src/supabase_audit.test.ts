@@ -21,12 +21,12 @@ async function startTestServer() {
   return { server, baseUrl: `http://127.0.0.1:${port}` };
 }
 
-test('supabase/schema.sql and supabaseSync.ts cover all 46 tables including recent schema migrations', () => {
+test('supabase/schema.sql and supabaseSync.ts cover all 49 tables including recent schema migrations', () => {
   const parity = auditSchemaCodeParity();
   assert.deepEqual(parity.missingInSchemaSql, []);
   assert.deepEqual(parity.missingInSnapshotSync, []);
   assert.equal(parity.missingVoidWarrantyConstraint, false);
-  assert.equal(EXPECTED_SUPABASE_TABLES.length, 46);
+  assert.equal(EXPECTED_SUPABASE_TABLES.length, 49);
 
   const modelsSpec = EXPECTED_SUPABASE_TABLES.find((t) => t.table === 'product_models');
   assert.ok(modelsSpec?.requiredColumns.includes('warranty_months'));

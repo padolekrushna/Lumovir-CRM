@@ -38,12 +38,12 @@ async function main() {
   const sc = report.schemaCodeParity;
   console.log(
     `Schema Tables         : ${
-      sc.missingInSchemaSql.length === 0 ? 'PASS (all 46 tables in supabase/schema.sql)' : `FAIL missing: ${sc.missingInSchemaSql.join(', ')}`
+      sc.missingInSchemaSql.length === 0 ? 'PASS (all 49 tables in supabase/schema.sql)' : `FAIL missing: ${sc.missingInSchemaSql.join(', ')}`
     }`
   );
   console.log(
     `Snapshot Sync Map     : ${
-      sc.missingInSnapshotSync.length === 0 ? 'PASS (all 46 tables mapped in supabaseSync.ts)' : `FAIL missing: ${sc.missingInSnapshotSync.join(', ')}`
+      sc.missingInSnapshotSync.length === 0 ? 'PASS (all 49 tables mapped in supabaseSync.ts)' : `FAIL missing: ${sc.missingInSnapshotSync.join(', ')}`
     }`
   );
   console.log(

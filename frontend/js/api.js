@@ -77,8 +77,8 @@
     }
     return request(path, { method: 'GET' });
   }
-  function post(path, body) { return request(path, { method: 'POST', body: body }); }
-  function put(path, body) { return request(path, { method: 'PUT', body: body }); }
+  function post(path, body, opts) { return request(path, Object.assign({ method: 'POST', body: body }, opts || {})); }
+  function put(path, body, opts) { return request(path, Object.assign({ method: 'PUT', body: body }, opts || {})); }
   function del(path) { return request(path, { method: 'DELETE' }); }
 
   async function download(path, params, filename) {

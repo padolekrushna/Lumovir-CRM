@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,10 +19,27 @@ import {
 import { ownerRouter } from './routes/ownerRoutes.js';
 import { purchaseSalesRouter } from './routes/purchaseSalesRoutes.js';
 import { careRouter, publicRouter } from './routes/publicAndPortalRoutes.js';
+import { erpRouter } from './routes/erpRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..');
+
+const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+const IDEMPOTENCY_MAX_ENTRIES = 1000;
+const idempotencyCache = new Map<string, { status: number; body: unknown; expiresAt: number }>();
+
+function pruneIdempotencyCache(now: number) {
+  if (idempotencyCache.size < IDEMPOTENCY_MAX_ENTRIES) return;
+  for (const [k, v] of idempotencyCache.entries()) {
+    if (v.expiresAt <= now) idempotencyCache.delete(k);
+  }
+  while (idempotencyCache.size >= IDEMPOTENCY_MAX_ENTRIES) {
+    const oldest = idempotencyCache.keys().next().value;
+    if (!oldest) break;
+    idempotencyCache.delete(oldest);
+  }
+}
 
 export function createApp() {
   const app = express();
@@ -34,6 +52,42 @@ export function createApp() {
   );
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true }));
+
+  // Idempotency-Key guard to prevent duplicate stock/voucher postings on double-clicks or retries
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (!['POST', 'PUT', 'PATCH'].includes(req.method) || !req.path.startsWith('/api/v1/')) {
+      next();
+      return;
+    }
+    const rawKey = String(req.headers['idempotency-key'] || req.headers['x-idempotency-key'] || '').trim();
+    if (!rawKey) {
+      next();
+      return;
+    }
+    const authHeader = String(req.headers.authorization || 'anon');
+    const authScope = crypto.createHash('sha256').update(authHeader).digest('hex').slice(0, 16);
+    const cacheKey = `${authScope}:${req.method}:${req.originalUrl}:${rawKey}`;
+    const now = Date.now();
+    const cached = idempotencyCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      res.setHeader('X-Idempotent-Replay', 'true');
+      res.status(cached.status).json(cached.body);
+      return;
+    }
+    const origJson = res.json.bind(res);
+    res.json = (body: unknown) => {
+      if (res.statusCode < 500) {
+        pruneIdempotencyCache(now);
+        idempotencyCache.set(cacheKey, {
+          status: res.statusCode,
+          body,
+          expiresAt: now + IDEMPOTENCY_TTL_MS,
+        });
+      }
+      return origJson(body);
+    };
+    next();
+  });
 
   app.use((req, res, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && req.path.startsWith('/api/v1/')) {
@@ -80,6 +134,7 @@ export function createApp() {
   app.use('/api/v1/stock', stockRouter);
   app.use('/api/v1/payments', paymentsRouter);
   app.use('/api/v1/reports', reportsRouter);
+  app.use('/api/v1/erp', erpRouter);
   app.use('/api/v1', purchaseSalesRouter);
   app.use('/api/v1', ownerRouter);
 

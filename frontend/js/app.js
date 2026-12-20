@@ -652,6 +652,7 @@
       links.push({ h: '#/app/replacements', t: 'Replacements' });
       links.push({ sec: 'Inventory & Serials' });
       links.push({ h: '#/app/inventory', t: 'Inventory & Serials' });
+      links.push({ h: '#/app/stock-ledger', t: 'Stock Ledger & Reconcile' });
       links.push({ sec: 'Network & Billing' });
       links.push({ h: '#/app/purchases', t: 'Purchases & Debit Notes' });
       links.push({ h: '#/app/sales', t: 'Sales & Credit Notes' });
@@ -669,6 +670,7 @@
       links.push({ h: '#/app/complaints', t: 'Assigned Complaints' });
       links.push({ h: '#/app/centre-techs', t: 'My Technicians' });
       links.push({ h: '#/app/stock', t: 'Centre Stock & Returns' });
+      links.push({ h: '#/app/stock-ledger', t: 'My Stock Ledger' });
       links.push({ h: '#/app/replacements', t: 'Replacement Requests' });
       links.push({ h: '#/app/payments', t: 'Centre Balance & Statements' });
       links.push({ h: '#/app/centre-invoices', t: 'HQ Invoices & Credit Notes' });
@@ -8010,6 +8012,7 @@
     if (path === '#/app/sales') return renderSales();
     if (path === '#/app/replacements') return renderReplacements();
     if (path === '#/app/stock') return renderStock();
+    if (path === '#/app/stock-ledger') return renderStockLedger();
     if (path === '#/app/centres') return renderCentres();
     if (path === '#/app/users') return renderUsers();
     if (path === '#/app/payments') return renderPayments();
@@ -8021,6 +8024,299 @@
     if (path === '#/app/centre-dashboard') return renderCentreDashboard();
     if (path === '#/app/centre-techs') return renderCentreTechs();
     return renderHome();
+  }
+
+  // ---------- Stock Ledger, Reconciliation, OEM Claims & Batch QC ----------
+  function renderStockLedger() {
+    var ws = currentWorkspace();
+    var isOwner = ws.role === 'owner';
+    var activeTab = 'ledger';
+    renderStaffShell(
+      '#/app/stock-ledger',
+      isOwner ? 'Stock Ledger & Reconcile' : 'My Stock Ledger',
+      '<div class="loading"><div class="spinner"></div>Loading stock ledger…</div>',
+      '<button type="button" class="btn secondary small" id="sl-refresh-btn">Refresh</button>'
+    );
+    var body = document.getElementById('main-body');
+    var refBtn = document.getElementById('sl-refresh-btn');
+    if (refBtn) refBtn.onclick = function () { load(); };
+
+    var whFilter = '';
+    var condFilter = '';
+    var voucherFilter = '';
+
+    function fmtWarehouse(w) {
+      return String(w || '').replace(/_/g, ' ').replace(/\b\w/g, function (m) { return m.toUpperCase(); });
+    }
+
+    async function load() {
+      try {
+        var reqs = [
+          Api.get('/api/v1/erp/stock-ledger', {
+            warehouse: whFilter,
+            stock_condition: condFilter,
+            voucher_type: voucherFilter,
+            limit: 150
+          }),
+          Api.get('/api/v1/erp/defective-ageing')
+        ];
+        if (isOwner) {
+          reqs.push(Api.get('/api/v1/erp/reconciliation'));
+          reqs.push(Api.get('/api/v1/erp/supplier-claims'));
+          reqs.push(Api.get('/api/v1/erp/batch-receipts'));
+          reqs.push(Api.get('/api/v1/vendors'));
+          reqs.push(Api.get('/api/v1/stock/parts'));
+          reqs.push(Api.get('/api/v1/serials/batches'));
+        }
+        var results = await Promise.all(reqs);
+        var ledger = results[0] || { total: 0, items: [] };
+        var ageing = results[1] || { total_qty: 0, buckets: { '0-7d': 0, '8-30d': 0, '>30d': 0 }, items: [] };
+        var rec = isOwner ? results[2] : null;
+        var claims = isOwner ? (results[3] && results[3].items || []) : [];
+        var receipts = isOwner ? (results[4] && results[4].items || []) : [];
+        var vendors = isOwner ? (results[5] && results[5].items || []) : [];
+        var parts = isOwner ? (results[6] && results[6].items || []) : [];
+        var batches = isOwner ? (results[7] && results[7].items || []) : [];
+
+        var tabsHtml = isOwner
+          ? '<div class="tabs" style="margin-bottom:14px">' +
+            '<button type="button" class="tab ' + (activeTab === 'ledger' ? 'active' : '') + '" data-tab="ledger">Stock Ledger (' + esc(ledger.total) + ')</button>' +
+            '<button type="button" class="tab ' + (activeTab === 'reconcile' ? 'active' : '') + '" data-tab="reconcile">Reconciliation &amp; Ageing</button>' +
+            '<button type="button" class="tab ' + (activeTab === 'claims' ? 'active' : '') + '" data-tab="claims">OEM Claims (' + esc(claims.length) + ')</button>' +
+            '<button type="button" class="tab ' + (activeTab === 'qc' ? 'active' : '') + '" data-tab="qc">Batch Receipt QC (' + esc(receipts.length) + ')</button>' +
+            '</div>'
+          : '<div class="tabs" style="margin-bottom:14px">' +
+            '<button type="button" class="tab ' + (activeTab === 'ledger' ? 'active' : '') + '" data-tab="ledger">Movement Ledger (' + esc(ledger.total) + ')</button>' +
+            '<button type="button" class="tab ' + (activeTab === 'ageing' ? 'active' : '') + '" data-tab="ageing">Pending Defective Ageing (' + esc(ageing.total_qty) + ')</button>' +
+            '</div>';
+
+        var contentHtml = '';
+        if (activeTab === 'ledger') {
+          var whOpts = ['', 'owner_good', 'owner_defective', 'owner_quarantine', 'owner_scrap', 'in_transit', 'oem_claim_transit', 'centre_good', 'centre_defective', 'tech_good', 'tech_defective', 'customer_sold', 'customer_fitted', 'vendor_external', 'opening_balance'];
+          contentHtml =
+            '<div class="card"><div class="toolbar" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">' +
+            '<select id="sl-wh-filter" class="input" style="max-width:200px">' +
+            whOpts.map(function (w) { return '<option value="' + esc(w) + '"' + (whFilter === w ? ' selected' : '') + '>' + (w ? esc(fmtWarehouse(w)) : 'All Locations') + '</option>'; }).join('') +
+            '</select>' +
+            '<select id="sl-cond-filter" class="input" style="max-width:160px">' +
+            ['', 'good', 'defective', 'quarantine', 'in_transit', 'scrap'].map(function (c) { return '<option value="' + esc(c) + '"' + (condFilter === c ? ' selected' : '') + '>' + (c ? esc(fmtWarehouse(c)) : 'All Conditions') + '</option>'; }).join('') +
+            '</select>' +
+            '<input type="text" id="sl-voucher-filter" class="input" style="max-width:220px" placeholder="Filter voucher type…" value="' + esc(voucherFilter) + '">' +
+            '<button type="button" class="btn secondary small" id="sl-apply-filter">Apply</button>' +
+            '</div>' +
+            '<div class="table-wrap"><table class="table"><thead><tr><th>Date</th><th>Voucher</th><th>Item</th><th>Location</th><th>Condition</th><th class="num">Qty Δ</th><th class="num">Value Δ</th><th>Notes / Actor</th></tr></thead><tbody>' +
+            (ledger.items.length
+              ? ledger.items.map(function (e) {
+                  var itemLbl = e.item_type === 'part' ? ((e.part_code ? e.part_code + ' · ' : '') + (e.part_name || ('Part #' + e.part_id))) : (e.model_name || ('Model #' + e.model_id));
+                  var locLbl = fmtWarehouse(e.warehouse) + (e.centre_name ? ' (' + e.centre_name + ')' : '') + (e.technician_name ? ' (' + e.technician_name + ')' : '');
+                  var qColor = e.qty_change > 0 ? '#047857' : '#B91C1C';
+                  return '<tr><td>' + esc(e.posting_date) + '</td><td><b>' + esc(e.voucher_no || ('#' + (e.voucher_id || '-'))) + '</b><div class="small muted">' + esc(fmtWarehouse(e.voucher_type)) + '</div></td><td>' + esc(itemLbl) + (e.serial_no ? '<div class="small muted">SN: ' + esc(e.serial_no) + '</div>' : '') + '</td><td>' + esc(locLbl) + '</td><td><span class="badge">' + esc(e.stock_condition) + '</span></td><td class="num" style="font-weight:700;color:' + qColor + '">' + (e.qty_change > 0 ? '+' : '') + esc(e.qty_change) + '</td><td class="num">₹' + esc(e.stock_value_change) + '</td><td><div class="small">' + esc(e.notes || '') + '</div><div class="small muted">' + esc(e.actor_name || '') + '</div></td></tr>';
+                }).join('')
+              : '<tr><td colspan="8" class="muted" style="text-align:center;padding:20px">No stock ledger entries recorded yet.' + (isOwner ? ' Use "Backfill Opening Balances" under Reconciliation to seed existing stock.' : '') + '</td></tr>') +
+            '</tbody></table></div></div>';
+        } else if (activeTab === 'reconcile' && isOwner && rec) {
+          var s = rec.summary;
+          var dupEntries = Object.keys(rec.duplicates || {}).reduce(function (acc, k) {
+            var arr = rec.duplicates[k] || [];
+            return arr.length ? acc.concat([{ type: k, values: arr }]) : acc;
+          }, []);
+          var hasExceptions =
+            (rec.orphan_complaints && rec.orphan_complaints.length) ||
+            (rec.negative_stock && rec.negative_stock.length) ||
+            dupEntries.length ||
+            (rec.in_transit_challans && rec.in_transit_challans.length);
+          contentHtml =
+            '<div class="kpi-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:14px">' +
+            '<div class="card"><div class="small muted">Ledger Status</div><div style="font-size:20px;font-weight:700;color:' + (s.is_clean ? '#047857' : '#B91C1C') + '">' + (s.is_clean ? 'Balanced' : 'Attention Needed') + '</div><div class="small muted">' + (s.is_clean ? 'All integrity checks pass' : esc((s.stock_mismatches + s.negative_stock_rows + s.duplicate_identifiers + s.orphan_complaints) + ' integrity issue(s)')) + '</div></div>' +
+            '<div class="card"><div class="small muted">Stock Mismatches</div><div style="font-size:20px;font-weight:700">' + esc(s.stock_mismatches) + '</div><div class="small muted">Legacy un-backfilled: ' + esc(s.unbackfilled_legacy_buckets) + '</div></div>' +
+            '<div class="card"><div class="small muted">In-Transit Challans</div><div style="font-size:20px;font-weight:700">' + esc(s.in_transit_challans) + '</div><div class="small muted">Open OEM claims: ' + esc(s.open_oem_claims) + '</div></div>' +
+            '<div class="card"><div class="small muted">Net Receivable</div><div style="font-size:20px;font-weight:700">₹' + esc(rec.receivables.net_receivable) + '</div><div class="small muted">Billed ₹' + esc(rec.receivables.gross_billed) + ' · Paid ₹' + esc(rec.receivables.payments_received) + (rec.receivables.dealer_credit_notes > 0 ? ' · CN ₹' + esc(rec.receivables.dealer_credit_notes) : '') + '</div></div>' +
+            '<div class="card"><div class="small muted">Net Payable</div><div style="font-size:20px;font-weight:700">₹' + esc(rec.payables.net_payable) + '</div><div class="small muted">Billed ₹' + esc(rec.payables.gross_purchased) + ' · Paid ₹' + esc(rec.payables.payments_made) + (rec.payables.debit_notes > 0 ? ' · DN ₹' + esc(rec.payables.debit_notes) : '') + '</div></div>' +
+            '</div>' +
+            '<div class="card" style="margin-bottom:14px"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><b>Opening Stock Ledger Backfill</b><div class="small muted">' + (s.unbackfilled_legacy_buckets === 0 ? 'All active warehouse, centre, and technician buckets are represented in the stock ledger.' : 'Creates auditable opening entries for pre-existing warehouse, centre, and technician stock buckets without altering live counts.') + '</div></div><button type="button" class="btn small" id="sl-backfill-btn">Backfill Opening Balances</button></div></div>' +
+            (hasExceptions
+              ? '<div class="card" style="margin-bottom:14px"><h3>Reconciliation Exceptions &amp; Open Transfers</h3><div style="display:grid;gap:10px">' +
+                (rec.orphan_complaints && rec.orphan_complaints.length
+                  ? '<div><div class="small" style="font-weight:700;color:#B91C1C;margin-bottom:4px">Orphan Complaints (' + esc(rec.orphan_complaints.length) + ')</div><div class="table-wrap"><table class="table"><thead><tr><th>Complaint No</th><th>Missing Link</th></tr></thead><tbody>' +
+                    rec.orphan_complaints.map(function (o) {
+                      var miss = [];
+                      if (o.missing_serial) miss.push('Serial missing');
+                      if (o.missing_customer) miss.push('Customer missing');
+                      return '<tr><td><b>' + esc(o.complaint_no) + '</b></td><td>' + esc(miss.join(', ')) + '</td></tr>';
+                    }).join('') +
+                    '</tbody></table></div></div>'
+                  : '') +
+                (rec.negative_stock && rec.negative_stock.length
+                  ? '<div><div class="small" style="font-weight:700;color:#B91C1C;margin-bottom:4px">Negative Stock (' + esc(rec.negative_stock.length) + ')</div><div class="table-wrap"><table class="table"><thead><tr><th>Location</th><th>Item</th><th>Condition</th><th class="num">Qty</th></tr></thead><tbody>' +
+                    rec.negative_stock.map(function (n) {
+                      return '<tr><td>' + esc(fmtWarehouse(n.location)) + '</td><td>' + esc(n.item) + '</td><td>' + esc(n.condition) + '</td><td class="num" style="color:#B91C1C;font-weight:700">' + esc(n.qty) + '</td></tr>';
+                    }).join('') +
+                    '</tbody></table></div></div>'
+                  : '') +
+                (dupEntries.length
+                  ? '<div><div class="small" style="font-weight:700;color:#B91C1C;margin-bottom:4px">Duplicate Identifiers</div>' +
+                    dupEntries.map(function (d) { return '<div class="small"><b>' + esc(fmtWarehouse(d.type)) + ':</b> ' + esc(d.values.join(', ')) + '</div>'; }).join('') +
+                    '</div>'
+                  : '') +
+                (rec.in_transit_challans && rec.in_transit_challans.length
+                  ? '<div><div class="small" style="font-weight:700;color:#92400E;margin-bottom:4px">Open In-Transit Challans (' + esc(rec.in_transit_challans.length) + ')</div><div class="table-wrap"><table class="table"><thead><tr><th>Challan No</th><th>Type</th><th>Status</th><th class="num">Good</th><th class="num">Defective</th><th class="num">Age (d)</th></tr></thead><tbody>' +
+                    rec.in_transit_challans.map(function (ch) {
+                      return '<tr><td><b>' + esc(ch.challan_no) + '</b></td><td>' + esc(fmtWarehouse(ch.type)) + '</td><td><span class="badge">' + esc(ch.status) + '</span></td><td class="num">' + esc(ch.qty_good) + '</td><td class="num">' + esc(ch.qty_defective) + '</td><td class="num">' + esc(ch.age_days) + '</td></tr>';
+                    }).join('') +
+                    '</tbody></table></div></div>'
+                  : '') +
+                '</div></div>'
+              : '') +
+            (rec.stock_mismatches.length
+              ? '<div class="card" style="margin-bottom:14px"><h3>Stock Ledger Mismatches</h3><div class="table-wrap"><table class="table"><thead><tr><th>Warehouse</th><th>Item</th><th class="num">Snapshot</th><th class="num">Ledger</th><th class="num">Delta</th></tr></thead><tbody>' +
+                rec.stock_mismatches.map(function (m) {
+                  return '<tr><td>' + esc(fmtWarehouse(m.warehouse)) + '</td><td>' + esc(m.item_label) + '</td><td class="num">' + esc(m.snapshot_qty) + '</td><td class="num">' + esc(m.ledger_qty) + '</td><td class="num" style="color:#B91C1C;font-weight:700">' + esc(m.delta) + '</td></tr>';
+                }).join('') +
+                '</tbody></table></div></div>'
+              : '') +
+            '<div class="card"><h3>Defective Custody Ageing (Total: ' + esc(ageing.total_qty) + ')</h3>' +
+            '<div class="small muted" style="margin-bottom:10px">0–7 days: <b>' + esc(ageing.buckets['0-7d']) + '</b> · 8–30 days: <b>' + esc(ageing.buckets['8-30d']) + '</b> · &gt;30 days: <b>' + esc(ageing.buckets['>30d']) + '</b></div>' +
+            '<div class="table-wrap"><table class="table"><thead><tr><th>Custodian</th><th>Item</th><th class="num">Pending Qty</th><th class="num">Age (days)</th><th>Bucket</th></tr></thead><tbody>' +
+            (ageing.items.length
+              ? ageing.items.map(function (a) {
+                  return '<tr><td>' + esc(a.custodian_name) + '<div class="small muted">' + esc(fmtWarehouse(a.custodian_type)) + '</div></td><td>' + esc(a.item_name) + '</td><td class="num">' + esc(a.qty) + '</td><td class="num">' + esc(a.oldest_age_days) + '</td><td><span class="badge">' + esc(a.ageing_bucket) + '</span></td></tr>';
+                }).join('')
+              : '<tr><td colspan="5" class="muted" style="text-align:center;padding:16px">No pending defective stock in custody.</td></tr>') +
+            '</tbody></table></div></div>';
+        } else if (activeTab === 'ageing') {
+          contentHtml =
+            '<div class="card"><h3>Pending Defective Custody Ageing (Total: ' + esc(ageing.total_qty) + ')</h3>' +
+            '<div class="small muted" style="margin-bottom:10px">0–7 days: <b>' + esc(ageing.buckets['0-7d']) + '</b> · 8–30 days: <b>' + esc(ageing.buckets['8-30d']) + '</b> · &gt;30 days: <b>' + esc(ageing.buckets['>30d']) + '</b></div>' +
+            '<div class="table-wrap"><table class="table"><thead><tr><th>Custodian</th><th>Item</th><th class="num">Pending Qty</th><th class="num">Age (days)</th><th>Bucket</th></tr></thead><tbody>' +
+            (ageing.items.length
+              ? ageing.items.map(function (a) {
+                  return '<tr><td>' + esc(a.custodian_name) + '<div class="small muted">' + esc(fmtWarehouse(a.custodian_type)) + '</div></td><td>' + esc(a.item_name) + '</td><td class="num">' + esc(a.qty) + '</td><td class="num">' + esc(a.oldest_age_days) + '</td><td><span class="badge">' + esc(a.ageing_bucket) + '</span></td></tr>';
+                }).join('')
+              : '<tr><td colspan="5" class="muted" style="text-align:center;padding:16px">No pending defective stock held at your centre.</td></tr>') +
+            '</tbody></table></div></div>';
+        } else if (activeTab === 'claims' && isOwner) {
+          contentHtml =
+            '<div class="card" style="margin-bottom:14px"><h3>Dispatch Defective Claim to Supplier / OEM</h3>' +
+            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;align-items:end">' +
+            '<div><label class="small muted">Vendor / OEM</label><select id="oc-vendor" class="input">' + vendors.map(function (v) { return '<option value="' + esc(v.id) + '">' + esc(v.name) + '</option>'; }).join('') + '</select></div>' +
+            '<div><label class="small muted">Spare Part</label><select id="oc-part" class="input">' + parts.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc((p.code ? p.code + ' · ' : '') + p.name) + '</option>'; }).join('') + '</select></div>' +
+            '<div><label class="small muted">Qty Sent</label><input id="oc-qty" type="number" min="1" value="1" class="input"></div>' +
+            '<div><label class="small muted">Challan / Dispatch Ref</label><input id="oc-ref" type="text" class="input" placeholder="Optional"></div>' +
+            '<div><button type="button" class="btn small" id="oc-create-btn">Create OEM Claim</button></div>' +
+            '</div></div>' +
+            '<div class="card"><h3>Supplier / OEM Claims</h3><div class="table-wrap"><table class="table"><thead><tr><th>Claim No</th><th>Vendor</th><th>Item</th><th class="num">Sent</th><th class="num">Settled</th><th class="num">Pending</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+            (claims.length
+              ? claims.map(function (c) {
+                  var itemLbl = c.item_type === 'part' ? (c.part_name || ('Part #' + c.part_id)) : (c.model_name || ('Model #' + c.model_id));
+                  return '<tr><td><b>' + esc(c.claim_no) + '</b><div class="small muted">' + esc(c.dispatch_date) + '</div></td><td>' + esc(c.vendor_name || '-') + '</td><td>' + esc(itemLbl) + '</td><td class="num">' + esc(c.qty_sent) + '</td><td class="num">' + esc(c.qty_settled) + '</td><td class="num">' + esc(c.qty_pending) + '</td><td><span class="badge">' + esc(c.status) + '</span></td><td>' + (c.qty_pending > 0 ? '<button type="button" class="btn secondary small" data-oc-settle="' + esc(c.id) + '" data-oc-max="' + esc(c.qty_pending) + '">Record Outcome</button>' : '<span class="small muted">Closed</span>') + '</td></tr>';
+                }).join('')
+              : '<tr><td colspan="8" class="muted" style="text-align:center;padding:18px">No supplier claims created yet.</td></tr>') +
+            '</tbody></table></div></div>';
+        } else if (activeTab === 'qc' && isOwner) {
+          contentHtml =
+            '<div class="card" style="margin-bottom:14px"><h3>Verify OEM Batch Serial Receipt (QC)</h3>' +
+            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">' +
+            '<div><label class="small muted">Serial Batch</label><select id="qc-batch" class="input">' + batches.map(function (b) { return '<option value="' + esc(b.id) + '">' + esc(b.batch_no + ' (' + b.quantity + ' units)') + '</option>'; }).join('') + '</select></div>' +
+            '<div><label class="small muted">Accepted Serials (comma/newline)</label><textarea id="qc-accepted" class="input" rows="2" placeholder="LUM-..."></textarea></div>' +
+            '<div><label class="small muted">Rejected / Quarantine Serials</label><textarea id="qc-rejected" class="input" rows="2" placeholder="Optional"></textarea></div>' +
+            '</div><div style="margin-top:10px"><button type="button" class="btn small" id="qc-verify-btn">Submit QC Receipt</button></div></div>' +
+            '<div class="card"><h3>Recent Batch Receipts</h3><div class="table-wrap"><table class="table"><thead><tr><th>Receipt No</th><th>Batch</th><th>Model</th><th class="num">Accepted</th><th class="num">Rejected</th><th class="num">Missing</th><th>Inspector</th></tr></thead><tbody>' +
+            (receipts.length
+              ? receipts.map(function (r) {
+                  return '<tr><td><b>' + esc(r.receipt_no) + '</b></td><td>' + esc(r.batch_no || ('#' + r.batch_id)) + '</td><td>' + esc(r.model_name || '-') + '</td><td class="num">' + esc(r.accepted_serials.length) + '</td><td class="num">' + esc(r.rejected_serials.length) + '</td><td class="num">' + esc(r.missing_serials.length) + '</td><td>' + esc(r.inspected_by) + '</td></tr>';
+                }).join('')
+              : '<tr><td colspan="7" class="muted" style="text-align:center;padding:18px">No batch QC receipts logged yet.</td></tr>') +
+            '</tbody></table></div></div>';
+        }
+
+        body.innerHTML = tabsHtml + contentHtml;
+
+        body.querySelectorAll('.tab[data-tab]').forEach(function (btn) {
+          btn.onclick = function () { activeTab = btn.getAttribute('data-tab'); load(); };
+        });
+        var applyBtn = document.getElementById('sl-apply-filter');
+        if (applyBtn) {
+          applyBtn.onclick = function () {
+            whFilter = (document.getElementById('sl-wh-filter') || {}).value || '';
+            condFilter = (document.getElementById('sl-cond-filter') || {}).value || '';
+            voucherFilter = ((document.getElementById('sl-voucher-filter') || {}).value || '').trim();
+            load();
+          };
+        }
+        var bfBtn = document.getElementById('sl-backfill-btn');
+        if (bfBtn) {
+          bfBtn.onclick = async function () {
+            bfBtn.disabled = true;
+            try {
+              var out = await Api.post('/api/v1/erp/reconciliation/backfill-opening', {});
+              toast('Backfilled ' + out.created_buckets + ' stock bucket(s) into ledger', 'success');
+              load();
+            } catch (e) { toast(e.message || 'Backfill failed', 'error'); bfBtn.disabled = false; }
+          };
+        }
+        var ocBtn = document.getElementById('oc-create-btn');
+        if (ocBtn) {
+          ocBtn.onclick = async function () {
+            var vendorId = Number((document.getElementById('oc-vendor') || {}).value);
+            var partId = Number((document.getElementById('oc-part') || {}).value);
+            var qty = Number((document.getElementById('oc-qty') || {}).value);
+            var ref = ((document.getElementById('oc-ref') || {}).value || '').trim();
+            try {
+              await Api.post('/api/v1/erp/supplier-claims', { vendor_id: vendorId, item_type: 'part', part_id: partId, qty_sent: qty, challan_ref: ref || null }, { headers: { 'X-Idempotency-Key': 'oc-' + Date.now() + '-' + partId + '-' + qty } });
+              toast('Supplier/OEM claim dispatched', 'success');
+              load();
+            } catch (e) { toast(e.message || 'Could not create claim', 'error'); }
+          };
+        }
+        body.querySelectorAll('[data-oc-settle]').forEach(function (btn) {
+          btn.onclick = function () {
+            var cid = Number(btn.getAttribute('data-oc-settle'));
+            var maxQ = Number(btn.getAttribute('data-oc-max'));
+            openModal('Record OEM Claim Outcome',
+              '<div style="display:grid;gap:10px">' +
+              '<div><label class="small muted">Outcome</label><select id="ocm-outcome" class="input"><option value="replaced">Replaced (returns to Owner Good)</option><option value="repaired">Repaired (returns to Owner Good)</option><option value="credited">Credited (financial settlement)</option><option value="rejected">Rejected (moves to Quarantine)</option><option value="scrapped">Scrapped</option></select></div>' +
+              '<div><label class="small muted">Qty (max ' + esc(maxQ) + ')</label><input id="ocm-qty" type="number" min="1" max="' + esc(maxQ) + '" value="' + esc(maxQ) + '" class="input"></div>' +
+              '<div><label class="small muted">Reference / Debit Note ID (optional)</label><input id="ocm-ref" type="text" class="input"></div>' +
+              '</div>',
+              '<button type="button" class="btn secondary" data-close-modal>Cancel</button><button type="button" class="btn" id="ocm-save">Save Outcome</button>'
+            );
+            var saveBtn = document.getElementById('ocm-save');
+            if (saveBtn) saveBtn.onclick = async function () {
+              try {
+                await Api.post('/api/v1/erp/supplier-claims/' + cid + '/outcome', {
+                  outcome: (document.getElementById('ocm-outcome') || {}).value,
+                  qty: Number((document.getElementById('ocm-qty') || {}).value),
+                  reference_no: ((document.getElementById('ocm-ref') || {}).value || '').trim() || null
+                });
+                closeModal();
+                toast('Claim outcome recorded', 'success');
+                load();
+              } catch (e) { toast(e.message || 'Outcome failed', 'error'); }
+            };
+          };
+        });
+        var qcBtn = document.getElementById('qc-verify-btn');
+        if (qcBtn) {
+          qcBtn.onclick = async function () {
+            var batchId = Number((document.getElementById('qc-batch') || {}).value);
+            var parseList = function (id) {
+              return (((document.getElementById(id) || {}).value) || '').split(/[\s,;]+/).map(function (x) { return x.trim(); }).filter(Boolean);
+            };
+            try {
+              var out = await Api.post('/api/v1/erp/batches/' + batchId + '/verify-receipt', {
+                accepted_serials: parseList('qc-accepted'),
+                rejected_serials: parseList('qc-rejected')
+              });
+              toast('QC Receipt saved: ' + out.summary.accepted_count + ' accepted, ' + out.summary.rejected_count + ' quarantined', 'success');
+              load();
+            } catch (e) { toast(e.message || 'Batch QC verification failed', 'error'); }
+          };
+        }
+      } catch (e) {
+        body.innerHTML = '<div class="card"><div class="error">' + esc(e.message || 'Unable to load stock ledger') + '</div></div>';
+      }
+    }
+    load();
   }
 
   window.LumovirApp = {
