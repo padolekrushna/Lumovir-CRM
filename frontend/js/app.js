@@ -5859,7 +5859,7 @@
         '<div class="inv-totals-box">' +
         '<div class="tot-item"><div class="tot-lbl">Amount Before GST</div><div class="tot-val">' + fmtRs(bill.subtotal) + '</div><div class="small muted">' + esc(gstBreakdownText(bill)) + '</div></div>' +
         '<div class="tot-item"><div class="tot-lbl">Grand Total (Incl. GST)</div><div class="tot-val" style="color:var(--navy)">' + fmtRs(bill.grand_total) + '</div></div>' +
-        '<div class="tot-item"><div class="tot-lbl">Paid / Balance Payable</div><div class="tot-val" style="color:' + (bill.balance_due > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(bill.balance_due) + '</div><div class="small muted">Paid: ' + fmtRs(bill.paid_amount) + '</div></div>' +
+        '<div class="tot-item"><div class="tot-lbl">Paid / Balance Payable</div><div class="tot-val" style="color:' + (bill.balance_due > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(bill.balance_due) + '</div><div class="small muted">' + (bill.debit_notes_applied > 0 ? ('Cash Paid: ' + fmtRs(bill.cash_paid != null ? bill.cash_paid : bill.paid_amount) + ' · DN: ' + fmtRs(bill.debit_notes_applied)) : ('Paid: ' + fmtRs(bill.paid_amount))) + '</div></div>' +
         '</div>' +
         '<h4>Payment History</h4>' + payRows + payFormHtml,
         true
@@ -6410,7 +6410,7 @@
 
       var m = openModal('Debit Note — ' + dn.dn_no,
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">' +
-        '<div>' + noteStatusBadge(dn.status) + ' ' + stockConditionBadge(dn.stock_condition) +
+        '<div>' + noteStatusBadge(dn.status) + ' ' + (dn.update_stock === false ? badge('Financial Only', 'blue') : stockConditionBadge(dn.stock_condition)) +
         ' <span class="small muted">Date: ' + esc(dn.dn_date) + (dn.purchase_no ? ' · Bill: <b class="mono">' + esc(dn.purchase_no) + '</b>' : (dn.purchase_id ? ' · Bill #' + dn.purchase_id : '')) + '</span></div>' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
         editBtnHtml +
@@ -6419,7 +6419,7 @@
         '</div></div>' +
         '<dl class="kv mb">' +
         '<dt>Vendor / Supplier</dt><dd><b>' + esc(dn.vendor_name || '—') + '</b>' + (dn.vendor_city ? ' · ' + esc(dn.vendor_city) : '') + (dn.vendor_mobile ? ' · ' + esc(dn.vendor_mobile) : '') + '</dd>' +
-        '<dt>Stock Impact</dt><dd>' + (dn.stock_condition === 'good' ? 'Deducts from <b>Warehouse Good Stock</b>' : 'Deducts from <b>Warehouse Defective / Damaged Store</b>') + '</dd>' +
+        '<dt>Stock Impact</dt><dd>' + (dn.update_stock === false ? '<b>Financial / price adjustment only</b> — no physical stock moved' : (dn.stock_condition === 'good' ? 'Deducts from <b>Warehouse Good Stock</b>' : 'Deducts from <b>Warehouse Defective / Damaged Store</b>')) + '</dd>' +
         '<dt>Reason for Return / Adjustment</dt><dd><b>' + esc(dn.reason) + '</b></dd>' +
         (dn.notes ? '<dt>Remarks / Notes</dt><dd>' + esc(dn.notes) + '</dd>' : '') +
         '<dt>Created By</dt><dd>' + esc(dn.created_by || 'Owner') + ' <span class="small muted">(' + fmtDT(dn.created_at) + ')</span></dd>' +
@@ -6549,6 +6549,7 @@
         '<div class="field"><label for="ndn-reason">Reason for Debit Note *</label><input id="ndn-reason" value="' + esc(isEdit ? existingDn.reason : '') + '" placeholder="e.g. Defective parts / Excess good stock returned to vendor"></div>' +
         '<div class="field"><label for="ndn-note">Internal Remarks / Notes</label><input id="ndn-note" value="' + esc(isEdit ? (existingDn.notes || '') : '') + '" placeholder="Optional reference / dispatch slip"></div>' +
         '</div>' +
+        '<label class="checkbox-row" style="margin:2px 0 10px;font-size:13px"><input type="checkbox" id="ndn-update-stock"' + (!isEdit || existingDn.update_stock !== false ? ' checked' : '') + '> <span><b>Update physical stock</b> (uncheck for price/tax-only adjustment)</span></label>' +
         '<div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">' +
         '<h4 style="margin:0">Returned Items &amp; Deductions</h4>' +
         '<button type="button" class="btn secondary small" id="ndn-add-line">+ Add Line Item</button>' +
@@ -6723,6 +6724,7 @@
           purchase_id: pbSelect.value ? Number(pbSelect.value) : null,
           dn_date: m.querySelector('#ndn-date').value,
           stock_condition: noteCond,
+          update_stock: Boolean(m.querySelector('#ndn-update-stock').checked),
           reason: reason,
           notes: m.querySelector('#ndn-note').value.trim() || null,
           items: lines.map(function (ln) {
@@ -6802,15 +6804,17 @@
 
       var m = openModal('Credit Note — ' + cn.cn_no,
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">' +
-        '<div>' + noteStatusBadge(cn.status) + ' ' + stockConditionBadge(cn.stock_condition) + ' ' + badge(cn.recipient_type === 'centre' ? 'Service Centre' : 'Dealer', 'grey') +
+        '<div>' + noteStatusBadge(cn.status) + ' ' + (cn.update_stock === false ? badge('Financial Only', 'blue') : stockConditionBadge(cn.stock_condition)) + ' ' + badge(cn.recipient_type === 'centre' ? 'Service Centre' : 'Dealer', 'grey') +
         ' <span class="small muted">Date: ' + esc(cn.cn_date) + '</span></div>' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap">' + actionBtns.join('') + '</div></div>' +
         '<dl class="kv mb">' +
         '<dt>Credited To</dt><dd><b>' + esc(cn.recipient_name || '—') + '</b>' + (cn.recipient_mobile ? ' · ' + esc(cn.recipient_mobile) : '') + '</dd>' +
-        '<dt>Stock Impact</dt><dd>' + (cn.stock_condition === 'good'
-          ? 'Updates <b>Good Stock</b>' + (cn.recipient_type === 'centre' ? ' (Centre Good &rarr; Owner Warehouse Good)' : ' (+Warehouse Good)')
-          : 'Updates <b>Defective Stock</b>' + (cn.recipient_type === 'centre' ? ' (Centre Defective &rarr; Owner Warehouse Defective)' : ' (+Warehouse Defective)')) +
-        (cn.status === 'pending_approval' ? ' <i>(applied upon Owner approval)</i>' : '') + '</dd>' +
+        '<dt>Stock Impact</dt><dd>' + (cn.update_stock === false
+          ? '<b>Financial / price adjustment only</b> — no physical stock moved'
+          : (cn.stock_condition === 'good'
+            ? 'Updates <b>Good Stock</b>' + (cn.recipient_type === 'centre' ? ' (Centre Good &rarr; Owner Warehouse Good)' : ' (+Warehouse Good)')
+            : 'Updates <b>Defective Stock</b>' + (cn.recipient_type === 'centre' ? ' (Centre Defective &rarr; Owner Warehouse Defective)' : ' (+Warehouse Defective)'))) +
+        (cn.update_stock !== false && cn.status === 'pending_approval' ? ' <i>(applied upon Owner approval)</i>' : '') + '</dd>' +
         '<dt>Reason for Credit Note</dt><dd><b>' + esc(cn.reason) + '</b></dd>' +
         (cn.notes ? '<dt>Remarks / Notes</dt><dd>' + esc(cn.notes) + '</dd>' : '') +
         '<dt>' + (cn.requested_by_role === 'centre_admin' ? 'Requested By' : 'Issued By') + '</dt><dd>' + esc(cn.created_by || 'Owner') + ' <span class="small muted">(' + fmtDT(cn.created_at) + ')</span></dd>' +
@@ -6997,6 +7001,7 @@
         '<div class="field"><label for="ncn-reason">Reason for Credit Note *</label><input id="ncn-reason" value="' + esc(isEdit ? existing.reason : '') + '" placeholder="e.g. Defective parts return credit / Unused good stock return"></div>' +
         '<div class="field"><label for="ncn-note">Remarks / Notes</label><input id="ncn-note" value="' + esc(isEdit ? (existing.notes || '') : '') + '" placeholder="Optional audit / approval remarks"></div>' +
         '</div>' +
+        '<label class="checkbox-row" style="margin:2px 0 10px;font-size:13px"><input type="checkbox" id="ncn-update-stock"' + (!isEdit || existing.update_stock !== false ? ' checked' : '') + '> <span><b>Update physical stock</b> (uncheck for price/tax-only adjustment)</span></label>' +
         '<div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0">' +
         '<h4 style="margin:0">Items Credited &amp; Adjustments</h4>' +
         '<button type="button" class="btn secondary small" id="ncn-add-line">+ Add Line Item</button>' +
@@ -7185,6 +7190,7 @@
           recipient_id: Number(partyId),
           cn_date: m.querySelector('#ncn-date').value,
           stock_condition: noteCond,
+          update_stock: Boolean(m.querySelector('#ncn-update-stock').checked),
           reason: reason,
           notes: m.querySelector('#ncn-note').value.trim() || null,
           items: lines.map(function (ln) {
@@ -7287,7 +7293,7 @@
           '<div class="stat"><div class="label">Purchase Bills</div><div class="value">' + (sum.filtered_count != null ? sum.filtered_count : bills.length) + '</div><div class="hint">' + (sum.vendors_count || 0) + ' active vendors</div></div>' +
           '<div class="stat"><div class="label">Total Purchased</div><div class="value">' + fmtRs(sum.filtered_total || 0) + '</div><div class="hint">Across shown bills</div></div>' +
           '<div class="stat"><div class="label">Debit Notes (Returns)</div><div class="value" style="color:var(--navy)">' + debitNotes.length + '</div><div class="hint">' + fmtRs(sum.debit_notes_total || 0) + ' vendor adjustments</div></div>' +
-          '<div class="stat"><div class="label">Paid to Vendors</div><div class="value" style="color:var(--green)">' + fmtRs(sum.filtered_paid || 0) + '</div><div class="hint">Settled payments</div></div>' +
+          '<div class="stat"><div class="label">Paid to Vendors</div><div class="value" style="color:var(--green)">' + fmtRs(sum.filtered_paid || 0) + '</div><div class="hint">' + ((sum.filtered_dn_applied || 0) > 0 ? ('Cash ' + fmtRs(sum.filtered_cash_paid || 0) + ' · DN ' + fmtRs(sum.filtered_dn_applied || 0)) : 'Settled payments') + '</div></div>' +
           '<div class="stat"><div class="label">Balance Payable</div><div class="value" style="color:' + ((sum.filtered_due || 0) > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(sum.filtered_due || 0) + '</div><div class="hint">Open vendor dues</div></div>' +
           '</div>';
 
@@ -7324,7 +7330,7 @@
                   '<td><b>' + esc(b.vendor_name) + '</b><div class="sub">' + esc(b.supplier_bill_no ? ('Bill ' + b.supplier_bill_no) : (b.vendor_city || '—')) + '</div></td>' +
                   '<td><div>' + esc(itemSummary || '—') + '</div><div class="sub">' + (b.total_qty || 0) + ' total units</div></td>' +
                   '<td class="tnum"><b>' + fmtRs(b.grand_total) + '</b><div class="sub">' + esc(gstBreakdownText(b)) + '</div></td>' +
-                  '<td class="tnum"><div style="color:var(--green)">Paid: ' + fmtRs(b.paid_amount) + '</div><div class="sub">Due: <b>' + fmtRs(b.balance_due) + '</b></div></td>' +
+                  '<td class="tnum"><div style="color:var(--green)">' + (b.debit_notes_applied > 0 ? ('Cash: ' + fmtRs(b.cash_paid != null ? b.cash_paid : b.paid_amount)) : ('Paid: ' + fmtRs(b.paid_amount))) + '</div>' + (b.debit_notes_applied > 0 ? ('<div class="sub">DN: ' + fmtRs(b.debit_notes_applied) + '</div>') : '') + '<div class="sub">Due: <b>' + fmtRs(b.balance_due) + '</b></div></td>' +
                   '<td>' + payBadge(b.payment_status) + '</td>' +
                   '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
                   '<button type="button" class="btn secondary small" data-pb-view="' + b.id + '">Inspect / Pay</button>' +
@@ -7354,7 +7360,7 @@
                 return '<tr>' +
                   '<td><b class="mono">' + esc(d.dn_no) + '</b><div class="sub">' + esc(d.dn_date) + '</div></td>' +
                   '<td><b>' + esc(d.vendor_name || '—') + '</b><div class="sub">' + esc(d.purchase_no ? ('Bill ' + d.purchase_no) : (d.purchase_id ? ('Bill ID #' + d.purchase_id) : (d.vendor_city || '—'))) + '</div></td>' +
-                  '<td>' + stockConditionBadge(d.stock_condition) + ' <span style="margin-left:4px">' + esc(d.reason) + '</span>' + (d.notes ? '<div class="sub">' + esc(d.notes) + '</div>' : '') + '</td>' +
+                  '<td>' + (d.update_stock === false ? badge('Financial Only', 'blue') : stockConditionBadge(d.stock_condition)) + ' <span style="margin-left:4px">' + esc(d.reason) + '</span>' + (d.notes ? '<div class="sub">' + esc(d.notes) + '</div>' : '') + '</td>' +
                   '<td>' + esc(itemSummary || '—') + '</td>' +
                   '<td class="tnum">' + fmtRs(d.subtotal) + '<div class="sub">+ GST ' + fmtRs(d.gst_total) + '</div></td>' +
                   '<td class="tnum"><b>' + fmtRs(d.grand_total) + '</b></td>' +
@@ -7549,7 +7555,7 @@
           '<div class="stat"><div class="label">Total Billed</div><div class="value">' + fmtRs(sum.filtered_total || 0) + '</div><div class="hint">Incl. GST across shown invoices</div></div>' +
           '<div class="stat"><div class="label">Credit Notes (Returns)</div><div class="value" style="color:var(--navy)">' + creditNotes.length + '</div><div class="hint">' + fmtRs(sum.credit_notes_total || 0) + ' centre &amp; dealer credits</div></div>' +
           '<div class="stat"><div class="label">Collected</div><div class="value" style="color:var(--green)">' + fmtRs(sum.filtered_collected || 0) + '</div><div class="hint">Payments received</div></div>' +
-          '<div class="stat"><div class="label">Balance Receivable</div><div class="value" style="color:' + ((sum.filtered_due || 0) > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(sum.filtered_due || 0) + '</div><div class="hint">Pending collections</div></div>' +
+          '<div class="stat"><div class="label">Balance Receivable</div><div class="value" style="color:' + ((sum.filtered_due || 0) > 0 ? 'var(--orange)' : 'var(--green)') + '">' + fmtRs(sum.filtered_due || 0) + '</div><div class="hint">' + ((sum.dealer_credit_notes_applied || 0) > 0 ? ('After ' + fmtRs(sum.dealer_credit_notes_applied) + ' dealer CN') : 'Pending collections') + '</div></div>' +
           '</div>';
 
         var tabsHtml = '<div class="tabs">' +
@@ -7622,7 +7628,7 @@
                 return '<tr>' +
                   '<td><b class="mono">' + esc(c.cn_no) + '</b><div class="sub">' + esc(c.cn_date) + '</div></td>' +
                   '<td><b>' + esc(c.recipient_name || '—') + '</b><div class="sub">' + badge(c.recipient_type === 'centre' ? 'Service Centre' : 'Dealer', 'grey') + '</div></td>' +
-                  '<td><div>' + stockConditionBadge(c.stock_condition) + ' <span style="margin-left:4px">' + esc(c.reason) + '</span></div><div class="sub">' + esc(itemSummary || '—') + '</div></td>' +
+                  '<td><div>' + (c.update_stock === false ? badge('Financial Only', 'blue') : stockConditionBadge(c.stock_condition)) + ' <span style="margin-left:4px">' + esc(c.reason) + '</span></div><div class="sub">' + esc(itemSummary || '—') + '</div></td>' +
                   '<td class="tnum"><b>' + fmtRs(c.grand_total) + '</b></td>' +
                   '<td>' + noteStatusBadge(c.status) + '</td>' +
                   '<td><div style="display:flex;gap:6px;flex-wrap:wrap">' +
@@ -7860,7 +7866,7 @@
                 }).join(', ');
                 return '<tr>' +
                   '<td><b class="mono">' + esc(c.cn_no) + '</b><div class="sub">' + esc(c.cn_date) + '</div></td>' +
-                  '<td>' + stockConditionBadge(c.stock_condition) + ' <span style="margin-left:4px">' + esc(c.reason) + '</span>' + (c.rejected_reason ? '<div class="sub" style="color:var(--red)">Rejected: ' + esc(c.rejected_reason) + '</div>' : (c.notes ? '<div class="sub">' + esc(c.notes) + '</div>' : '')) + '</td>' +
+                  '<td>' + (c.update_stock === false ? badge('Financial Only', 'blue') : stockConditionBadge(c.stock_condition)) + ' <span style="margin-left:4px">' + esc(c.reason) + '</span>' + (c.rejected_reason ? '<div class="sub" style="color:var(--red)">Rejected: ' + esc(c.rejected_reason) + '</div>' : (c.notes ? '<div class="sub">' + esc(c.notes) + '</div>' : '')) + '</td>' +
                   '<td>' + esc(itemSummary || '—') + '</td>' +
                   '<td class="tnum"><b>' + fmtRs(c.grand_total) + '</b><div class="sub">' + fmtRs(c.subtotal) + ' + GST ' + fmtRs(c.gst_total) + '</div></td>' +
                   '<td>' + noteStatusBadge(c.status) + '</td>' +

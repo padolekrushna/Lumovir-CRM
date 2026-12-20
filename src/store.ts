@@ -2813,7 +2813,7 @@ export function seedDemoLedgerIfEmpty(): boolean {
     subtotal: 29000,
     gst_total: 5220,
     grand_total: 34220,
-    paid_amount: 20000,
+    paid_amount: 20590,
     payment_status: 'partial',
     attachment_url: null,
     notes: 'Motor Winding & Capacitor restock + finished ceiling fan assembly batch',

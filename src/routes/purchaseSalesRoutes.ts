@@ -122,6 +122,8 @@ purchaseSalesRouter.get('/purchases', ownerOnly, (req, res) => {
 
   const totalAmount = round2(rows.reduce((s, r) => s + r.grand_total, 0));
   const paidAmount = round2(rows.reduce((s, r) => s + r.paid_amount, 0));
+  const cashPaidAmount = round2(rows.reduce((s, r) => s + (r.cash_paid || 0), 0));
+  const dnAppliedAmount = round2(rows.reduce((s, r) => s + (r.debit_notes_applied || 0), 0));
   res.json({
     items: rows,
     total: rows.length,
@@ -130,6 +132,8 @@ purchaseSalesRouter.get('/purchases', ownerOnly, (req, res) => {
       filtered_count: rows.length,
       filtered_total: totalAmount,
       filtered_paid: paidAmount,
+      filtered_cash_paid: cashPaidAmount,
+      filtered_dn_applied: dnAppliedAmount,
       filtered_due: Math.max(0, round2(totalAmount - paidAmount)),
     },
   });
@@ -540,6 +544,23 @@ purchaseSalesRouter.get('/sales', ownerOnly, (req, res) => {
 
   const totalAmount = round2(rows.reduce((s, r) => s + r.grand_total, 0));
   const collectedAmount = round2(rows.reduce((s, r) => s + r.paid_amount, 0));
+  const isUnfiltered = !search && !buyerType && !dealerId && !centreId && !paymentStatus && !dateFrom && !dateTo;
+  const dealerIdsInView = new Set(
+    rows.filter((r) => r.buyer_type === 'dealer' && r.dealer_id != null).map((r) => r.dealer_id!)
+  );
+  const dealerCreditNotesApplied = round2(
+    db.creditNotes
+      .filter((c) => {
+        if (c.status !== 'issued' && c.status !== 'applied') return false;
+        if (c.recipient_type !== 'dealer') return false;
+        if (isUnfiltered) return true;
+        if (buyerType && buyerType !== 'dealer') return false;
+        if (centreId) return false;
+        if (dealerId) return c.recipient_id === dealerId;
+        return dealerIdsInView.has(c.recipient_id);
+      })
+      .reduce((s, c) => s + c.grand_total, 0)
+  );
   res.json({
     items: rows,
     total: rows.length,
@@ -548,7 +569,8 @@ purchaseSalesRouter.get('/sales', ownerOnly, (req, res) => {
       filtered_count: rows.length,
       filtered_total: totalAmount,
       filtered_collected: collectedAmount,
-      filtered_due: Math.max(0, round2(totalAmount - collectedAmount)),
+      dealer_credit_notes_applied: dealerCreditNotesApplied,
+      filtered_due: Math.max(0, round2(totalAmount - collectedAmount - dealerCreditNotesApplied)),
     },
   });
 });

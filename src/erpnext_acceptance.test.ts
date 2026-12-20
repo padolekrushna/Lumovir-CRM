@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createApp } from './app.js';
 import { db, seedDemoData, seedDemoLedgerIfEmpty } from './store.js';
+import { createBackupSnapshot, restoreBackupSnapshot } from './logic.js';
 
 async function withServer(fn: (baseUrl: string) => Promise<void>) {
   seedDemoData();
@@ -409,5 +410,178 @@ test('ERPNext acceptance: Debit/Credit note update_stock separation, qty guards,
       body: JSON.stringify({ vendor_id: vendor.id, item_type: 'part', part_id: part.id, qty_sent: 1 }),
     });
     assert.equal(scClaim.status, 403);
+  });
+});
+
+test('ERPNext sync parity: backups include ERP tables, new parts post opening SLE, DN never double-counts, and Sales subtracts dealer CN', async () => {
+  await withServer(async (baseUrl) => {
+    const ownerToken = await loginStaff(baseUrl, 'owner', 'LUM-OWN-001', 'Owner@Lumovir2026');
+    const auth = { Authorization: `Bearer ${ownerToken}` };
+
+    // 1. Backfill existing stock, then create a standalone part AND a model-linked part with initial_good_qty > 0
+    const bf = await apiJson(baseUrl, '/api/v1/erp/reconciliation/backfill-opening', { method: 'POST', headers: auth });
+    assert.equal(bf.status, 200);
+
+    const standalonePart = await apiJson(baseUrl, '/api/v1/stock/parts', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ name: 'Sync Test Gasket', code: 'SYNC-GSK-1', initial_good_qty: 7 }),
+    });
+    assert.equal(standalonePart.status, 200);
+    const spSle = db.stockLedger.filter((e) => e.voucher_type === 'opening_part_stock' && e.part_id === standalonePart.body.id);
+    assert.equal(spSle.length, 2, 'Standalone part opening stock must post opening_balance -> owner_good pair');
+
+    const modelPart = await apiJson(baseUrl, '/api/v1/stock/parts', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ model_id: db.models[0].id, name: 'Sync Test Capacitor', initial_good_qty: 5 }),
+    });
+    assert.equal(modelPart.status, 200);
+    const mpSle = db.stockLedger.filter((e) => e.voucher_type === 'opening_part_stock' && e.part_id === modelPart.body.id);
+    assert.equal(mpSle.length, 2, 'Model spare part opening stock must post opening_balance -> owner_good pair');
+
+    const recAfterParts = await apiJson(baseUrl, '/api/v1/erp/reconciliation', { headers: auth });
+    assert.equal(recAfterParts.status, 200);
+    assert.equal(recAfterParts.body.summary.stock_mismatches, 0, 'New parts with initial stock must stay balanced in ledger');
+
+    // 2. Seeded payables/receivables parity & real linked Debit Note must NOT double-count
+    const vendor = db.vendors[0];
+    const billRes = await apiJson(baseUrl, '/api/v1/purchases', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        vendor_id: vendor.id,
+        supplier_bill_no: 'SYNC-DN-BILL',
+        bill_date: '2026-12-10',
+        gst_type: 'igst',
+        items: [{ item_type: 'part', part_id: standalonePart.body.id, qty: 4, rate: 100, gst_percent: 18 }],
+      }),
+    });
+    assert.equal(billRes.status, 201);
+    const billId = billRes.body.purchase.id;
+
+    // Create linked financial-only DN of Rs.100 against the Rs.472 bill (balance_due must become 372)
+    const dnRes = await apiJson(baseUrl, '/api/v1/debit-notes', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        vendor_id: vendor.id,
+        purchase_id: billId,
+        stock_condition: 'good',
+        update_stock: false,
+        reason: 'Price diff sync test',
+        items: [{ item_type: 'part', part_id: standalonePart.body.id, qty: 1, rate: 100, gst_percent: 0 }],
+      }),
+    });
+    assert.equal(dnRes.status, 201);
+
+    const billDetail = await apiJson(baseUrl, `/api/v1/purchases/${billId}`, { headers: auth });
+    assert.equal(billDetail.status, 200);
+    assert.equal(billDetail.body.cash_paid, 0);
+    assert.equal(billDetail.body.debit_notes_applied, 100);
+    assert.equal(billDetail.body.paid_amount, 100);
+    assert.equal(billDetail.body.balance_due, 372);
+
+    const [dashRes, purListRes, recPayRes] = await Promise.all([
+      apiJson(baseUrl, '/api/v1/dashboard/owner?period=all', { headers: auth }),
+      apiJson(baseUrl, '/api/v1/purchases', { headers: auth }),
+      apiJson(baseUrl, '/api/v1/erp/reconciliation', { headers: auth }),
+    ]);
+    assert.equal(dashRes.status, 200);
+    assert.equal(purListRes.status, 200);
+    assert.equal(recPayRes.status, 200);
+    assert.equal(
+      dashRes.body.purchase_sales.purchase_due,
+      recPayRes.body.payables.net_payable,
+      'Owner Dashboard purchase_due must match ERP Reconciliation net_payable without DN double-counting'
+    );
+    assert.equal(
+      purListRes.body.summary.filtered_due,
+      recPayRes.body.payables.net_payable,
+      'GET /purchases filtered_due must match ERP Reconciliation net_payable'
+    );
+    assert.ok(purListRes.body.summary.filtered_dn_applied >= 100);
+
+    // 3. Dealer Credit Note reduces GET /sales filtered_due identically to Dashboard & Reconciliation
+    const dealer = db.dealers[0];
+    const dealerCn = await apiJson(baseUrl, '/api/v1/credit-notes', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        recipient_type: 'dealer',
+        recipient_id: dealer.id,
+        stock_condition: 'good',
+        update_stock: false,
+        reason: 'Dealer rebate sync test',
+        items: [{ item_type: 'part', part_id: standalonePart.body.id, qty: 1, rate: 200, gst_percent: 0 }],
+      }),
+    });
+    assert.equal(dealerCn.status, 201);
+
+    const [salesListRes, dashAfterCn, recAfterCn] = await Promise.all([
+      apiJson(baseUrl, '/api/v1/sales', { headers: auth }),
+      apiJson(baseUrl, '/api/v1/dashboard/owner?period=all', { headers: auth }),
+      apiJson(baseUrl, '/api/v1/erp/reconciliation', { headers: auth }),
+    ]);
+    assert.equal(salesListRes.body.summary.dealer_credit_notes_applied, 200);
+    assert.equal(
+      salesListRes.body.summary.filtered_due,
+      dashAfterCn.body.purchase_sales.sales_due,
+      'GET /sales filtered_due must match Owner Dashboard sales_due'
+    );
+    assert.equal(
+      salesListRes.body.summary.filtered_due,
+      recAfterCn.body.receivables.net_receivable,
+      'GET /sales filtered_due must match ERP Reconciliation net_receivable'
+    );
+
+    // 4. Backup snapshot + restore preserves stockLedger, batchReceipts, supplierClaims, and seq counters
+    const batchGen = await apiJson(baseUrl, '/api/v1/serials/generate', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ model_id: db.models[0].id, quantity: 2, mfg_date: '2026-12-19' }),
+    });
+    const serials: string[] = batchGen.body.serials.map((s: any) => (typeof s === 'string' ? s : s.serial_no));
+    await apiJson(baseUrl, `/api/v1/erp/batches/${batchGen.body.batch.id}/verify-receipt`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ accepted_serials: [serials[0]], rejected_serials: [serials[1]] }),
+    });
+    await apiJson(baseUrl, '/api/v1/stock/warehouse/adjust', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ part_id: standalonePart.body.id, defective_delta: 2, reason: 'Backup test claim' }),
+    });
+    await apiJson(baseUrl, '/api/v1/erp/supplier-claims', {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ vendor_id: vendor.id, item_type: 'part', part_id: standalonePart.body.id, qty_sent: 1 }),
+    });
+
+    const beforeLed = db.stockLedger.length;
+    const beforeQc = db.batchReceipts.length;
+    const beforeClm = db.supplierClaims.length;
+    const beforeBrSeq = db.batchReceiptSeq;
+    const beforeScSeq = db.supplierClaimSeq;
+    assert.ok(beforeLed > 0 && beforeQc === 1 && beforeClm === 1);
+
+    const snap = createBackupSnapshot('Owner', 'manual');
+    assert.equal(snap.record_counts.stock_ledger, beforeLed);
+    assert.equal(snap.record_counts.batch_receipts, beforeQc);
+    assert.equal(snap.record_counts.supplier_claims, beforeClm);
+
+    // Wipe ERP tables & counters, then restore snapshot
+    db.stockLedger = [];
+    db.batchReceipts = [];
+    db.supplierClaims = [];
+    db.batchReceiptSeq = 0;
+    db.supplierClaimSeq = 0;
+
+    restoreBackupSnapshot(snap.id, 'Verify ERP tables restore cleanly', 'Owner');
+    assert.equal(db.stockLedger.length, beforeLed, 'Backup restore must restore stockLedger');
+    assert.equal(db.batchReceipts.length, beforeQc, 'Backup restore must restore batchReceipts');
+    assert.equal(db.supplierClaims.length, beforeClm, 'Backup restore must restore supplierClaims');
+    assert.equal(db.batchReceiptSeq, beforeBrSeq, 'Backup restore must restore batchReceiptSeq');
+    assert.equal(db.supplierClaimSeq, beforeScSeq, 'Backup restore must restore supplierClaimSeq');
   });
 });

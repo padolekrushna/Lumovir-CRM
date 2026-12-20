@@ -1415,6 +1415,11 @@ export function createBackupSnapshot(
     creditNoteItems: db.creditNoteItems,
     debitNotes: db.debitNotes,
     debitNoteItems: db.debitNoteItems,
+    stockLedger: db.stockLedger,
+    batchReceipts: db.batchReceipts,
+    supplierClaims: db.supplierClaims,
+    batchReceiptSeq: db.batchReceiptSeq,
+    supplierClaimSeq: db.supplierClaimSeq,
     feedback: db.feedback,
     notifications: db.notifications,
     alerts: db.alerts,
@@ -1440,6 +1445,9 @@ export function createBackupSnapshot(
       sales: db.salesInvoices.length,
       credit_notes: db.creditNotes.length,
       debit_notes: db.debitNotes.length,
+      stock_ledger: db.stockLedger.length,
+      batch_receipts: db.batchReceipts.length,
+      supplier_claims: db.supplierClaims.length,
     },
     created_by: actorName,
     last_restore_test_at: null,
@@ -1590,6 +1598,9 @@ export function restoreBackupSnapshot(
   replaceArr(db.creditNoteItems, parsed.creditNoteItems);
   replaceArr(db.debitNotes, parsed.debitNotes);
   replaceArr(db.debitNoteItems, parsed.debitNoteItems);
+  replaceArr(db.stockLedger, parsed.stockLedger);
+  replaceArr(db.batchReceipts, parsed.batchReceipts);
+  replaceArr(db.supplierClaims, parsed.supplierClaims);
   replaceArr(db.feedback, parsed.feedback);
   replaceArr(db.notifications, parsed.notifications);
   replaceArr(db.alerts, parsed.alerts);
@@ -1634,9 +1645,22 @@ export function restoreBackupSnapshot(
   syncMax('credit_note_items', db.creditNoteItems);
   syncMax('debit_notes', db.debitNotes);
   syncMax('debit_note_items', db.debitNoteItems);
+  syncMax('stock_ledger', db.stockLedger);
+  syncMax('batch_receipts', db.batchReceipts);
+  syncMax('supplier_claims', db.supplierClaims);
   syncMax('feedback', db.feedback);
   syncMax('notifications', db.notifications);
   syncMax('alerts', db.alerts);
+  if (typeof (parsed as any).batchReceiptSeq === 'number') {
+    db.batchReceiptSeq = (parsed as any).batchReceiptSeq;
+  } else {
+    db.batchReceiptSeq = db.batchReceipts.length;
+  }
+  if (typeof (parsed as any).supplierClaimSeq === 'number') {
+    db.supplierClaimSeq = (parsed as any).supplierClaimSeq;
+  } else {
+    db.supplierClaimSeq = db.supplierClaims.length;
+  }
 
   let maxCompSeq = 141;
   for (const c of db.complaints) {
@@ -1904,6 +1928,24 @@ export function createModelSparePart(
   };
   db.parts.push(part);
   db.warehouseStock.push({ part_id: part.id, good_qty: initGood, defective_qty: 0 });
+  if (initGood > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: model.id,
+      from_warehouse: 'opening_balance',
+      from_condition: 'good',
+      to_warehouse: 'owner_good',
+      to_condition: 'good',
+      qty: initGood,
+      voucher_type: 'opening_part_stock',
+      voucher_id: part.id,
+      voucher_no: `OB-PART-${part.id}`,
+      actor_name: actorName,
+      actor_role: actorRole,
+      notes: `Initial Warehouse Good stock on creating spare part "${part.name}"`,
+    });
+  }
   for (const c of db.centres) {
     getCentreStock(c.id, part.id);
   }
@@ -3345,6 +3387,12 @@ export function enrichPurchaseInvoice(pi: PurchaseInvoice) {
   const payments = db.purchasePayments
     .filter((p) => p.purchase_id === pi.id)
     .sort((a, b) => a.paid_at.localeCompare(b.paid_at) || a.id - b.id);
+  const cashPaid = round2(payments.reduce((s, p) => s + Number(p.amount || 0), 0));
+  const debitNotesApplied = round2(
+    db.debitNotes
+      .filter((dn) => dn.purchase_id === pi.id && dn.status !== 'cancelled')
+      .reduce((s, dn) => s + Number(dn.grand_total || 0), 0)
+  );
   const balanceDue = Math.max(0, round2(pi.grand_total - pi.paid_amount));
   return {
     ...pi,
@@ -3354,6 +3402,8 @@ export function enrichPurchaseInvoice(pi: PurchaseInvoice) {
     vendor_city: vendor?.city || null,
     vendor_address: vendor?.address || null,
     ...gstBreakdownFor(pi.gst_type, pi.gst_total),
+    cash_paid: cashPaid,
+    debit_notes_applied: debitNotesApplied,
     balance_due: balanceDue,
     items,
     items_count: items.length,
@@ -5054,14 +5104,19 @@ export function recordSalesPayment(
 }
 
 export function getPurchaseSalesSummary() {
+  const activePurchaseIds = new Set(db.purchaseInvoices.map((p) => p.id));
   const purchaseTotal = round2(db.purchaseInvoices.reduce((s, p) => s + p.grand_total, 0));
-  const purchasePaid = round2(db.purchaseInvoices.reduce((s, p) => s + p.paid_amount, 0));
+  const purchaseCashPaid = round2(
+    db.purchasePayments
+      .filter((pp) => activePurchaseIds.has(pp.purchase_id))
+      .reduce((s, pp) => s + Number(pp.amount || 0), 0)
+  );
   const activeDebitsTotal = round2(
     db.debitNotes
       .filter((d) => d.status !== 'cancelled')
       .reduce((s, d) => s + d.grand_total, 0)
   );
-  const purchaseDue = Math.max(0, round2(purchaseTotal - purchasePaid - activeDebitsTotal));
+  const purchaseDue = Math.max(0, round2(purchaseTotal - purchaseCashPaid - activeDebitsTotal));
 
   const salesTotal = round2(db.salesInvoices.reduce((s, si) => s + si.grand_total, 0));
   const salesCollected = round2(db.salesInvoices.reduce((s, si) => s + si.paid_amount, 0));
@@ -5081,7 +5136,7 @@ export function getPurchaseSalesSummary() {
     vendors_count: db.vendors.filter((v) => v.active).length,
     purchase_bills_count: db.purchaseInvoices.length,
     purchase_total: purchaseTotal,
-    purchase_paid: purchasePaid,
+    purchase_paid: purchaseCashPaid,
     purchase_debit_notes_applied: activeDebitsTotal,
     purchase_due: purchaseDue,
     sales_invoices_count: db.salesInvoices.length,

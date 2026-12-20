@@ -1705,7 +1705,26 @@ stockRouter.post('/parts', ownerOnly, (req: AuthRequest, res, next) => {
       unit: String(b.unit || 'pcs'),
     };
     db.parts.push(part);
-    db.warehouseStock.push({ part_id: part.id, good_qty: Number(b.initial_good_qty || 0), defective_qty: 0 });
+    const initGood = Math.max(0, Number(b.initial_good_qty || 0));
+    db.warehouseStock.push({ part_id: part.id, good_qty: initGood, defective_qty: 0 });
+    if (initGood > 0) {
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: part.id,
+        model_id: null,
+        from_warehouse: 'opening_balance',
+        from_condition: 'good',
+        to_warehouse: 'owner_good',
+        to_condition: 'good',
+        qty: initGood,
+        voucher_type: 'opening_part_stock',
+        voucher_id: part.id,
+        voucher_no: `OB-PART-${part.id}`,
+        actor_name: req.user!.name,
+        actor_role: req.user!.role,
+        notes: `Initial Warehouse Good stock on creating spare part "${name}"`,
+      });
+    }
     for (const c of db.centres) {
       getCentreStock(c.id, part.id);
     }
