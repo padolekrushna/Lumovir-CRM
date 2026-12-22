@@ -168,7 +168,7 @@ create table if not exists warranties (
   photo_product_url text,
   photo_serial_url text,
   photo_card_url text,
-  status text not null default 'active' check (status in ('active', 'expired', 'transferred')),
+  status text not null default 'active' check (status in ('active', 'expired', 'transferred', 'void')),
   manual_verified boolean not null default false,
   manual_verified_by text,
   manual_verified_at timestamptz,
@@ -215,6 +215,7 @@ create table if not exists complaints (
   cancel_reason text,
   reopen_reason text,
   no_spare_reason text,
+  replacement_decision text,
   happy_code_hash text,
   happy_code_attempts integer not null default 0,
   happy_code_blocked_until timestamptz,
@@ -357,6 +358,7 @@ create table if not exists payments (
   centre_id bigint not null references centres(id) on delete cascade,
   amount integer not null,
   gross_amount integer not null,
+  spare_part_deduction numeric(12, 2) not null default 0,
   technician_id bigint references staff_users(id) on delete set null,
   technician_deduction integer not null default 0,
   net_centre_amount integer not null default 0,
@@ -508,7 +510,8 @@ create table if not exists purchase_items (
   taxable_amount numeric(12, 2) not null default 0,
   gst_amount numeric(12, 2) not null default 0,
   line_total numeric(12, 2) not null default 0,
-  batch_id bigint references serial_batches(id) on delete set null
+  batch_id bigint references serial_batches(id) on delete set null,
+  stock_condition text not null default 'good' check (stock_condition in ('good', 'defective'))
 );
 
 create table if not exists purchase_payments (
@@ -561,7 +564,8 @@ create table if not exists sales_items (
   line_total numeric(12, 2) not null default 0,
   batch_id bigint references serial_batches(id) on delete set null,
   serial_nos jsonb not null default '[]'::jsonb,
-  credit_centre_stock boolean not null default false
+  credit_centre_stock boolean not null default false,
+  stock_condition text not null default 'good' check (stock_condition in ('good', 'defective'))
 );
 
 create table if not exists sales_payments (
@@ -656,4 +660,122 @@ create index if not exists idx_credit_note_items_cn on credit_note_items(credit_
 create index if not exists idx_debit_notes_vendor on debit_notes(vendor_id);
 create index if not exists idx_debit_notes_purchase on debit_notes(purchase_id);
 create index if not exists idx_debit_note_items_dn on debit_note_items(debit_note_id);
+
+-- Idempotent additive migrations for existing Supabase deployments
+alter table if exists complaints add column if not exists no_spare_reason text;
+alter table if exists complaints add column if not exists replacement_decision text;
+alter table if exists payments add column if not exists spare_part_deduction numeric(12, 2) not null default 0;
+alter table if exists payments add column if not exists technician_id bigint references staff_users(id) on delete set null;
+alter table if exists payments add column if not exists technician_deduction integer not null default 0;
+alter table if exists payments add column if not exists net_centre_amount integer not null default 0;
+alter table if exists payments add column if not exists tech_payout_status text not null default 'na';
+alter table if exists payments add column if not exists tech_payment_mode text;
+alter table if exists payments add column if not exists tech_reference_id text;
+alter table if exists payments add column if not exists tech_paid_at timestamptz;
+alter table if exists technician_stock add column if not exists defective_qty integer not null default 0;
+alter table if exists finished_goods_stock add column if not exists defective_qty integer not null default 0;
+alter table if exists credit_notes add column if not exists stock_condition text not null default 'defective';
+alter table if exists credit_notes add column if not exists requested_by_role text;
+alter table if exists credit_notes add column if not exists approved_by text;
+alter table if exists credit_notes add column if not exists approved_at timestamptz;
+alter table if exists credit_notes add column if not exists rejected_reason text;
+alter table if exists credit_notes drop constraint if exists credit_notes_status_check;
+alter table if exists credit_notes add constraint credit_notes_status_check check (status in ('pending_approval', 'issued', 'applied', 'rejected', 'cancelled'));
+alter table if exists credit_note_items add column if not exists stock_condition text not null default 'defective';
+alter table if exists debit_notes add column if not exists stock_condition text not null default 'defective';
+alter table if exists debit_note_items add column if not exists stock_condition text not null default 'defective';
+alter table if exists product_models add column if not exists warranty_months integer;
+alter table if exists product_models add column if not exists motor_warranty_months integer;
+alter table if exists product_models add column if not exists electrical_warranty_months integer;
+alter table if exists sales_items add column if not exists credit_centre_stock boolean not null default false;
+alter table if exists warranties drop constraint if exists warranties_status_check;
+alter table if exists warranties add constraint warranties_status_check check (status in ('active', 'expired', 'transferred', 'void'));
+
+-- ERPNext-Reference Canonical Stock Ledger, Batch Receipts & Supplier Claims (Additive / Backward-Compatible)
+alter table if exists serials add column if not exists inspection_status text default 'reserved';
+alter table if exists credit_notes add column if not exists update_stock boolean not null default true;
+alter table if exists debit_notes add column if not exists update_stock boolean not null default true;
+
+create table if not exists stock_ledger_entries (
+  id bigint generated by default as identity primary key,
+  posting_date date not null default current_date,
+  item_type text not null check (item_type in ('part', 'finished_product')),
+  part_id bigint references parts(id) on delete set null,
+  model_id bigint references product_models(id) on delete set null,
+  batch_id bigint references serial_batches(id) on delete set null,
+  serial_no text,
+  warehouse text not null,
+  centre_id bigint references centres(id) on delete set null,
+  technician_id bigint references staff_users(id) on delete set null,
+  stock_condition text not null,
+  qty_change integer not null,
+  valuation_rate numeric(12, 2) not null default 0,
+  stock_value_change numeric(12, 2) not null default 0,
+  voucher_type text not null,
+  voucher_id bigint,
+  voucher_no text,
+  complaint_id bigint references complaints(id) on delete set null,
+  reversal_of_id bigint references stock_ledger_entries(id) on delete set null,
+  actor_name text,
+  actor_role text,
+  notes text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_sle_part_wh on stock_ledger_entries(part_id, warehouse);
+create index if not exists idx_sle_model_wh on stock_ledger_entries(model_id, warehouse);
+create index if not exists idx_sle_centre on stock_ledger_entries(centre_id, warehouse);
+create index if not exists idx_sle_voucher on stock_ledger_entries(voucher_type, voucher_id);
+
+create table if not exists batch_receipts (
+  id bigint generated by default as identity primary key,
+  receipt_no text not null unique,
+  batch_id bigint not null references serial_batches(id) on delete restrict,
+  model_id bigint not null references product_models(id) on delete restrict,
+  purchase_invoice_id bigint references purchase_invoices(id) on delete set null,
+  accepted_serials jsonb not null default '[]'::jsonb,
+  rejected_serials jsonb not null default '[]'::jsonb,
+  missing_serials jsonb not null default '[]'::jsonb,
+  extra_serials jsonb not null default '[]'::jsonb,
+  notes text,
+  inspected_by text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists supplier_claims (
+  id bigint generated by default as identity primary key,
+  claim_no text not null unique,
+  vendor_id bigint not null references vendors(id) on delete restrict,
+  item_type text not null check (item_type in ('part', 'finished_product')),
+  part_id bigint references parts(id) on delete set null,
+  model_id bigint references product_models(id) on delete set null,
+  qty_sent integer not null check (qty_sent > 0),
+  qty_replaced integer not null default 0,
+  qty_repaired integer not null default 0,
+  qty_credited integer not null default 0,
+  qty_rejected integer not null default 0,
+  qty_scrapped integer not null default 0,
+  serial_nos jsonb not null default '[]'::jsonb,
+  complaint_ids jsonb not null default '[]'::jsonb,
+  challan_ref text,
+  dispatch_date date not null default current_date,
+  status text not null default 'dispatched' check (status in ('dispatched', 'partial', 'settled', 'closed')),
+  debit_note_id bigint references debit_notes(id) on delete set null,
+  notes text,
+  created_by text not null,
+  outcomes jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+-- Additive Good / Defective condition support on Purchase Bills & Sales Invoices
+alter table if exists purchase_items
+  add column if not exists stock_condition text not null default 'good'
+  check (stock_condition in ('good', 'defective'));
+
+alter table if exists sales_items
+  add column if not exists stock_condition text not null default 'good'
+  check (stock_condition in ('good', 'defective'));
+
+
+
 

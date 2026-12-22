@@ -25,7 +25,18 @@
 
   function parseDetail(data) {
     if (!data) return null;
-    if (typeof data === 'string') return data;
+    if (typeof data === 'string') {
+      var trimmed = data.trim();
+      if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
+        var preMatch = /<pre[^>]*>([\s\S]*?)<\/pre>/i.exec(trimmed);
+        var cleanMsg = preMatch ? preMatch[1].replace(/<[^>]+>/g, '').trim() : '';
+        if (/^Cannot\s+(GET|POST|PUT|PATCH|DELETE)\s+\/api\//i.test(cleanMsg)) {
+          return 'The connected backend server does not have this endpoint yet (' + cleanMsg + '). Please redeploy the latest backend server.';
+        }
+        return cleanMsg || 'Server returned an unexpected HTML error page.';
+      }
+      return data;
+    }
     if (data.detail) return typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
     return null;
   }

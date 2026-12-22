@@ -117,5 +117,12 @@ authRouter.post('/logout', requireAuth, (req: AuthRequest, res) => {
 });
 
 authRouter.get('/me', requireAuth, (req: AuthRequest, res) => {
-  res.json({ ...req.user, auth_bypass: AUTH_BYPASS });
+  const centre = req.user?.centre_id
+    ? db.centres.find((c) => c.id === req.user!.centre_id)
+    : null;
+  res.json({
+    ...req.user,
+    centre_name: centre?.name || null,
+    auth_bypass: AUTH_BYPASS,
+  });
 });

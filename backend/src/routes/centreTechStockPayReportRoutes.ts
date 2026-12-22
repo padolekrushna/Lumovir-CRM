@@ -14,9 +14,11 @@ import {
   assignPinsToCentre,
   centreRating,
   centreReturnDefectiveToOwner,
+  complaintCentreArrivalTime,
   computeCentrePaymentSummaries,
   computeSparePartDeductionForComplaint,
   createModelSparePart,
+  createPaymentOnClosure,
   deletePinFromCentre,
   generateHappyCodeFor,
   getCentrePaymentHistory,
@@ -37,6 +39,7 @@ import {
   usePartOnJob,
   verifyHappyCodeAndClose,
 } from '../logic.js';
+import { recordWarehouseTransfer } from '../erpLedger.js';
 import {
   db,
   enrichComplaint,
@@ -83,6 +86,9 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
   ).length;
   const centre = db.centres.find((ce) => ce.id === cid) || null;
   const rating = centreRating(cid);
+  const paySum = computeCentrePaymentSummaries(cid);
+  const branchCompIds = new Set(comps.map((c) => c.id));
+  const branchReplacements = db.replacements.filter((r) => branchCompIds.has(r.complaint_id));
 
   const branchPayments = db.payments.filter((p) => p.centre_id === cid);
   const compById = new Map(db.complaints.map((c) => [c.id, c]));
@@ -107,6 +113,9 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
     technician_deduction_total: 0,
     net_centre_total: netTotal,
     total_amount: netTotal,
+    defective_stock_value: paySum.defective_stock_value,
+    centre_balance: paySum.centre_balance,
+    total_centre_balance: paySum.total_centre_balance,
     tech_pending_amount: branchPayments
       .filter((p) => p.technician_id && p.tech_payout_status === 'pending')
       .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
@@ -218,10 +227,19 @@ centreRouter.get('/dashboard', centreOnly, (req: AuthRequest, res) => {
   res.json({
     centre_id: cid,
     centre_name: centre?.name || null,
+    new_complaints: openComps.filter(
+      (c) => c.status === 'centre_assigned' || c.status === 'registered'
+    ).length,
     pending_complaints: openComps.length,
     unassigned_jobs: unassignedJobs,
     overdue_sla: overdueSla,
     closed_complaints: comps.filter((c) => c.status === 'closed').length,
+    replacement_requests: branchReplacements.length,
+    replacement_pending: branchReplacements.filter((r) => r.status === 'requested').length,
+    replacement_issued: branchReplacements.filter((r) => r.status === 'issued').length,
+    defective_stock_value: paySum.defective_stock_value,
+    centre_balance: paySum.centre_balance,
+    total_centre_balance: paySum.total_centre_balance,
     technicians: branchTechs.filter((t) => !t.is_blocked).length,
     technician_workload: branchTechs,
     pending_payments: payoutSummary.pending_count,
@@ -353,6 +371,8 @@ centreRouter.get('/complaints', centreOnly, (req: AuthRequest, res) => {
   if (req.query.status) {
     if (req.query.status === 'pending') {
       rows = rows.filter((c) => OPEN_STATUSES.includes(c.status));
+    } else if (req.query.status === 'centre_assigned') {
+      rows = rows.filter((c) => c.status === 'centre_assigned' || c.status === 'registered');
     } else {
       rows = rows.filter((c) => c.status === String(req.query.status));
     }
@@ -392,7 +412,13 @@ centreRouter.get('/complaints', centreOnly, (req: AuthRequest, res) => {
       rows = rows.filter((c) => c.created_at <= toIso);
     }
   }
-  rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  rows.sort((a, b) => {
+    const aOpen = OPEN_STATUSES.includes(a.status) ? 0 : 1;
+    const bOpen = OPEN_STATUSES.includes(b.status) ? 0 : 1;
+    if (aOpen !== bOpen) return aOpen - bOpen;
+    const cmp = complaintCentreArrivalTime(b).localeCompare(complaintCentreArrivalTime(a));
+    return cmp !== 0 ? cmp : b.id - a.id;
+  });
   res.json(
     paginate(
       rows.map(enrichComplaint),
@@ -550,6 +576,10 @@ centreRouter.post('/complaints/:cid/assign-technician', centreOnly, (req: AuthRe
     res.status(403).json({ detail: err });
     return;
   }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+    return;
+  }
   const tech = db.staffUsers.find(
     (u) => u.id === Number(req.body?.technician_id) && u.role === 'technician'
   );
@@ -559,6 +589,10 @@ centreRouter.post('/complaints/:cid/assign-technician', centreOnly, (req: AuthRe
   }
   if (tech.is_blocked) {
     res.status(409).json({ detail: 'Cannot assign job to a deactivated technician' });
+    return;
+  }
+  if (c.technician_id === tech.id && c.status === 'technician_assigned') {
+    res.json(enrichComplaint(c));
     return;
   }
   c.technician_id = tech.id;
@@ -589,7 +623,11 @@ centreRouter.post('/complaints/:cid/start', centreOnly, (req: AuthRequest, res) 
     return;
   }
   if (c.status === 'closed' || c.status === 'cancelled') {
-    res.status(409).json({ detail: `Complaint is already ${c.status}` });
+    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+    return;
+  }
+  if (c.status === 'in_progress') {
+    res.json(enrichComplaint(c));
     return;
   }
   if (!c.technician_id && req.body?.walk_in !== true) {
@@ -625,7 +663,17 @@ centreRouter.post('/complaints/:cid/no-spare', centreOnly, (req: AuthRequest, re
     res.status(409).json({ detail: `Complaint is already ${c.status}` });
     return;
   }
-  if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
+  if (['registered', 'centre_assigned', 'technician_assigned'].includes(c.status)) {
+    c.status = 'in_progress';
+    db.complaintEvents.push({
+      id: nextId('complaint_events'),
+      complaint_id: c.id,
+      step: 'In Progress',
+      note: 'Site visit marked In Progress automatically during spares check',
+      actor_name: req.user!.name,
+      created_at: nowIso(),
+    });
+  } else if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
     res.status(409).json({ detail: 'Mark site visit In Progress (Step 2) before confirming spares' });
     return;
   }
@@ -647,6 +695,57 @@ centreRouter.post('/complaints/:cid/no-spare', centreOnly, (req: AuthRequest, re
   res.json({ ok: true, complaint: enrichComplaint(c) });
 });
 
+centreRouter.post('/complaints/:cid/replacement-decision', centreOnly, (req: AuthRequest, res) => {
+  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+  if (!c) {
+    res.status(404).json({ detail: 'Complaint not found' });
+    return;
+  }
+  const err = assertCentreAccess(req.user!, c.centre_id);
+  if (err) {
+    res.status(403).json({ detail: err });
+    return;
+  }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}` });
+    return;
+  }
+  if (['registered', 'centre_assigned', 'technician_assigned'].includes(c.status)) {
+    c.status = 'in_progress';
+    db.complaintEvents.push({
+      id: nextId('complaint_events'),
+      complaint_id: c.id,
+      step: 'In Progress',
+      note: 'Site visit marked In Progress automatically during unit replacement check',
+      actor_name: req.user!.name,
+      created_at: nowIso(),
+    });
+  } else if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
+    res.status(409).json({ detail: 'Mark site visit In Progress (Step 2) before Unit Replacement check' });
+    return;
+  }
+  const needed = Boolean(req.body?.needed);
+  c.replacement_decision = needed ? 'needed' : 'not_needed';
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: c.id,
+    step: 'Replacement Check',
+    note: needed
+      ? 'Full unit replacement needed — proceed to replacement request'
+      : 'No unit replacement needed — proceed to Spares & Defective check (Step 4)',
+    actor_name: req.user!.name,
+    created_at: nowIso(),
+  });
+  logActivity(
+    req.user!.name,
+    req.user!.role,
+    `Replacement decision for ${c.complaint_no}: ${c.replacement_decision}`,
+    'complaint',
+    c.id
+  );
+  res.json({ ok: true, complaint: enrichComplaint(c) });
+});
+
 centreRouter.post('/complaints/:cid/service-report', centreOnly, (req: AuthRequest, res, next) => {
   try {
     const c = db.complaints.find((x) => x.id === Number(req.params.cid));
@@ -663,7 +762,17 @@ centreRouter.post('/complaints/:cid/service-report', centreOnly, (req: AuthReque
       res.status(409).json({ detail: `Complaint is already ${c.status}` });
       return;
     }
-    if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
+    if (['registered', 'centre_assigned', 'technician_assigned'].includes(c.status)) {
+      c.status = 'in_progress';
+      db.complaintEvents.push({
+        id: nextId('complaint_events'),
+        complaint_id: c.id,
+        step: 'In Progress',
+        note: 'Site visit marked In Progress automatically',
+        actor_name: req.user!.name,
+        created_at: nowIso(),
+      });
+    } else if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
       res.status(409).json({ detail: 'Mark site visit In Progress (Step 2) before submitting Service Report' });
       return;
     }
@@ -674,9 +783,12 @@ centreRouter.post('/complaints/:cid/service-report', centreOnly, (req: AuthReque
     const hasNoSpareConfirmation = Boolean(
       c.no_spare_reason || (b.no_spare_reason && String(b.no_spare_reason).trim())
     );
-    if (!hasSpares && !hasNoSpareConfirmation) {
+    const hasIssuedReplacement = db.replacements.some(
+      (r) => r.complaint_id === c.id && r.status === 'issued'
+    );
+    if (!hasSpares && !hasNoSpareConfirmation && !hasIssuedReplacement) {
       res.status(409).json({
-        detail: 'Log spare part usage or confirm "No Spare Part Replaced" in Step 3 before Service Report',
+        detail: 'Complete Step 3/4 (Spares & Defective check or approved unit replacement) before Service Report',
       });
       return;
     }
@@ -688,7 +800,7 @@ centreRouter.post('/complaints/:cid/service-report', centreOnly, (req: AuthReque
       entered_by: req.user!.name,
       entered_by_role: 'centre_admin',
       technician_id: b.technician_id ? Number(b.technician_id) : c.technician_id,
-      no_spare_reason: b.no_spare_reason ? String(b.no_spare_reason).trim() : null,
+      no_spare_reason: b.no_spare_reason ? String(b.no_spare_reason).trim() : c.no_spare_reason,
       parts: b.parts,
     });
     res.json({
@@ -717,22 +829,57 @@ centreRouter.post('/complaints/:cid/use-parts', centreOnly, (req: AuthRequest, r
       res.status(409).json({ detail: `Cannot log parts on a ${c.status} complaint` });
       return;
     }
-    if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
+    if (['registered', 'centre_assigned', 'technician_assigned'].includes(c.status)) {
+      c.status = 'in_progress';
+      db.complaintEvents.push({
+        id: nextId('complaint_events'),
+        complaint_id: c.id,
+        step: 'In Progress',
+        note: 'Site visit marked In Progress automatically',
+        actor_name: req.user!.name,
+        created_at: nowIso(),
+      });
+    } else if (!['in_progress', 'service_completed', 'reopened'].includes(c.status)) {
       res.status(409).json({ detail: 'Mark site visit In Progress (Step 2) before logging spare parts' });
       return;
     }
     const b = req.body || {};
-    usePartOnJob(
-      c,
-      Number(b.part_id),
-      Number(b.qty || 1),
-      req.user!.name,
-      b.technician_id ? Number(b.technician_id) : c.technician_id,
-      {
-        collect_defective: b.collect_defective !== false,
-        submit_defective_to_centre: b.submit_defective_to_centre !== false,
-      }
-    );
+    const items: Array<{
+      part_id: number;
+      qty?: number;
+      collect_defective?: boolean;
+      submit_defective_to_centre?: boolean;
+    }> =
+      Array.isArray(b.parts) && b.parts.length > 0
+        ? b.parts
+        : b.part_id != null
+          ? [
+              {
+                part_id: Number(b.part_id),
+                qty: Number(b.qty || 1),
+                collect_defective: b.collect_defective !== false,
+                submit_defective_to_centre: b.submit_defective_to_centre !== false,
+              },
+            ]
+          : [];
+    if (!items.length) {
+      res.status(400).json({ detail: 'At least one spare part is required' });
+      return;
+    }
+    for (const item of items) {
+      if (!item.part_id) continue;
+      usePartOnJob(
+        c,
+        Number(item.part_id),
+        Number(item.qty || 1),
+        req.user!.name,
+        b.technician_id ? Number(b.technician_id) : c.technician_id,
+        {
+          collect_defective: item.collect_defective !== false,
+          submit_defective_to_centre: item.submit_defective_to_centre !== false,
+        }
+      );
+    }
     res.json({ ok: true, complaint: enrichComplaint(c) });
   } catch (err) {
     next(err);
@@ -751,9 +898,14 @@ centreRouter.post('/complaints/:cid/happy-code', centreOnly, (req: AuthRequest, 
       res.status(403).json({ detail: err });
       return;
     }
-    if (c.status !== 'service_completed') {
+    if (c.status === 'closed' || c.status === 'cancelled') {
+      res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+      return;
+    }
+    const hasSr = db.serviceReports.some((r) => r.complaint_id === c.id);
+    if (c.status !== 'service_completed' && !hasSr) {
       res.status(409).json({
-        detail: 'Submit the Service Report (Step 4) before verifying the 6-digit Happy Code',
+        detail: 'Submit the Service Report (Step 5) before verifying the 6-digit Happy Code',
       });
       return;
     }
@@ -763,6 +915,71 @@ centreRouter.post('/complaints/:cid/happy-code', centreOnly, (req: AuthRequest, 
   } catch (err) {
     next(err);
   }
+});
+
+centreRouter.post('/complaints/:cid/happy-code/override', centreOnly, (req: AuthRequest, res) => {
+  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+  if (!c) {
+    res.status(404).json({ detail: 'Complaint not found' });
+    return;
+  }
+  const err = assertCentreAccess(req.user!, c.centre_id);
+  if (err) {
+    res.status(403).json({ detail: err });
+    return;
+  }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}` });
+    return;
+  }
+  const hasSr = db.serviceReports.some((r) => r.complaint_id === c.id);
+  const hasInlineSr = Boolean(req.body?.problem_found && req.body?.work_done);
+  if (!hasSr && !hasInlineSr && c.status !== 'service_completed') {
+    res.status(409).json({
+      detail: 'Submit the Service Report (Step 5) before closing the complaint',
+    });
+    return;
+  }
+  if (!hasSr && hasInlineSr) {
+    db.serviceReports.push({
+      id: nextId('service_reports'),
+      complaint_id: c.id,
+      problem_found: String(req.body.problem_found).trim(),
+      work_done: String(req.body.work_done).trim(),
+      remarks: req.body?.remarks || 'Direct close without Happy Code',
+      completion_datetime: nowIso(),
+      entered_by: req.user!.name,
+      entered_by_role: 'centre_admin',
+      created_at: nowIso(),
+    });
+  }
+  const reason = String(req.body?.reason || '').trim() || 'Direct closure without Happy Code by Service Centre';
+  c.status = 'closed';
+  c.closed_at = nowIso();
+  db.complaintEvents.push({
+    id: nextId('complaint_events'),
+    complaint_id: c.id,
+    step: 'Closed',
+    note: `Direct close without Happy Code: ${reason}`,
+    actor_name: req.user!.name,
+    created_at: nowIso(),
+  });
+  const payment = createPaymentOnClosure(c);
+  notifyCustomer(
+    c,
+    'Closed',
+    `Your complaint ${c.complaint_no} is closed. Thank you for choosing LUMOVIR.`
+  );
+  logActivity(
+    req.user!.name,
+    req.user!.role,
+    `Complaint ${c.complaint_no} closed directly without Happy Code (${reason})`,
+    'complaint',
+    c.id,
+    null,
+    reason
+  );
+  res.json({ complaint: enrichComplaint(c), payment, closed: true });
 });
 
 centreRouter.post('/complaints/:cid/happy-code/reset', centreOnly, (req: AuthRequest, res) => {
@@ -938,6 +1155,45 @@ centreRouter.post('/stock/return', centreOnly, (req: AuthRequest, res) => {
     created_at: nowIso(),
   };
   db.challans.push(ch);
+  const retPart = db.parts.find((p) => p.id === partId);
+  if (qtyGood > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: partId,
+      model_id: retPart?.model_id ?? null,
+      from_warehouse: 'centre_good',
+      from_centre_id: cid,
+      from_condition: 'good',
+      to_warehouse: 'in_transit',
+      to_centre_id: cid,
+      to_condition: 'in_transit',
+      qty: qtyGood,
+      voucher_type: 'return_challan_dispatch',
+      voucher_id: ch.id,
+      voucher_no: ch.challan_no,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
+  if (qtyDef > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: partId,
+      model_id: retPart?.model_id ?? null,
+      from_warehouse: 'centre_defective',
+      from_centre_id: cid,
+      from_condition: 'defective',
+      to_warehouse: 'in_transit',
+      to_centre_id: cid,
+      to_condition: 'in_transit',
+      qty: qtyDef,
+      voucher_type: 'return_challan_dispatch',
+      voucher_id: ch.id,
+      voucher_no: ch.challan_no,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
   res.json(ch);
 });
 
@@ -973,6 +1229,7 @@ centreRouter.post('/replacements', centreOnly, upload.any(), (req: AuthRequest, 
     decided_by: null,
     created_at: nowIso(),
   };
+  c.replacement_decision = 'needed';
   db.replacements.push(r);
   db.alerts.push({
     id: nextId('alerts'),
@@ -1448,7 +1705,26 @@ stockRouter.post('/parts', ownerOnly, (req: AuthRequest, res, next) => {
       unit: String(b.unit || 'pcs'),
     };
     db.parts.push(part);
-    db.warehouseStock.push({ part_id: part.id, good_qty: Number(b.initial_good_qty || 0), defective_qty: 0 });
+    const initGood = Math.max(0, Number(b.initial_good_qty || 0));
+    db.warehouseStock.push({ part_id: part.id, good_qty: initGood, defective_qty: 0 });
+    if (initGood > 0) {
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: part.id,
+        model_id: null,
+        from_warehouse: 'opening_balance',
+        from_condition: 'good',
+        to_warehouse: 'owner_good',
+        to_condition: 'good',
+        qty: initGood,
+        voucher_type: 'opening_part_stock',
+        voucher_id: part.id,
+        voucher_no: `OB-PART-${part.id}`,
+        actor_name: req.user!.name,
+        actor_role: req.user!.role,
+        notes: `Initial Warehouse Good stock on creating spare part "${name}"`,
+      });
+    }
     for (const c of db.centres) {
       getCentreStock(c.id, part.id);
     }
@@ -1497,6 +1773,38 @@ stockRouter.post('/warehouse/purchase', ownerOnly, (req: AuthRequest, res) => {
     entered_by: req.user!.name,
     created_at: nowIso(),
   });
+  if (qtyGood > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      from_warehouse: 'vendor_external',
+      from_condition: 'good',
+      to_warehouse: 'owner_good',
+      to_condition: 'good',
+      qty: qtyGood,
+      voucher_type: 'warehouse_direct_purchase',
+      voucher_id: part.id,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
+  if (qtyDef > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      from_warehouse: 'vendor_external',
+      from_condition: 'defective',
+      to_warehouse: 'owner_defective',
+      to_condition: 'defective',
+      qty: qtyDef,
+      voucher_type: 'warehouse_direct_purchase',
+      voucher_id: part.id,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
   logActivity(req.user!.name, req.user!.role, `Warehouse purchase ${part.code || part.name} (+${qtyGood} good, +${qtyDef} def)`, 'warehouse_stock', part.id);
   res.json(stock);
 });
@@ -1611,6 +1919,22 @@ stockRouter.post('/requests/:rid/dispatch', ownerOnly, (req, res) => {
   const ch = db.challans.find((c) => c.related_request_id === r.id && c.type === 'transfer') || null;
   if (ch) ch.status = 'dispatched';
   r.status = 'dispatched';
+  const reqPart = db.parts.find((p) => p.id === r.part_id);
+  recordWarehouseTransfer({
+    item_type: 'part',
+    part_id: r.part_id,
+    model_id: reqPart?.model_id ?? null,
+    from_warehouse: 'owner_good',
+    from_condition: 'good',
+    to_warehouse: 'in_transit',
+    to_centre_id: r.centre_id,
+    to_condition: 'in_transit',
+    qty: r.qty,
+    voucher_type: 'stock_transfer_dispatch',
+    voucher_id: ch ? ch.id : r.id,
+    voucher_no: ch ? ch.challan_no : `REQ-${r.id}`,
+    notes: `Dispatched ${r.qty} qty to centre #${r.centre_id}`,
+  });
   for (const al of db.alerts) {
     if (al.type === 'stock_request' && al.related_id === r.id) al.is_read = true;
   }
@@ -1635,10 +1959,36 @@ stockRouter.post('/requests/:rid/confirm-receipt', stockStaff, (req: AuthRequest
     return;
   }
   const received = req.body?.received_qty !== undefined ? Number(req.body.received_qty) : r.qty;
+  if (!Number.isFinite(received) || !Number.isInteger(received) || received < 0 || received > r.qty) {
+    res.status(400).json({
+      detail: `received_qty must be a whole number between 0 and dispatched qty (${r.qty})`,
+    });
+    return;
+  }
   const stock = getCentreStock(r.centre_id, r.part_id);
   stock.good_qty += received;
   stock.good_received += received;
   const ch = db.challans.find((c) => c.related_request_id === r.id && c.type === 'transfer') || null;
+  const recvPart = db.parts.find((p) => p.id === r.part_id);
+  if (received > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: r.part_id,
+      model_id: recvPart?.model_id ?? null,
+      from_warehouse: 'in_transit',
+      from_centre_id: r.centre_id,
+      from_condition: 'in_transit',
+      to_warehouse: 'centre_good',
+      to_centre_id: r.centre_id,
+      to_condition: 'good',
+      qty: received,
+      voucher_type: 'stock_transfer_receipt',
+      voucher_id: ch ? ch.id : r.id,
+      voucher_no: ch ? ch.challan_no : `REQ-${r.id}`,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
   if (received !== r.qty) {
     r.status = 'discrepancy';
     if (ch) ch.status = 'received';
@@ -1833,13 +2183,136 @@ stockRouter.post('/challans/:cid/cancel', ownerOnly, (req: AuthRequest, res) => 
     res.status(400).json({ detail: 'reason is compulsory' });
     return;
   }
+  const cPart = db.parts.find((p) => p.id === c.part_id);
   if (c.type === 'transfer' && c.status === 'dispatched') {
     const wh = getWarehouseStock(c.part_id);
     wh.good_qty += c.qty_good;
+    if (c.related_request_id) {
+      const linkedReq = db.stockRequests.find((r) => r.id === c.related_request_id);
+      if (linkedReq && linkedReq.status === 'dispatched') {
+        linkedReq.status = 'cancelled';
+      }
+    }
+    if (c.qty_good > 0) {
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: c.part_id,
+        model_id: cPart?.model_id ?? null,
+        from_warehouse: 'in_transit',
+        from_centre_id: c.centre_id,
+        from_condition: 'in_transit',
+        to_warehouse: 'owner_good',
+        to_condition: 'good',
+        qty: c.qty_good,
+        voucher_type: 'challan_cancel_reversal',
+        voucher_id: c.id,
+        voucher_no: c.challan_no,
+        actor_name: req.user!.name,
+        actor_role: req.user!.role,
+        notes: reason,
+      });
+    }
+  } else if (c.type === 'transfer' && c.status === 'created' && c.related_request_id) {
+    const linkedReq = db.stockRequests.find((r) => r.id === c.related_request_id);
+    if (linkedReq && (linkedReq.status === 'approved' || linkedReq.status === 'requested')) {
+      linkedReq.status = 'cancelled';
+    }
   } else if (c.type === 'return' && c.status === 'created') {
     const cs = getCentreStock(c.centre_id, c.part_id);
     cs.good_qty += c.qty_good;
     cs.defective_qty += c.qty_defective;
+    if (c.qty_good > 0) {
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: c.part_id,
+        model_id: cPart?.model_id ?? null,
+        from_warehouse: 'in_transit',
+        from_centre_id: c.centre_id,
+        from_condition: 'in_transit',
+        to_warehouse: 'centre_good',
+        to_centre_id: c.centre_id,
+        to_condition: 'good',
+        qty: c.qty_good,
+        voucher_type: 'return_challan_cancel_reversal',
+        voucher_id: c.id,
+        voucher_no: c.challan_no,
+        actor_name: req.user!.name,
+        actor_role: req.user!.role,
+        notes: reason,
+      });
+    }
+    if (c.qty_defective > 0) {
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: c.part_id,
+        model_id: cPart?.model_id ?? null,
+        from_warehouse: 'in_transit',
+        from_centre_id: c.centre_id,
+        from_condition: 'in_transit',
+        to_warehouse: 'centre_defective',
+        to_centre_id: c.centre_id,
+        to_condition: 'defective',
+        qty: c.qty_defective,
+        voucher_type: 'return_challan_cancel_reversal',
+        voucher_id: c.id,
+        voucher_no: c.challan_no,
+        actor_name: req.user!.name,
+        actor_role: req.user!.role,
+        notes: reason,
+      });
+    }
+  } else if (c.type === 'return' && c.status === 'confirmed') {
+    const wh = getWarehouseStock(c.part_id);
+    if (wh.good_qty < c.qty_good || wh.defective_qty < c.qty_defective) {
+      res.status(409).json({
+        detail: 'Cannot cancel confirmed return challan: returned stock has already been consumed/dispatched from Owner warehouse',
+      });
+      return;
+    }
+    wh.good_qty -= c.qty_good;
+    wh.defective_qty -= c.qty_defective;
+    const cs = getCentreStock(c.centre_id, c.part_id);
+    cs.good_qty += c.qty_good;
+    cs.defective_qty += c.qty_defective;
+    cs.defective_returned_owner = Math.max(0, cs.defective_returned_owner - c.qty_defective);
+    if (c.qty_good > 0) {
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: c.part_id,
+        model_id: cPart?.model_id ?? null,
+        from_warehouse: 'owner_good',
+        from_condition: 'good',
+        to_warehouse: 'centre_good',
+        to_centre_id: c.centre_id,
+        to_condition: 'good',
+        qty: c.qty_good,
+        voucher_type: 'confirmed_return_cancel_reversal',
+        voucher_id: c.id,
+        voucher_no: c.challan_no,
+        actor_name: req.user!.name,
+        actor_role: req.user!.role,
+        notes: reason,
+      });
+    }
+    if (c.qty_defective > 0) {
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: c.part_id,
+        model_id: cPart?.model_id ?? null,
+        from_warehouse: 'owner_defective',
+        from_condition: 'defective',
+        to_warehouse: 'centre_defective',
+        to_centre_id: c.centre_id,
+        to_condition: 'defective',
+        qty: c.qty_defective,
+        voucher_type: 'confirmed_return_cancel_reversal',
+        voucher_id: c.id,
+        voucher_no: c.challan_no,
+        actor_name: req.user!.name,
+        actor_role: req.user!.role,
+        notes: reason,
+      });
+    }
   }
   c.status = 'cancelled';
   if (!Array.isArray(c.revision_history)) c.revision_history = [];
@@ -1863,6 +2336,10 @@ stockRouter.post('/challans/:cid/confirm', ownerOnly, (req: AuthRequest, res) =>
     res.status(400).json({ detail: 'Only return challans are confirmed here' });
     return;
   }
+  if (c.status === 'cancelled') {
+    res.status(409).json({ detail: 'Cannot confirm a cancelled challan' });
+    return;
+  }
   if (c.status === 'confirmed' || c.status === 'received') {
     res.status(409).json({ detail: `Challan already ${c.status}` });
     return;
@@ -1873,6 +2350,43 @@ stockRouter.post('/challans/:cid/confirm', ownerOnly, (req: AuthRequest, res) =>
   const cs = getCentreStock(c.centre_id, c.part_id);
   cs.defective_returned_owner += c.qty_defective;
   c.status = 'confirmed';
+  const confPart = db.parts.find((p) => p.id === c.part_id);
+  if (c.qty_good > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: c.part_id,
+      model_id: confPart?.model_id ?? null,
+      from_warehouse: 'in_transit',
+      from_centre_id: c.centre_id,
+      from_condition: 'in_transit',
+      to_warehouse: 'owner_good',
+      to_condition: 'good',
+      qty: c.qty_good,
+      voucher_type: 'return_challan_confirm',
+      voucher_id: c.id,
+      voucher_no: c.challan_no,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
+  if (c.qty_defective > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: c.part_id,
+      model_id: confPart?.model_id ?? null,
+      from_warehouse: 'in_transit',
+      from_centre_id: c.centre_id,
+      from_condition: 'in_transit',
+      to_warehouse: 'owner_defective',
+      to_condition: 'defective',
+      qty: c.qty_defective,
+      voucher_type: 'return_challan_confirm',
+      voucher_id: c.id,
+      voucher_no: c.challan_no,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+    });
+  }
   logActivity(req.user!.name, req.user!.role, `Confirmed return challan ${c.challan_no}`, 'challan', c.id);
   res.json(c);
 });

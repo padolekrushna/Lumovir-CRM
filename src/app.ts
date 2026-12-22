@@ -180,6 +180,12 @@ export function createApp() {
     });
   }
 
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      detail: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+    });
+  });
+
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof HttpError) {
       res.status(err.status).json(err.payload);

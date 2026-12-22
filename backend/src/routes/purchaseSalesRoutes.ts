@@ -3,6 +3,9 @@ import multer from 'multer';
 import { ownerOnly, requireRole, type AuthRequest } from '../auth.js';
 import { purchaseBillPdfBuffer, salesInvoicePdfBuffer, simpleTablePdfBuffer } from '../exports.js';
 import {
+  approveCreditNote,
+  cancelCreditNote,
+  cancelDebitNote,
   createCreditNote,
   createDebitNote,
   createPurchaseInvoice,
@@ -13,15 +16,19 @@ import {
   enrichPurchaseInvoice,
   enrichSalesInvoice,
   getAvailableSerialBatchesForSale,
-  getWarehouseStock,
   getPurchaseSalesSummary,
   HttpError,
   recordPurchasePayment,
   recordSalesPayment,
+  rejectCreditNote,
+  updateCreditNote,
+  updateDebitNote,
+  updatePurchaseInvoice,
+  updateSalesInvoice,
   updateVendor,
 } from '../logic.js';
 import { resolveIndianPincode } from '../pincodeService.js';
-import { db, logActivity } from '../store.js';
+import { db } from '../store.js';
 import { persistUploadedFile } from '../uploads.js';
 
 const upload = multer({ storage: multer.memoryStorage() });
@@ -115,6 +122,8 @@ purchaseSalesRouter.get('/purchases', ownerOnly, (req, res) => {
 
   const totalAmount = round2(rows.reduce((s, r) => s + r.grand_total, 0));
   const paidAmount = round2(rows.reduce((s, r) => s + r.paid_amount, 0));
+  const cashPaidAmount = round2(rows.reduce((s, r) => s + (r.cash_paid || 0), 0));
+  const dnAppliedAmount = round2(rows.reduce((s, r) => s + (r.debit_notes_applied || 0), 0));
   res.json({
     items: rows,
     total: rows.length,
@@ -123,6 +132,8 @@ purchaseSalesRouter.get('/purchases', ownerOnly, (req, res) => {
       filtered_count: rows.length,
       filtered_total: totalAmount,
       filtered_paid: paidAmount,
+      filtered_cash_paid: cashPaidAmount,
+      filtered_dn_applied: dnAppliedAmount,
       filtered_due: Math.max(0, round2(totalAmount - paidAmount)),
     },
   });
@@ -179,6 +190,47 @@ purchaseSalesRouter.post(
   }
 );
 
+purchaseSalesRouter.put(
+  '/purchases/:id',
+  ownerOnly,
+  upload.single('attachment'),
+  (req: AuthRequest, res, next) => {
+    try {
+      let body: Record<string, any> = {};
+      if (req.body && typeof req.body.payload === 'string') {
+        try {
+          body = JSON.parse(req.body.payload);
+        } catch {
+          throw new HttpError(400, 'Invalid JSON payload');
+        }
+      } else {
+        body = req.body || {};
+      }
+      if (req.file) {
+        const stored = persistUploadedFile(req.file, 'purchase_bill');
+        if (stored) body.attachment_url = stored;
+      }
+      const out = updatePurchaseInvoice(
+        Number(req.params.id),
+        {
+          vendor_id: body.vendor_id != null ? Number(body.vendor_id) : undefined,
+          supplier_bill_no: body.supplier_bill_no !== undefined ? (body.supplier_bill_no || null) : undefined,
+          bill_date: body.bill_date || null,
+          gst_type: body.gst_type || 'cgst_sgst',
+          attachment_url: body.attachment_url !== undefined ? (body.attachment_url || null) : undefined,
+          notes: body.notes !== undefined ? (body.notes || null) : undefined,
+          items: Array.isArray(body.items) ? body.items : [],
+        },
+        req.user!.name,
+        req.user!.role
+      );
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 purchaseSalesRouter.post('/purchases/:id/payments', ownerOnly, (req: AuthRequest, res, next) => {
   try {
     const updated = recordPurchasePayment(
@@ -210,8 +262,8 @@ purchaseSalesRouter.get('/purchases/:id/pdf', ownerOnly, async (req, res, next) 
   }
 });
 
-// ---------- Credit Notes (Owner write; Service Centre read-only own credit notes) ----------
-purchaseSalesRouter.get('/credit-notes', requireRole('owner', 'centre_admin'), (req: AuthRequest, res) => {
+// ---------- Credit Notes (Owner full control; Service Centre requests & edits own pending notes) ----------
+purchaseSalesRouter.get('/credit-notes', ownerOrCentre, (req: AuthRequest, res) => {
   const isOwner = req.user!.role === 'owner';
   const search = String(req.query.search || '').trim().toLowerCase();
   let rows = db.creditNotes.map(enrichCreditNote);
@@ -235,16 +287,24 @@ purchaseSalesRouter.get('/credit-notes', requireRole('owner', 'centre_admin'), (
   res.json({ items: rows, total: rows.length });
 });
 
-purchaseSalesRouter.post('/credit-notes', ownerOnly, (req: AuthRequest, res, next) => {
+purchaseSalesRouter.post('/credit-notes', ownerOrCentre, (req: AuthRequest, res, next) => {
   try {
-    const created = createCreditNote(req.body || {}, req.user!.name, req.user!.role);
+    const b = { ...(req.body || {}) };
+    if (req.user!.role === 'centre_admin') {
+      if (!req.user!.centre_id) {
+        throw new HttpError(400, 'Centre admin has no centre assigned');
+      }
+      b.recipient_type = 'centre';
+      b.recipient_id = req.user!.centre_id;
+    }
+    const created = createCreditNote(b as any, req.user!.name, req.user!.role);
     res.status(201).json(created);
   } catch (err) {
     next(err);
   }
 });
 
-purchaseSalesRouter.get('/credit-notes/:id', requireRole('owner', 'centre_admin'), (req: AuthRequest, res, next) => {
+purchaseSalesRouter.get('/credit-notes/:id', ownerOrCentre, (req: AuthRequest, res, next) => {
   try {
     const row = db.creditNotes.find((c) => c.id === Number(req.params.id));
     if (!row) throw new HttpError(404, 'Credit note not found');
@@ -257,29 +317,69 @@ purchaseSalesRouter.get('/credit-notes/:id', requireRole('owner', 'centre_admin'
   }
 });
 
-purchaseSalesRouter.post('/credit-notes/:id/cancel', ownerOnly, (req: AuthRequest, res, next) => {
+purchaseSalesRouter.put('/credit-notes/:id', ownerOrCentre, (req: AuthRequest, res, next) => {
   try {
-    const cn = db.creditNotes.find((c) => c.id === Number(req.params.id));
-    if (!cn) throw new HttpError(404, 'Credit note not found');
-    if (cn.status === 'cancelled') {
-      res.json(enrichCreditNote(cn));
-      return;
-    }
-    cn.status = 'cancelled';
-    for (const item of db.creditNoteItems.filter((i) => i.credit_note_id === cn.id)) {
-      if (item.part_id) {
-        const wh = getWarehouseStock(item.part_id);
-        wh.defective_qty = Math.max(0, wh.defective_qty - item.qty);
+    const id = Number(req.params.id);
+    const existing = db.creditNotes.find((c) => c.id === id);
+    if (!existing) throw new HttpError(404, 'Credit note not found');
+    const b = { ...(req.body || {}) };
+    if (req.user!.role === 'centre_admin') {
+      if (existing.recipient_type !== 'centre' || existing.recipient_id !== req.user!.centre_id) {
+        throw new HttpError(403, 'Forbidden: You do not have access to this credit note');
       }
+      b.recipient_type = 'centre';
+      b.recipient_id = req.user!.centre_id;
     }
-    logActivity(req.user!.name, req.user!.role, `Cancelled Credit Note ${cn.cn_no}`, 'credit_note', cn.id);
-    res.json(enrichCreditNote(cn));
+    const updated = updateCreditNote(id, b as any, req.user!.name, req.user!.role);
+    res.json(updated);
   } catch (err) {
     next(err);
   }
 });
 
-purchaseSalesRouter.get('/credit-notes/:id/pdf', requireRole('owner', 'centre_admin'), async (req: AuthRequest, res, next) => {
+purchaseSalesRouter.post('/credit-notes/:id/approve', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const approved = approveCreditNote(Number(req.params.id), req.user!.name, req.user!.role);
+    res.json(approved);
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.post('/credit-notes/:id/reject', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const rejected = rejectCreditNote(
+      Number(req.params.id),
+      String(req.body?.reason || ''),
+      req.user!.name,
+      req.user!.role
+    );
+    res.json(rejected);
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.post('/credit-notes/:id/cancel', ownerOrCentre, (req: AuthRequest, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.creditNotes.find((c) => c.id === id);
+    if (!existing) throw new HttpError(404, 'Credit note not found');
+    if (req.user!.role === 'centre_admin') {
+      if (existing.recipient_type !== 'centre' || existing.recipient_id !== req.user!.centre_id) {
+        throw new HttpError(403, 'Forbidden: You do not have access to this credit note');
+      }
+      if (existing.status !== 'pending_approval') {
+        throw new HttpError(403, 'Only pending approval credit note requests can be cancelled by Service Centre');
+      }
+    }
+    res.json(cancelCreditNote(id, req.user!.name, req.user!.role));
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.get('/credit-notes/:id/pdf', ownerOrCentre, async (req: AuthRequest, res, next) => {
   try {
     const row = db.creditNotes.find((c) => c.id === Number(req.params.id));
     if (!row) throw new HttpError(404, 'Credit note not found');
@@ -287,10 +387,16 @@ purchaseSalesRouter.get('/credit-notes/:id/pdf', requireRole('owner', 'centre_ad
       throw new HttpError(403, 'Forbidden: You do not have access to this credit note');
     }
     const enriched = enrichCreditNote(row);
-    const rows = enriched.items.map((it) => [it.part_name || it.model_name || 'Item', it.qty, `Rs.${it.rate}`, `Rs.${it.line_total}`]);
+    const rows = enriched.items.map((it) => [
+      it.part_name || it.model_name || 'Item',
+      it.stock_condition === 'good' ? 'Good' : 'Defective',
+      it.qty,
+      `Rs.${it.rate}`,
+      `Rs.${it.line_total}`,
+    ]);
     const pdf = await simpleTablePdfBuffer(
       `Credit Note — ${enriched.cn_no} (${enriched.recipient_name || ''})`,
-      ['Item', 'Qty', 'Rate', 'Total'],
+      ['Item', 'Condition', 'Qty', 'Rate', 'Total'],
       rows
     );
     res.setHeader('Content-Type', 'application/pdf');
@@ -342,30 +448,18 @@ purchaseSalesRouter.get('/debit-notes/:id', ownerOnly, (req, res, next) => {
   }
 });
 
+purchaseSalesRouter.put('/debit-notes/:id', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const updated = updateDebitNote(Number(req.params.id), req.body || {}, req.user!.name, req.user!.role);
+    res.json(updated);
+  } catch (err) {
+    next(err);
+  }
+});
+
 purchaseSalesRouter.post('/debit-notes/:id/cancel', ownerOnly, (req: AuthRequest, res, next) => {
   try {
-    const dn = db.debitNotes.find((d) => d.id === Number(req.params.id));
-    if (!dn) throw new HttpError(404, 'Debit note not found');
-    if (dn.status === 'cancelled') {
-      res.json(enrichDebitNote(dn));
-      return;
-    }
-    dn.status = 'cancelled';
-    for (const item of db.debitNoteItems.filter((i) => i.debit_note_id === dn.id)) {
-      if (item.part_id) {
-        const wh = getWarehouseStock(item.part_id);
-        wh.defective_qty += item.qty;
-      }
-    }
-    if (dn.purchase_id) {
-      const bill = db.purchaseInvoices.find((p) => p.id === dn.purchase_id);
-      if (bill) {
-        bill.paid_amount = Math.max(0, round2(bill.paid_amount - dn.grand_total));
-        bill.payment_status = bill.paid_amount <= 0.01 ? 'unpaid' : (bill.paid_amount < bill.grand_total - 0.01 ? 'partial' : 'paid');
-      }
-    }
-    logActivity(req.user!.name, req.user!.role, `Cancelled Debit Note ${dn.dn_no}`, 'debit_note', dn.id);
-    res.json(enrichDebitNote(dn));
+    res.json(cancelDebitNote(Number(req.params.id), req.user!.name, req.user!.role));
   } catch (err) {
     next(err);
   }
@@ -376,10 +470,16 @@ purchaseSalesRouter.get('/debit-notes/:id/pdf', ownerOnly, async (req, res, next
     const row = db.debitNotes.find((d) => d.id === Number(req.params.id));
     if (!row) throw new HttpError(404, 'Debit note not found');
     const enriched = enrichDebitNote(row);
-    const rows = enriched.items.map((it) => [it.part_name || it.model_name || 'Item', it.qty, `Rs.${it.rate}`, `Rs.${it.line_total}`]);
+    const rows = enriched.items.map((it) => [
+      it.part_name || it.model_name || 'Item',
+      it.stock_condition === 'good' ? 'Good' : 'Defective',
+      it.qty,
+      `Rs.${it.rate}`,
+      `Rs.${it.line_total}`,
+    ]);
     const pdf = await simpleTablePdfBuffer(
       `Debit Note — ${enriched.dn_no} (${enriched.vendor_name || ''})`,
-      ['Item', 'Qty', 'Rate', 'Total'],
+      ['Item', 'Condition', 'Qty', 'Rate', 'Total'],
       rows
     );
     res.setHeader('Content-Type', 'application/pdf');
@@ -444,6 +544,23 @@ purchaseSalesRouter.get('/sales', ownerOnly, (req, res) => {
 
   const totalAmount = round2(rows.reduce((s, r) => s + r.grand_total, 0));
   const collectedAmount = round2(rows.reduce((s, r) => s + r.paid_amount, 0));
+  const isUnfiltered = !search && !buyerType && !dealerId && !centreId && !paymentStatus && !dateFrom && !dateTo;
+  const dealerIdsInView = new Set(
+    rows.filter((r) => r.buyer_type === 'dealer' && r.dealer_id != null).map((r) => r.dealer_id!)
+  );
+  const dealerCreditNotesApplied = round2(
+    db.creditNotes
+      .filter((c) => {
+        if (c.status !== 'issued' && c.status !== 'applied') return false;
+        if (c.recipient_type !== 'dealer') return false;
+        if (isUnfiltered) return true;
+        if (buyerType && buyerType !== 'dealer') return false;
+        if (centreId) return false;
+        if (dealerId) return c.recipient_id === dealerId;
+        return dealerIdsInView.has(c.recipient_id);
+      })
+      .reduce((s, c) => s + c.grand_total, 0)
+  );
   res.json({
     items: rows,
     total: rows.length,
@@ -452,7 +569,8 @@ purchaseSalesRouter.get('/sales', ownerOnly, (req, res) => {
       filtered_count: rows.length,
       filtered_total: totalAmount,
       filtered_collected: collectedAmount,
-      filtered_due: Math.max(0, round2(totalAmount - collectedAmount)),
+      dealer_credit_notes_applied: dealerCreditNotesApplied,
+      filtered_due: Math.max(0, round2(totalAmount - collectedAmount - dealerCreditNotesApplied)),
     },
   });
 });
@@ -543,6 +661,33 @@ purchaseSalesRouter.post('/sales', ownerOnly, (req: AuthRequest, res, next) => {
       req.user!.role
     );
     res.status(201).json(created);
+  } catch (err) {
+    next(err);
+  }
+});
+
+purchaseSalesRouter.put('/sales/:id', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const body = req.body || {};
+    const updated = updateSalesInvoice(
+      Number(req.params.id),
+      {
+        buyer_type: body.buyer_type || 'dealer',
+        dealer_id: body.dealer_id ? Number(body.dealer_id) : null,
+        centre_id: body.centre_id ? Number(body.centre_id) : null,
+        buyer_name: body.buyer_name || null,
+        buyer_mobile: body.buyer_mobile || null,
+        buyer_gstin: body.buyer_gstin || null,
+        buyer_address: body.buyer_address || null,
+        invoice_date: body.invoice_date || null,
+        gst_type: body.gst_type || 'cgst_sgst',
+        notes: body.notes || null,
+        items: Array.isArray(body.items) ? body.items : [],
+      },
+      req.user!.name,
+      req.user!.role
+    );
+    res.json(updated);
   } catch (err) {
     next(err);
   }

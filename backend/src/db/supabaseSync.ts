@@ -16,7 +16,7 @@ import {
 } from '../store.js';
 import { isPinCacheEntrySuspect, resolveManyIndianPincodes } from '../pincodeService.js';
 import { computeSparePartDeductionForComplaint, reconcilePaymentsAndStock } from '../logic.js';
-import { getSupabaseAdmin, isSupabaseConfigured } from './supabase.js';
+import { checkSupabaseConnection, getSupabaseAdmin, isSupabaseConfigured, isSupabaseNetworkError } from './supabase.js';
 
 function cleanDate(val: unknown): string | null {
   if (val === null || val === undefined) return null;
@@ -45,9 +45,31 @@ function maxIdOf(rows: Array<{ id: number }>): number {
 
 const missingTablesWarned = new Set<string>();
 let serialDispatchUnsupported = false;
+let complaintExtraColsUnsupported = false;
+let paymentSpareDeductionUnsupported = false;
+let finishedDefectiveUnsupported = false;
+let noteExtraColsUnsupported = false;
+let modelWarrantyColsUnsupported = false;
 
 function isMissingRelationOrCacheErr(msg: string): boolean {
   return /does not exist|schema cache|PGRST205|Could not find the table/i.test(msg || '');
+}
+
+async function withNetworkRetry<T>(fn: () => Promise<T>, label: string, retries = 2): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries && isSupabaseNetworkError(err)) {
+        await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(`${label} failed`);
 }
 
 async function fetchAllRows<T = Record<string, any>>(
@@ -60,11 +82,17 @@ async function fetchAllRows<T = Record<string, any>>(
   const pageSize = 1000;
   let from = 0;
   while (true) {
-    let query = client.from(table).select('*').range(from, from + pageSize - 1);
-    if (orderBy) {
-      query = query.order(orderBy, { ascending: true });
-    }
-    const { data, error } = await query;
+    const { data, error } = await withNetworkRetry(async () => {
+      let query = client.from(table).select('*').range(from, from + pageSize - 1);
+      if (orderBy) {
+        query = query.order(orderBy, { ascending: true });
+      }
+      const res = await query;
+      if (res.error && isSupabaseNetworkError(res.error.message)) {
+        throw new Error(res.error.message);
+      }
+      return res;
+    }, `fetch:${table}`);
     if (error) {
       if (optional && isMissingRelationOrCacheErr(error.message)) {
         if (!missingTablesWarned.has(table)) {
@@ -106,6 +134,57 @@ function stripSerialDispatchFields(rows: Array<Record<string, unknown>>): Array<
   });
 }
 
+function stripComplaintExtraFields(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const {
+      no_spare_reason: _ns,
+      replacement_decision: _rd,
+      ...rest
+    } = row;
+    return rest;
+  });
+}
+
+function stripPaymentSpareDeduction(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const { spare_part_deduction: _sp, ...rest } = row;
+    return rest;
+  });
+}
+
+function stripFinishedDefective(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const { defective_qty: _dq, ...rest } = row;
+    return rest;
+  });
+}
+
+function stripNoteExtraCols(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const {
+      stock_condition: _sc,
+      requested_by_role: _rbr,
+      approved_by: _ab,
+      approved_at: _aa,
+      rejected_reason: _rr,
+      ...rest
+    } = row;
+    return rest;
+  });
+}
+
+function stripModelWarrantyCols(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  return rows.map((row) => {
+    const {
+      warranty_months: _wm,
+      motor_warranty_months: _mwm,
+      electrical_warranty_months: _ewm,
+      ...rest
+    } = row;
+    return rest;
+  });
+}
+
 async function upsertChunks(
   client: SupabaseClient,
   table: string,
@@ -118,10 +197,34 @@ async function upsertChunks(
   if (table === 'serials' && serialDispatchUnsupported) {
     payload = stripSerialDispatchFields(payload);
   }
-  const chunkSize = 500;
+  if (table === 'complaints' && complaintExtraColsUnsupported) {
+    payload = stripComplaintExtraFields(payload);
+  }
+  if (table === 'payments' && paymentSpareDeductionUnsupported) {
+    payload = stripPaymentSpareDeduction(payload);
+  }
+  if (table === 'finished_goods_stock' && finishedDefectiveUnsupported) {
+    payload = stripFinishedDefective(payload);
+  }
+  if (
+    (table === 'credit_notes' || table === 'credit_note_items' || table === 'debit_notes' || table === 'debit_note_items') &&
+    noteExtraColsUnsupported
+  ) {
+    payload = stripNoteExtraCols(payload);
+  }
+  if (table === 'product_models' && modelWarrantyColsUnsupported) {
+    payload = stripModelWarrantyCols(payload);
+  }
+  const chunkSize = 250;
   for (let i = 0; i < payload.length; i += chunkSize) {
     const chunk = payload.slice(i, i + chunkSize);
-    const { error } = await client.from(table).upsert(chunk, { onConflict });
+    const { error } = await withNetworkRetry(async () => {
+      const res = await client.from(table).upsert(chunk, { onConflict });
+      if (res.error && isSupabaseNetworkError(res.error.message)) {
+        throw new Error(`Supabase upsert failed (${table}): ${res.error.message}`);
+      }
+      return res;
+    }, `upsert:${table}`);
     if (error) {
       if (optional && isMissingRelationOrCacheErr(error.message)) {
         if (!missingTablesWarned.has(table)) {
@@ -145,6 +248,59 @@ async function upsertChunks(
         return upsertChunks(client, table, stripSerialDispatchFields(rows), onConflict, optional);
       }
       if (
+        table === 'complaints' &&
+        !complaintExtraColsUnsupported &&
+        /(no_spare_reason|replacement_decision)/i.test(error.message) &&
+        /column|schema cache/i.test(error.message)
+      ) {
+        complaintExtraColsUnsupported = true;
+        console.warn(
+          `[SupabaseSync] 'complaints' extra columns not present yet; retrying without them. Apply supabase/schema.sql migration.`
+        );
+        return upsertChunks(client, table, stripComplaintExtraFields(rows), onConflict, optional);
+      }
+      if (
+        table === 'payments' &&
+        !paymentSpareDeductionUnsupported &&
+        /spare_part_deduction/i.test(error.message) &&
+        /column|schema cache/i.test(error.message)
+      ) {
+        paymentSpareDeductionUnsupported = true;
+        console.warn(
+          `[SupabaseSync] 'payments.spare_part_deduction' column not present yet; retrying without it. Apply supabase/schema.sql migration.`
+        );
+        return upsertChunks(client, table, stripPaymentSpareDeduction(rows), onConflict, optional);
+      }
+      if (
+        table === 'finished_goods_stock' &&
+        !finishedDefectiveUnsupported &&
+        /defective_qty/i.test(error.message) &&
+        /column|schema cache/i.test(error.message)
+      ) {
+        finishedDefectiveUnsupported = true;
+        return upsertChunks(client, table, stripFinishedDefective(rows), onConflict, optional);
+      }
+      if (
+        (table === 'credit_notes' || table === 'credit_note_items' || table === 'debit_notes' || table === 'debit_note_items') &&
+        !noteExtraColsUnsupported &&
+        /(stock_condition|requested_by_role|approved_by|approved_at|rejected_reason|check constraint)/i.test(error.message)
+      ) {
+        noteExtraColsUnsupported = true;
+        return upsertChunks(client, table, stripNoteExtraCols(rows), onConflict, optional);
+      }
+      if (
+        table === 'product_models' &&
+        !modelWarrantyColsUnsupported &&
+        /(warranty_months|motor_warranty_months|electrical_warranty_months)/i.test(error.message) &&
+        /column|schema cache/i.test(error.message)
+      ) {
+        modelWarrantyColsUnsupported = true;
+        console.warn(
+          `[SupabaseSync] 'product_models' warranty columns not present yet; retrying without them. Apply supabase/schema.sql migration.`
+        );
+        return upsertChunks(client, table, stripModelWarrantyCols(rows), onConflict, optional);
+      }
+      if (
         !talukaUnsupportedTables.has(table) &&
         /taluka/i.test(error.message) &&
         /column|schema cache/i.test(error.message)
@@ -166,7 +322,13 @@ async function reconcileDeletedIds(
   keepIds: number[],
   optional = false
 ): Promise<void> {
-  const { data, error } = await client.from(table).select('id');
+  const { data, error } = await withNetworkRetry(async () => {
+    const res = await client.from(table).select('id');
+    if (res.error && isSupabaseNetworkError(res.error.message)) {
+      throw new Error(`Supabase id check failed (${table}): ${res.error.message}`);
+    }
+    return res;
+  }, `selectIds:${table}`);
   if (error) {
     if (optional && isMissingRelationOrCacheErr(error.message)) return;
     throw new Error(`Supabase id check failed (${table}): ${error.message}`);
@@ -176,14 +338,20 @@ async function reconcileDeletedIds(
     .map((r: { id: number }) => Number(r.id))
     .filter((id) => Number.isFinite(id) && !keepSet.has(id));
   if (toDelete.length > 0) {
-    const { error: delError } = await client.from(table).delete().in('id', toDelete);
+    const { error: delError } = await withNetworkRetry(async () => {
+      const res = await client.from(table).delete().in('id', toDelete);
+      if (res.error && isSupabaseNetworkError(res.error.message)) {
+        throw new Error(`Supabase delete failed (${table}): ${res.error.message}`);
+      }
+      return res;
+    }, `delete:${table}`);
     if (delError) {
       throw new Error(`Supabase delete failed (${table}): ${delError.message}`);
     }
   }
 }
 
-function buildSnapshotPayload(includePinDirectory: boolean) {
+export function buildSnapshotPayload(includePinDirectory: boolean) {
   const tables: Array<{ table: string; rows: Array<Record<string, unknown>>; onConflict?: string }> =
     [];
 
@@ -432,6 +600,7 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         cancel_reason: c.cancel_reason ?? null,
         reopen_reason: c.reopen_reason ?? null,
         no_spare_reason: c.no_spare_reason ?? null,
+        replacement_decision: c.replacement_decision ?? null,
         happy_code_hash: c.happy_code_hash ?? null,
         happy_code_attempts: c.happy_code_attempts ?? 0,
         happy_code_blocked_until: c.happy_code_blocked_until ?? null,
@@ -601,6 +770,7 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         centre_id: pay.centre_id,
         amount: pay.amount,
         gross_amount: pay.gross_amount,
+        spare_part_deduction: pay.spare_part_deduction ?? 0,
         technician_id: pay.technician_id ?? null,
         technician_deduction: pay.technician_deduction,
         net_centre_amount: pay.net_centre_amount,
@@ -719,6 +889,7 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
       rows: db.finishedStock.map((fs) => ({
         model_id: fs.model_id,
         good_qty: fs.good_qty,
+        defective_qty: fs.defective_qty ?? 0,
         sold_qty: fs.sold_qty,
       })),
     },
@@ -759,6 +930,7 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         gst_amount: it.gst_amount,
         line_total: it.line_total,
         batch_id: it.batch_id ?? null,
+        stock_condition: it.stock_condition === 'defective' ? 'defective' : 'good',
       })),
     },
     {
@@ -818,6 +990,7 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         batch_id: it.batch_id ?? null,
         serial_nos: it.serial_nos || [],
         credit_centre_stock: Boolean(it.credit_centre_stock),
+        stock_condition: it.stock_condition === 'defective' ? 'defective' : 'good',
       })),
     },
     {
@@ -842,11 +1015,16 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         cn_date: cleanDate(cn.cn_date),
         recipient_type: cn.recipient_type,
         recipient_id: cn.recipient_id,
+        stock_condition: cn.stock_condition || 'defective',
         reason: cn.reason,
         subtotal: cn.subtotal,
         gst_total: cn.gst_total,
         grand_total: cn.grand_total,
-        status: cn.status,
+        status: noteExtraColsUnsupported && cn.status === 'pending_approval' ? 'issued' : cn.status,
+        requested_by_role: cn.requested_by_role ?? null,
+        approved_by: cn.approved_by ?? null,
+        approved_at: cn.approved_at ?? null,
+        rejected_reason: cn.rejected_reason ?? null,
         notes: cn.notes ?? null,
         created_by: cn.created_by ?? null,
         created_at: cn.created_at,
@@ -861,6 +1039,7 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         product_id: it.product_id ?? null,
         model_id: it.model_id ?? null,
         part_id: it.part_id ?? null,
+        stock_condition: it.stock_condition || 'defective',
         qty: it.qty,
         rate: it.rate,
         gst_percent: it.gst_percent,
@@ -877,6 +1056,7 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         dn_date: cleanDate(dn.dn_date),
         vendor_id: dn.vendor_id,
         purchase_id: dn.purchase_id ?? null,
+        stock_condition: dn.stock_condition || 'defective',
         reason: dn.reason,
         subtotal: dn.subtotal,
         gst_total: dn.gst_total,
@@ -896,12 +1076,85 @@ function buildSnapshotPayload(includePinDirectory: boolean) {
         product_id: it.product_id ?? null,
         model_id: it.model_id ?? null,
         part_id: it.part_id ?? null,
+        stock_condition: it.stock_condition || 'defective',
         qty: it.qty,
         rate: it.rate,
         gst_percent: it.gst_percent,
         taxable_amount: it.taxable_amount,
         gst_amount: it.gst_amount,
         line_total: it.line_total,
+      })),
+    },
+    {
+      table: 'stock_ledger_entries',
+      rows: db.stockLedger.map((e) => ({
+        id: e.id,
+        posting_date: e.posting_date,
+        item_type: e.item_type,
+        part_id: e.part_id ?? null,
+        model_id: e.model_id ?? null,
+        batch_id: e.batch_id ?? null,
+        serial_no: e.serial_no ?? null,
+        warehouse: e.warehouse,
+        centre_id: e.centre_id ?? null,
+        technician_id: e.technician_id ?? null,
+        stock_condition: e.stock_condition,
+        qty_change: e.qty_change,
+        valuation_rate: e.valuation_rate,
+        stock_value_change: e.stock_value_change,
+        voucher_type: e.voucher_type,
+        voucher_id: e.voucher_id ?? null,
+        voucher_no: e.voucher_no ?? null,
+        complaint_id: e.complaint_id ?? null,
+        reversal_of_id: e.reversal_of_id ?? null,
+        actor_name: e.actor_name ?? null,
+        actor_role: e.actor_role ?? null,
+        notes: e.notes ?? null,
+        created_at: e.created_at,
+      })),
+    },
+    {
+      table: 'batch_receipts',
+      rows: db.batchReceipts.map((r) => ({
+        id: r.id,
+        receipt_no: r.receipt_no,
+        batch_id: r.batch_id,
+        model_id: r.model_id,
+        purchase_invoice_id: r.purchase_invoice_id ?? null,
+        accepted_serials: r.accepted_serials,
+        rejected_serials: r.rejected_serials,
+        missing_serials: r.missing_serials,
+        extra_serials: r.extra_serials,
+        notes: r.notes ?? null,
+        inspected_by: r.inspected_by,
+        created_at: r.created_at,
+      })),
+    },
+    {
+      table: 'supplier_claims',
+      rows: db.supplierClaims.map((c) => ({
+        id: c.id,
+        claim_no: c.claim_no,
+        vendor_id: c.vendor_id,
+        item_type: c.item_type,
+        part_id: c.part_id ?? null,
+        model_id: c.model_id ?? null,
+        qty_sent: c.qty_sent,
+        qty_replaced: c.qty_replaced,
+        qty_repaired: c.qty_repaired,
+        qty_credited: c.qty_credited,
+        qty_rejected: c.qty_rejected,
+        qty_scrapped: c.qty_scrapped,
+        serial_nos: c.serial_nos,
+        complaint_ids: c.complaint_ids,
+        challan_ref: c.challan_ref ?? null,
+        dispatch_date: c.dispatch_date,
+        status: c.status,
+        debit_note_id: c.debit_note_id ?? null,
+        notes: c.notes ?? null,
+        created_by: c.created_by,
+        outcomes: c.outcomes,
+        created_at: c.created_at,
       })),
     }
   );
@@ -922,6 +1175,9 @@ const OPTIONAL_SYNC_TABLES = new Set([
   'credit_note_items',
   'debit_notes',
   'debit_note_items',
+  'stock_ledger_entries',
+  'batch_receipts',
+  'supplier_claims',
 ]);
 
 const SYNC_TIERS: string[][] = [
@@ -954,6 +1210,9 @@ const SYNC_TIERS: string[][] = [
     'payments',
     'feedback',
     'notifications',
+    'stock_ledger_entries',
+    'batch_receipts',
+    'supplier_claims',
     'alerts',
     'activity_log',
   ],
@@ -1062,8 +1321,14 @@ export async function syncDbToSupabase(includePinDirectory = false): Promise<voi
     ]);
   }
 
-  // Persist a fallback JSON ledger in Supabase `settings` whenever credit_notes / debit_notes SQL tables are absent
-  if (missingTablesWarned.has('credit_notes') || missingTablesWarned.has('debit_notes')) {
+  // Persist a fallback JSON ledger in Supabase `settings` whenever credit_notes / debit_notes SQL tables or extra columns are absent
+  if (
+    missingTablesWarned.has('credit_notes') ||
+    missingTablesWarned.has('debit_notes') ||
+    noteExtraColsUnsupported ||
+    finishedDefectiveUnsupported ||
+    modelWarrantyColsUnsupported
+  ) {
     try {
       await client.from('settings').upsert(
         {
@@ -1073,6 +1338,13 @@ export async function syncDbToSupabase(includePinDirectory = false): Promise<voi
             creditNoteItems: db.creditNoteItems,
             debitNotes: db.debitNotes,
             debitNoteItems: db.debitNoteItems,
+            finishedStockDefective: db.finishedStock.map((f) => ({ model_id: f.model_id, defective_qty: f.defective_qty || 0 })),
+            modelWarranties: db.models.map((m) => ({
+              id: m.id,
+              warranty_months: m.warranty_months ?? null,
+              motor_warranty_months: m.motor_warranty_months ?? null,
+              electrical_warranty_months: m.electrical_warranty_months ?? null,
+            })),
           }),
           updated_by: 'SystemSync',
           updated_at: new Date().toISOString(),
@@ -1131,6 +1403,9 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     creditNoteItems,
     debitNotes,
     debitNoteItems,
+    stockLedgerEntries,
+    batchReceiptsRows,
+    supplierClaimsRows,
   ] = await Promise.all([
     fetchAllRows(client, 'pin_directory'),
     fetchAllRows(client, 'products', 'id'),
@@ -1178,6 +1453,9 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     fetchAllRows(client, 'credit_note_items', 'id', true),
     fetchAllRows(client, 'debit_notes', 'id', true),
     fetchAllRows(client, 'debit_note_items', 'id', true),
+    fetchAllRows(client, 'stock_ledger_entries', 'id', true),
+    fetchAllRows(client, 'batch_receipts', 'id', true),
+    fetchAllRows(client, 'supplier_claims', 'id', true),
   ]);
 
   let upgradedPinDir = false;
@@ -1221,9 +1499,9 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     code: String(r.code),
     name: String(r.name),
     default_warranty_months: cleanNum(r.default_warranty_months, 24),
-    motor_warranty_months: r.motor_warranty_months !== null ? Number(r.motor_warranty_months) : null,
+    motor_warranty_months: r.motor_warranty_months != null ? Number(r.motor_warranty_months) : null,
     electrical_warranty_months:
-      r.electrical_warranty_months !== null ? Number(r.electrical_warranty_months) : null,
+      r.electrical_warranty_months != null ? Number(r.electrical_warranty_months) : null,
     active: Boolean(r.active),
   }));
 
@@ -1239,16 +1517,16 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
   db.models = models.map((r) => ({
     id: Number(r.id),
     product_id: Number(r.product_id),
-    range_id: r.range_id !== null ? Number(r.range_id) : null,
+    range_id: r.range_id != null ? Number(r.range_id) : null,
     code: String(r.code),
     name: String(r.name),
     series: String(r.series),
     size: cleanStr(r.size),
     colour: cleanStr(r.colour),
-    warranty_months: r.warranty_months !== null ? Number(r.warranty_months) : null,
-    motor_warranty_months: r.motor_warranty_months !== null ? Number(r.motor_warranty_months) : null,
+    warranty_months: r.warranty_months != null ? Number(r.warranty_months) : null,
+    motor_warranty_months: r.motor_warranty_months != null ? Number(r.motor_warranty_months) : null,
     electrical_warranty_months:
-      r.electrical_warranty_months !== null ? Number(r.electrical_warranty_months) : null,
+      r.electrical_warranty_months != null ? Number(r.electrical_warranty_months) : null,
     active: Boolean(r.active),
   }));
 
@@ -1381,7 +1659,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     photo_product_url: cleanStr(r.photo_product_url),
     photo_serial_url: cleanStr(r.photo_serial_url),
     photo_card_url: cleanStr(r.photo_card_url),
-    status: r.status as 'active' | 'expired' | 'transferred',
+    status: r.status as 'active' | 'expired' | 'transferred' | 'void',
     manual_verified: Boolean(r.manual_verified),
     manual_verified_by: cleanStr(r.manual_verified_by),
     manual_verified_at: cleanStr(r.manual_verified_at),
@@ -1441,6 +1719,10 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
       cancel_reason: cleanStr(r.cancel_reason),
       reopen_reason: cleanStr(r.reopen_reason),
       no_spare_reason: cleanStr(r.no_spare_reason),
+      replacement_decision:
+        r.replacement_decision === 'needed' || r.replacement_decision === 'not_needed'
+          ? r.replacement_decision
+          : null,
       happy_code_hash: cleanStr(r.happy_code_hash),
       happy_code_attempts: cleanNum(r.happy_code_attempts, 0),
       happy_code_blocked_until: cleanStr(r.happy_code_blocked_until),
@@ -1758,6 +2040,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
   db.finishedStock = finishedGoodsStock.map((r) => ({
     model_id: Number(r.model_id),
     good_qty: cleanNum(r.good_qty, 0),
+    defective_qty: cleanNum(r.defective_qty, 0),
     sold_qty: cleanNum(r.sold_qty, 0),
   }));
 
@@ -1794,6 +2077,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     gst_amount: cleanNum(r.gst_amount, 0),
     line_total: cleanNum(r.line_total, 0),
     batch_id: r.batch_id != null ? Number(r.batch_id) : null,
+    stock_condition: r.stock_condition === 'defective' ? 'defective' : 'good',
   }));
 
   db.purchasePayments = purchasePayments.map((r) => ({
@@ -1847,6 +2131,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     batch_id: r.batch_id != null ? Number(r.batch_id) : null,
     serial_nos: Array.isArray(r.serial_nos) ? r.serial_nos.map(String) : [],
     credit_centre_stock: Boolean(r.credit_centre_stock),
+    stock_condition: r.stock_condition === 'defective' ? 'defective' : 'good',
   }));
 
   db.salesPayments = salesPayments.map((r) => ({
@@ -1867,11 +2152,16 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     cn_date: cleanDate(r.cn_date) || String(r.created_at || '').slice(0, 10),
     recipient_type: (r.recipient_type || 'centre') as 'centre' | 'dealer',
     recipient_id: Number(r.recipient_id),
+    stock_condition: r.stock_condition === 'good' ? 'good' : 'defective',
     reason: String(r.reason || ''),
     subtotal: cleanNum(r.subtotal, 0),
     gst_total: cleanNum(r.gst_total, 0),
     grand_total: cleanNum(r.grand_total, 0),
-    status: (r.status || 'issued') as 'issued' | 'applied' | 'cancelled',
+    status: (r.status || 'issued') as 'pending_approval' | 'issued' | 'applied' | 'rejected' | 'cancelled',
+    requested_by_role: cleanStr(r.requested_by_role),
+    approved_by: cleanStr(r.approved_by),
+    approved_at: cleanStr(r.approved_at),
+    rejected_reason: cleanStr(r.rejected_reason),
     notes: cleanStr(r.notes),
     created_by: cleanStr(r.created_by),
     created_at: String(r.created_at),
@@ -1884,6 +2174,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     product_id: r.product_id != null ? Number(r.product_id) : null,
     model_id: r.model_id != null ? Number(r.model_id) : null,
     part_id: r.part_id != null ? Number(r.part_id) : null,
+    stock_condition: r.stock_condition === 'good' ? 'good' : 'defective',
     qty: cleanNum(r.qty, 1),
     rate: cleanNum(r.rate, 0),
     gst_percent: cleanNum(r.gst_percent, 0),
@@ -1898,6 +2189,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     dn_date: cleanDate(r.dn_date) || String(r.created_at || '').slice(0, 10),
     vendor_id: Number(r.vendor_id),
     purchase_id: r.purchase_id != null ? Number(r.purchase_id) : null,
+    stock_condition: r.stock_condition === 'good' ? 'good' : 'defective',
     reason: String(r.reason || ''),
     subtotal: cleanNum(r.subtotal, 0),
     gst_total: cleanNum(r.gst_total, 0),
@@ -1915,6 +2207,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     product_id: r.product_id != null ? Number(r.product_id) : null,
     model_id: r.model_id != null ? Number(r.model_id) : null,
     part_id: r.part_id != null ? Number(r.part_id) : null,
+    stock_condition: r.stock_condition === 'good' ? 'good' : 'defective',
     qty: cleanNum(r.qty, 1),
     rate: cleanNum(r.rate, 0),
     gst_percent: cleanNum(r.gst_percent, 0),
@@ -1923,19 +2216,137 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     line_total: cleanNum(r.line_total, 0),
   }));
 
-  // Restore Credit/Debit Notes from fallback Supabase `settings` ledger if relational SQL tables aren't migrated yet
-  if (
-    fallbackNotesRaw &&
-    (missingTablesWarned.has('credit_notes') || missingTablesWarned.has('debit_notes')) &&
-    db.creditNotes.length === 0 &&
-    db.debitNotes.length === 0
-  ) {
+  db.stockLedger = stockLedgerEntries.map((r) => ({
+    id: Number(r.id),
+    posting_date: String(r.posting_date),
+    item_type: (r.item_type === 'finished_product' ? 'finished_product' : 'part') as 'part' | 'finished_product',
+    part_id: r.part_id != null ? Number(r.part_id) : null,
+    model_id: r.model_id != null ? Number(r.model_id) : null,
+    batch_id: r.batch_id != null ? Number(r.batch_id) : null,
+    serial_no: cleanStr(r.serial_no),
+    warehouse: String(r.warehouse || 'owner_good') as any,
+    centre_id: r.centre_id != null ? Number(r.centre_id) : null,
+    technician_id: r.technician_id != null ? Number(r.technician_id) : null,
+    stock_condition: String(r.stock_condition || 'good') as any,
+    qty_change: cleanNum(r.qty_change, 0),
+    valuation_rate: cleanNum(r.valuation_rate, 0),
+    stock_value_change: cleanNum(r.stock_value_change, 0),
+    voucher_type: String(r.voucher_type || 'manual'),
+    voucher_id: r.voucher_id != null ? Number(r.voucher_id) : null,
+    voucher_no: cleanStr(r.voucher_no),
+    complaint_id: r.complaint_id != null ? Number(r.complaint_id) : null,
+    reversal_of_id: r.reversal_of_id != null ? Number(r.reversal_of_id) : null,
+    actor_name: cleanStr(r.actor_name),
+    actor_role: cleanStr(r.actor_role),
+    notes: cleanStr(r.notes),
+    created_at: String(r.created_at),
+  }));
+
+  db.batchReceipts = batchReceiptsRows.map((r) => ({
+    id: Number(r.id),
+    receipt_no: String(r.receipt_no),
+    batch_id: Number(r.batch_id),
+    model_id: Number(r.model_id),
+    purchase_invoice_id: r.purchase_invoice_id != null ? Number(r.purchase_invoice_id) : null,
+    accepted_serials: Array.isArray(r.accepted_serials) ? r.accepted_serials : [],
+    rejected_serials: Array.isArray(r.rejected_serials) ? r.rejected_serials : [],
+    missing_serials: Array.isArray(r.missing_serials) ? r.missing_serials : [],
+    extra_serials: Array.isArray(r.extra_serials) ? r.extra_serials : [],
+    notes: cleanStr(r.notes),
+    inspected_by: String(r.inspected_by || 'Owner'),
+    created_at: String(r.created_at),
+  }));
+
+  db.supplierClaims = supplierClaimsRows.map((r) => ({
+    id: Number(r.id),
+    claim_no: String(r.claim_no),
+    vendor_id: Number(r.vendor_id),
+    item_type: (r.item_type === 'finished_product' ? 'finished_product' : 'part') as 'part' | 'finished_product',
+    part_id: r.part_id != null ? Number(r.part_id) : null,
+    model_id: r.model_id != null ? Number(r.model_id) : null,
+    qty_sent: cleanNum(r.qty_sent, 0),
+    qty_replaced: cleanNum(r.qty_replaced, 0),
+    qty_repaired: cleanNum(r.qty_repaired, 0),
+    qty_credited: cleanNum(r.qty_credited, 0),
+    qty_rejected: cleanNum(r.qty_rejected, 0),
+    qty_scrapped: cleanNum(r.qty_scrapped, 0),
+    serial_nos: Array.isArray(r.serial_nos) ? r.serial_nos : [],
+    complaint_ids: Array.isArray(r.complaint_ids) ? r.complaint_ids : [],
+    challan_ref: cleanStr(r.challan_ref),
+    dispatch_date: String(r.dispatch_date),
+    status: (r.status || 'dispatched') as any,
+    debit_note_id: r.debit_note_id != null ? Number(r.debit_note_id) : null,
+    notes: cleanStr(r.notes),
+    created_by: String(r.created_by || 'Owner'),
+    outcomes: Array.isArray(r.outcomes) ? r.outcomes : [],
+    created_at: String(r.created_at),
+  }));
+
+  // Restore Credit/Debit Notes from fallback Supabase `settings` ledger if relational SQL tables or extra columns aren't migrated yet
+  if (fallbackNotesRaw) {
     try {
       const parsed = JSON.parse(fallbackNotesRaw);
-      if (Array.isArray(parsed?.creditNotes)) db.creditNotes = parsed.creditNotes;
-      if (Array.isArray(parsed?.creditNoteItems)) db.creditNoteItems = parsed.creditNoteItems;
-      if (Array.isArray(parsed?.debitNotes)) db.debitNotes = parsed.debitNotes;
-      if (Array.isArray(parsed?.debitNoteItems)) db.debitNoteItems = parsed.debitNoteItems;
+      if ((missingTablesWarned.has('credit_notes') || missingTablesWarned.has('debit_notes')) && db.creditNotes.length === 0 && db.debitNotes.length === 0) {
+        if (Array.isArray(parsed?.creditNotes)) db.creditNotes = parsed.creditNotes;
+        if (Array.isArray(parsed?.creditNoteItems)) db.creditNoteItems = parsed.creditNoteItems;
+        if (Array.isArray(parsed?.debitNotes)) db.debitNotes = parsed.debitNotes;
+        if (Array.isArray(parsed?.debitNoteItems)) db.debitNoteItems = parsed.debitNoteItems;
+      } else {
+        // Merge extended fields (stock_condition / approval fields) if DB rows lacked those columns
+        if (Array.isArray(parsed?.creditNotes)) {
+          const mapCn = new Map<number, any>(parsed.creditNotes.map((x: any) => [Number(x.id), x]));
+          for (const cn of db.creditNotes) {
+            const fb = mapCn.get(cn.id);
+            if (fb) {
+              if (fb.stock_condition) cn.stock_condition = fb.stock_condition;
+              if (fb.status) cn.status = fb.status;
+              if (fb.requested_by_role !== undefined) cn.requested_by_role = fb.requested_by_role;
+              if (fb.approved_by !== undefined) cn.approved_by = fb.approved_by;
+              if (fb.approved_at !== undefined) cn.approved_at = fb.approved_at;
+              if (fb.rejected_reason !== undefined) cn.rejected_reason = fb.rejected_reason;
+            }
+          }
+        }
+        if (Array.isArray(parsed?.creditNoteItems)) {
+          const mapCni = new Map<number, any>(parsed.creditNoteItems.map((x: any) => [Number(x.id), x]));
+          for (const it of db.creditNoteItems) {
+            const fb = mapCni.get(it.id);
+            if (fb?.stock_condition) it.stock_condition = fb.stock_condition;
+          }
+        }
+        if (Array.isArray(parsed?.debitNotes)) {
+          const mapDn = new Map<number, any>(parsed.debitNotes.map((x: any) => [Number(x.id), x]));
+          for (const dn of db.debitNotes) {
+            const fb = mapDn.get(dn.id);
+            if (fb?.stock_condition) dn.stock_condition = fb.stock_condition;
+          }
+        }
+        if (Array.isArray(parsed?.debitNoteItems)) {
+          const mapDni = new Map<number, any>(parsed.debitNoteItems.map((x: any) => [Number(x.id), x]));
+          for (const it of db.debitNoteItems) {
+            const fb = mapDni.get(it.id);
+            if (fb?.stock_condition) it.stock_condition = fb.stock_condition;
+          }
+        }
+      }
+      if (Array.isArray(parsed?.finishedStockDefective)) {
+        for (const row of parsed.finishedStockDefective) {
+          const fs = db.finishedStock.find((f) => f.model_id === Number(row.model_id));
+          if (fs && (!fs.defective_qty || fs.defective_qty === 0) && Number(row.defective_qty) > 0) {
+            fs.defective_qty = Number(row.defective_qty);
+          }
+        }
+      }
+      if (Array.isArray(parsed?.modelWarranties)) {
+        for (const row of parsed.modelWarranties) {
+          const m = db.models.find((mod) => mod.id === Number(row.id));
+          if (m) {
+            if (m.warranty_months == null && row.warranty_months != null) m.warranty_months = Number(row.warranty_months);
+            if (m.motor_warranty_months == null && row.motor_warranty_months != null) m.motor_warranty_months = Number(row.motor_warranty_months);
+            if (m.electrical_warranty_months == null && row.electrical_warranty_months != null) m.electrical_warranty_months = Number(row.electrical_warranty_months);
+          }
+        }
+      }
     } catch {}
   }
 
@@ -1979,6 +2390,11 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
   setCounter('credit_note_items', maxIdOf(db.creditNoteItems));
   setCounter('debit_notes', maxIdOf(db.debitNotes));
   setCounter('debit_note_items', maxIdOf(db.debitNoteItems));
+  setCounter('stock_ledger', maxIdOf(db.stockLedger));
+  setCounter('batch_receipts', maxIdOf(db.batchReceipts));
+  setCounter('supplier_claims', maxIdOf(db.supplierClaims));
+  db.batchReceiptSeq = Math.max(db.batchReceiptSeq, db.batchReceipts.length);
+  db.supplierClaimSeq = Math.max(db.supplierClaimSeq, db.supplierClaims.length);
 
   // One-time demo ledger backfill for existing Supabase DBs hydrated before Purchase/Sales/Notes were added
   const shouldSeedLedger =
@@ -2151,17 +2567,27 @@ export async function initSupabaseSync(): Promise<{
     if (shouldSeed) {
       seedDemoData();
     }
+    try {
+      const { pullLiveCloudData } = await import('../cloudSync.js');
+      await pullLiveCloudData();
+    } catch {}
     return { mode: 'in-memory' };
   }
 
   const client = getSupabaseAdmin()!;
   try {
-    const { count, error } = await client
-      .from('products')
-      .select('id', { count: 'exact', head: true });
+    const query = client.from('products').select('id', { count: 'exact', head: true });
+    const res =
+      typeof (query as any).abortSignal === 'function' && typeof AbortSignal?.timeout === 'function'
+        ? await (query as any).abortSignal(AbortSignal.timeout(5000))
+        : await query;
+    const { count, error } = res;
     if (error) {
       throw new Error(error.message);
     }
+
+    supabaseSyncOfflineUntil = 0;
+    supabaseOfflineWarned = false;
 
     if ((count || 0) > 0) {
       await hydrateFromSupabase(client);
@@ -2180,33 +2606,97 @@ export async function initSupabaseSync(): Promise<{
     );
     return { mode: 'supabase-seeded' };
   } catch (err: any) {
-    console.error('Supabase init fallback to local memory:', err?.message || err);
+    if (isSupabaseNetworkError(err)) {
+      supabaseSyncOfflineUntil = Date.now() + SUPABASE_OFFLINE_COOLDOWN_MS;
+      supabaseOfflineWarned = true;
+      pendingSync = true;
+      pendingPinDirectory = true;
+      console.warn(
+        '[SupabaseSync] Supabase unreachable at startup; running in local memory mode and will auto-retry when reachable:',
+        err?.message || err
+      );
+    } else {
+      console.error('Supabase init fallback to local memory:', err?.message || err);
+    }
     if (shouldSeed && db.staffUsers.length === 0) {
       seedDemoData();
     }
+    try {
+      const { pullLiveCloudData } = await import('../cloudSync.js');
+      await pullLiveCloudData();
+    } catch {}
     return { mode: 'in-memory' };
   }
 }
 
+const SUPABASE_OFFLINE_COOLDOWN_MS = 60_000;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let syncChain: Promise<void> = Promise.resolve();
 let pendingSync = false;
+let pendingPinDirectory = false;
+let supabaseSyncOfflineUntil = 0;
+let supabaseOfflineWarned = false;
+
+async function runBackgroundSync(includePinDirArg: boolean, contextLabel: 'Background' | 'Flush'): Promise<void> {
+  if (includePinDirArg) {
+    pendingPinDirectory = true;
+  }
+
+  const now = Date.now();
+  if (supabaseSyncOfflineUntil > now) {
+    pendingSync = true;
+    return;
+  }
+
+  if (supabaseSyncOfflineUntil > 0) {
+    const probe = await checkSupabaseConnection(true);
+    if (!probe.connected && (!probe.error || isSupabaseNetworkError(probe.error))) {
+      supabaseSyncOfflineUntil = Date.now() + SUPABASE_OFFLINE_COOLDOWN_MS;
+      pendingSync = true;
+      return;
+    }
+    supabaseSyncOfflineUntil = 0;
+    supabaseOfflineWarned = false;
+  }
+
+  const includePins = pendingPinDirectory;
+  pendingPinDirectory = false;
+  try {
+    await syncDbToSupabase(includePins);
+    supabaseSyncOfflineUntil = 0;
+    supabaseOfflineWarned = false;
+  } catch (err: any) {
+    if (isSupabaseNetworkError(err)) {
+      pendingSync = true;
+      if (includePins) pendingPinDirectory = true;
+      supabaseSyncOfflineUntil = Date.now() + SUPABASE_OFFLINE_COOLDOWN_MS;
+      if (!supabaseOfflineWarned) {
+        supabaseOfflineWarned = true;
+        console.warn(
+          `[SupabaseSync] ${contextLabel} sync paused for 60s (Supabase unreachable; state retained in memory):`,
+          err?.message || err
+        );
+      }
+      return;
+    }
+    console.error(`${contextLabel} Supabase sync failed:`, err?.message || err);
+  }
+}
 
 export function scheduleSupabaseSync(): void {
   if (isTestRuntime() || !isSupabaseConfigured()) return;
   pendingSync = true;
+  if (consumePinDirectoryDirty()) {
+    pendingPinDirectory = true;
+  }
   if (syncTimer) return;
   syncTimer = setTimeout(() => {
     syncTimer = null;
     if (!pendingSync) return;
     pendingSync = false;
-    const includePinDir = consumePinDirectoryDirty();
-    syncChain = syncChain
-      .then(() => syncDbToSupabase(includePinDir))
-      .catch((err) => {
-        console.error('Background Supabase sync failed:', err?.message || err);
-      });
-  }, 120);
+    const includePinDir = consumePinDirectoryDirty() || pendingPinDirectory;
+    syncChain = syncChain.then(() => runBackgroundSync(includePinDir, 'Background'));
+  }, 150);
 }
 
 export async function flushSupabaseSync(): Promise<void> {
@@ -2216,12 +2706,35 @@ export async function flushSupabaseSync(): Promise<void> {
   }
   if (pendingSync) {
     pendingSync = false;
-    const includePinDir = consumePinDirectoryDirty();
-    syncChain = syncChain
-      .then(() => syncDbToSupabase(includePinDir))
-      .catch((err) => {
-        console.error('Flush Supabase sync failed:', err?.message || err);
-      });
+    const includePinDir = consumePinDirectoryDirty() || pendingPinDirectory;
+    syncChain = syncChain.then(() => runBackgroundSync(includePinDir, 'Flush'));
   }
   await syncChain;
+}
+
+export async function pullSupabaseStateNow(): Promise<{
+  configured: boolean;
+  synced: boolean;
+  totalComplaints: number;
+  error?: string;
+}> {
+  if (isTestRuntime() || !isSupabaseConfigured()) {
+    return { configured: false, synced: false, totalComplaints: db.complaints.length };
+  }
+  const client = getSupabaseAdmin();
+  if (!client) {
+    return { configured: false, synced: false, totalComplaints: db.complaints.length };
+  }
+  try {
+    await flushSupabaseSync();
+    await hydrateFromSupabase(client);
+    return { configured: true, synced: true, totalComplaints: db.complaints.length };
+  } catch (err: any) {
+    return {
+      configured: true,
+      synced: false,
+      totalComplaints: db.complaints.length,
+      error: err?.message || 'Supabase sync error',
+    };
+  }
 }

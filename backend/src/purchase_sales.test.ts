@@ -324,6 +324,22 @@ test('Purchase & Sales full lifecycle: Vendors, Purchase Bills (Part WH + Finish
     assert.ok(sc1OwnList.body.items.every((x: any) => x.centre_id === sc1.id));
 
     // 8. Credit Notes full lifecycle & role isolation
+    let sc1PartStock = db.centreStock.find((c) => c.centre_id === sc1.id && c.part_id === db.parts[0].id);
+    if (!sc1PartStock) {
+      sc1PartStock = {
+        centre_id: sc1.id,
+        part_id: db.parts[0].id,
+        good_qty: 0,
+        defective_qty: 2,
+        good_received: 0,
+        good_issued_tech: 0,
+        defective_received_tech: 2,
+        defective_returned_owner: 0,
+      };
+      db.centreStock.push(sc1PartStock);
+    } else if (sc1PartStock.defective_qty < 2) {
+      sc1PartStock.defective_qty += 2;
+    }
     const cnCreateRes = await apiJson(baseUrl, '/api/v1/credit-notes', {
       method: 'POST',
       headers: ownerAuth,
@@ -372,6 +388,8 @@ test('Purchase & Sales full lifecycle: Vendors, Purchase Bills (Part WH + Finish
     assert.equal(cnCancelRes.body.status, 'cancelled');
 
     // 9. Debit Notes full lifecycle & role isolation
+    const whPart0 = db.warehouseStock.find((w) => w.part_id === db.parts[0].id);
+    if (whPart0 && whPart0.defective_qty < 1) whPart0.defective_qty += 1;
     const dnCreateRes = await apiJson(baseUrl, '/api/v1/debit-notes', {
       method: 'POST',
       headers: ownerAuth,

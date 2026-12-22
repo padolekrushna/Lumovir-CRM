@@ -2,7 +2,7 @@ import './src/env.js';
 import { createApp } from './src/app.js';
 import { flushSupabaseSync, initSupabaseSync } from './src/db/supabaseSync.js';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT || 3000);
 
 async function start() {
   await initSupabaseSync();

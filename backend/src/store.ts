@@ -61,6 +61,7 @@ export interface Serial {
   dealer_id?: number | null;
   sales_invoice_id?: number | null;
   purchase_invoice_id?: number | null;
+  inspection_status?: 'reserved' | 'accepted' | 'rejected' | 'quarantine';
   created_at: string;
 }
 
@@ -199,7 +200,7 @@ export interface Warranty {
   photo_product_url: string | null;
   photo_serial_url: string | null;
   photo_card_url: string | null;
-  status: 'active' | 'expired' | 'transferred';
+  status: 'active' | 'expired' | 'transferred' | 'void';
   manual_verified: boolean;
   manual_verified_by: string | null;
   manual_verified_at: string | null;
@@ -242,6 +243,7 @@ export interface Complaint {
   pin_code: string | null;
   service_address?: string | null;
   no_spare_reason?: string | null;
+  replacement_decision?: 'needed' | 'not_needed' | null;
   created_at: string;
   closed_at: string | null;
   delay_reason: string | null;
@@ -252,6 +254,7 @@ export interface Complaint {
   happy_code_blocked_until: string | null;
   alternate_mobile: string | null;
   alternate_mobile_history?: Array<{ mobile: string; set_by: string; created_at: string }>;
+  target_time_updated?: boolean;
   created_via: string;
 }
 
@@ -490,6 +493,7 @@ export interface Vendor {
 export interface FinishedStock {
   model_id: number;
   good_qty: number;
+  defective_qty?: number;
   sold_qty: number;
 }
 
@@ -526,6 +530,7 @@ export interface PurchaseItem {
   gst_amount: number;
   line_total: number;
   batch_id: number | null;
+  stock_condition?: 'good' | 'defective';
 }
 
 export interface PurchasePayment {
@@ -579,6 +584,7 @@ export interface SalesItem {
   batch_id: number | null;
   serial_nos: string[];
   credit_centre_stock: boolean;
+  stock_condition?: 'good' | 'defective';
 }
 
 export interface SalesPayment {
@@ -599,11 +605,17 @@ export interface CreditNote {
   cn_date: string;
   recipient_type: 'centre' | 'dealer';
   recipient_id: number;
+  stock_condition?: 'good' | 'defective';
   reason: string;
   subtotal: number;
   gst_total: number;
   grand_total: number;
-  status: 'issued' | 'applied' | 'cancelled';
+  status: 'pending_approval' | 'issued' | 'applied' | 'rejected' | 'cancelled';
+  requested_by_role?: string | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  rejected_reason?: string | null;
+  update_stock?: boolean;
   notes: string | null;
   created_by: string | null;
   created_at: string;
@@ -616,6 +628,7 @@ export interface CreditNoteItem {
   product_id: number | null;
   model_id: number | null;
   part_id: number | null;
+  stock_condition?: 'good' | 'defective';
   qty: number;
   rate: number;
   gst_percent: number;
@@ -630,11 +643,13 @@ export interface DebitNote {
   dn_date: string;
   vendor_id: number;
   purchase_id: number | null;
+  stock_condition?: 'good' | 'defective';
   reason: string;
   subtotal: number;
   gst_total: number;
   grand_total: number;
   status: 'issued' | 'settled' | 'cancelled';
+  update_stock?: boolean;
   notes: string | null;
   created_by: string | null;
   created_at: string;
@@ -647,12 +662,109 @@ export interface DebitNoteItem {
   product_id: number | null;
   model_id: number | null;
   part_id: number | null;
+  stock_condition?: 'good' | 'defective';
   qty: number;
   rate: number;
   gst_percent: number;
   taxable_amount: number;
   gst_amount: number;
   line_total: number;
+}
+
+export type StockWarehouseCode =
+  | 'owner_good'
+  | 'owner_defective'
+  | 'owner_quarantine'
+  | 'owner_repair'
+  | 'owner_scrap'
+  | 'in_transit'
+  | 'oem_claim_transit'
+  | 'centre_good'
+  | 'centre_defective'
+  | 'tech_good'
+  | 'tech_defective'
+  | 'customer_sold'
+  | 'customer_fitted'
+  | 'vendor_external'
+  | 'opening_balance';
+
+export type StockConditionCode = 'good' | 'defective' | 'quarantine' | 'repair' | 'scrap' | 'in_transit';
+
+export interface StockLedgerEntry {
+  id: number;
+  posting_date: string;
+  item_type: 'part' | 'finished_product';
+  part_id: number | null;
+  model_id: number | null;
+  batch_id: number | null;
+  serial_no: string | null;
+  warehouse: StockWarehouseCode;
+  centre_id: number | null;
+  technician_id: number | null;
+  stock_condition: StockConditionCode;
+  qty_change: number;
+  valuation_rate: number;
+  stock_value_change: number;
+  voucher_type: string;
+  voucher_id: number | null;
+  voucher_no: string | null;
+  complaint_id: number | null;
+  reversal_of_id: number | null;
+  actor_name: string | null;
+  actor_role: string | null;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface BatchReceipt {
+  id: number;
+  receipt_no: string;
+  batch_id: number;
+  model_id: number;
+  purchase_invoice_id: number | null;
+  accepted_serials: string[];
+  rejected_serials: string[];
+  missing_serials: string[];
+  extra_serials: string[];
+  notes: string | null;
+  inspected_by: string;
+  created_at: string;
+}
+
+export interface SupplierClaimOutcome {
+  id: number;
+  outcome: 'replaced' | 'repaired' | 'credited' | 'rejected' | 'scrapped';
+  qty: number;
+  debit_note_id: number | null;
+  reference_no: string | null;
+  notes: string | null;
+  recorded_by: string;
+  created_at: string;
+}
+
+export interface SupplierClaim {
+  id: number;
+  claim_no: string;
+  vendor_id: number;
+  item_type: 'part' | 'finished_product';
+  part_id: number | null;
+  model_id: number | null;
+  qty_sent: number;
+  qty_replaced: number;
+  qty_repaired: number;
+  qty_credited: number;
+  qty_rejected: number;
+  qty_scrapped: number;
+  serial_nos: string[];
+  complaint_ids: number[];
+  challan_ref: string | null;
+  dispatch_date: string;
+  status: 'dispatched' | 'partial' | 'settled' | 'closed';
+  debit_note_id: number | null;
+  notes: string | null;
+  created_by: string;
+  outcomes: SupplierClaimOutcome[];
+  created_at: string;
 }
 
 export const db = {
@@ -696,6 +808,9 @@ export const db = {
   creditNoteItems: [] as CreditNoteItem[],
   debitNotes: [] as DebitNote[],
   debitNoteItems: [] as DebitNoteItem[],
+  stockLedger: [] as StockLedgerEntry[],
+  batchReceipts: [] as BatchReceipt[],
+  supplierClaims: [] as SupplierClaim[],
   feedback: [] as Feedback[],
   notifications: [] as NotificationRow[],
   alerts: [] as AlertRow[],
@@ -708,6 +823,8 @@ export const db = {
   salesSeq: 0,
   creditNoteSeq: 0,
   debitNoteSeq: 0,
+  batchReceiptSeq: 0,
+  supplierClaimSeq: 0,
   customerOtps: new Map<string, { codeHash: string; expiresAt: number }>(),
   plainHappyCodes: new Map<number, string>(),
 };
@@ -1296,9 +1413,68 @@ export function enrichComplaint(c: Complaint) {
   const tech = c.technician_id ? db.staffUsers.find((u) => u.id === c.technician_id) : null;
   const problem = c.problem_id ? db.problems.find((p) => p.id === c.problem_id) : null;
   const warranty = c.warranty_id ? db.warranties.find((w) => w.id === c.warranty_id) : null;
-  const events = db.complaintEvents
-    .filter((e) => e.complaint_id === c.id)
+  const target_time_updated =
+    Boolean(c.target_time_updated) ||
+    db.complaintEvents.some((e) => e.complaint_id === c.id && e.step === 'SLA Updated') ||
+    db.activityLog.some(
+      (l) =>
+        l.related_type === 'complaint' &&
+        l.related_id === c.id &&
+        (l.action.startsWith('Updated target time') || l.action.startsWith('Updated SLA'))
+    );
+  const hiddenSteps = new Set(['SLA Updated', 'Alternate Mobile', 'Spares Checked', 'Replacement Check']);
+  const rawEvents = db.complaintEvents
+    .filter((e) => e.complaint_id === c.id && !hiddenSteps.has(e.step) && !/\bsla\b/i.test(e.step))
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
+
+  // Deduplicate events: each process appears only once, spare parts consolidated, no spurious events after Closed
+  const deduplicatedEvents: typeof rawEvents = [];
+  let sparePartsCount = 0;
+  let sparePartsFirstEv: (typeof rawEvents)[0] | null = null;
+  let sawClosed = false;
+
+  for (const rawEv of rawEvents) {
+    if (sawClosed) break;
+    const normStep = rawEv.step === 'Replacement Issued' ? 'Replacement Approved' : rawEv.step;
+    const ev = normStep === rawEv.step ? rawEv : { ...rawEv, step: normStep };
+
+    if (ev.step === 'Spare Part Replaced') {
+      sparePartsCount++;
+      if (!sparePartsFirstEv) {
+        sparePartsFirstEv = ev;
+      }
+      continue;
+    }
+
+    const existingIdx = deduplicatedEvents.findIndex((x) => x.step === ev.step);
+    if (existingIdx !== -1) {
+      // Overwrite earlier duplicate with the latest state (e.g. latest Tech assignment or Centre assignment)
+      deduplicatedEvents[existingIdx] = ev;
+    } else {
+      deduplicatedEvents.push(ev);
+    }
+
+    if (ev.step === 'Closed') {
+      sawClosed = true;
+    }
+  }
+
+  if (sparePartsFirstEv) {
+    const note = sparePartsCount > 1
+      ? `Spare parts replaced (${sparePartsCount} parts logged)`
+      : sparePartsFirstEv.note;
+    const consolidatedSpareEv = {
+      ...sparePartsFirstEv,
+      note,
+    };
+    const svcIdx = deduplicatedEvents.findIndex((x) => x.step === 'Service Completed' || x.step === 'Closed');
+    if (svcIdx !== -1) {
+      deduplicatedEvents.splice(svcIdx, 0, consolidatedSpareEv);
+    } else {
+      deduplicatedEvents.push(consolidatedSpareEv);
+    }
+  }
+  const events = deduplicatedEvents;
   const report = db.serviceReports.find((r) => r.complaint_id === c.id) || null;
   const usages = db.partUsages
     .filter((u) => u.complaint_id === c.id)
@@ -1310,6 +1486,23 @@ export function enrichComplaint(c: Complaint) {
         part_code: part?.code || null,
       };
     });
+  const replacements = db.replacements
+    .filter((r) => r.complaint_id === c.id)
+    .sort((a, b) => b.id - a.id)
+    .map((r) => {
+      const oldS = db.serials.find((s) => s.id === r.old_serial_id);
+      const newS = r.new_serial_id ? db.serials.find((s) => s.id === r.new_serial_id) : null;
+      return {
+        ...r,
+        old_serial_no: oldS?.serial_no || null,
+        new_serial_no: newS?.serial_no || null,
+      };
+    });
+  const latestReplacement =
+    replacements.find((r) => r.status === 'issued') ||
+    replacements.find((r) => r.status === 'requested') ||
+    replacements[0] ||
+    null;
 
   const { happy_code_hash: _hidden, ...rest } = c;
   const nowMs = Date.now();
@@ -1332,6 +1525,9 @@ export function enrichComplaint(c: Complaint) {
         .join(', ') ||
       null,
     no_spare_reason: c.no_spare_reason || null,
+    replacement_decision: c.replacement_decision ?? null,
+    replacement: latestReplacement,
+    replacements,
     serial_no: serial?.serial_no || null,
     product_id: product?.id || null,
     product_code: product?.code || null,
@@ -1349,6 +1545,7 @@ export function enrichComplaint(c: Complaint) {
     technician_name: tech?.name || null,
     technician_mobile: tech?.mobile || null,
     problem: problem ? { id: problem.id, label: problem.label } : null,
+    target_time_updated,
     events,
     service_report: report,
     part_usages: usages,
@@ -2618,7 +2815,7 @@ export function seedDemoLedgerIfEmpty(): boolean {
     subtotal: 29000,
     gst_total: 5220,
     grand_total: 34220,
-    paid_amount: 20000,
+    paid_amount: 20590,
     payment_status: 'partial',
     attachment_url: null,
     notes: 'Motor Winding & Capacitor restock + finished ceiling fan assembly batch',

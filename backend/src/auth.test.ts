@@ -353,8 +353,8 @@ test('owner oversight blocks owner repair dispatch, centre executes spare & defe
         headers: { Authorization: `Bearer ${ownAuth.access_token}` },
       });
       assert.ok(
-        compDetail.body.events.some((ev: any) => ev.step === 'Replacement Issued'),
-        'Complaint timeline should record Replacement Issued'
+        compDetail.body.events.some((ev: any) => ev.step === 'Replacement Approved'),
+        'Complaint timeline should record Replacement Approved'
       );
     }
 

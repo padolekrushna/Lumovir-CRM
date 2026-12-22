@@ -260,7 +260,15 @@ publicRouter.get('/serial/check', (req, res) => {
     range_name: range?.name || null,
     range_code: range?.code || s.series || null,
     model_name: model?.name || null,
-    warranty_months: model?.warranty_months || product?.default_warranty_months || 24,
+    warranty_months:
+      model?.warranty_months ||
+      model?.electrical_warranty_months ||
+      model?.motor_warranty_months ||
+      product?.default_warranty_months ||
+      24,
+    motor_warranty_months: model?.motor_warranty_months ?? product?.motor_warranty_months ?? null,
+    electrical_warranty_months:
+      model?.electrical_warranty_months ?? product?.electrical_warranty_months ?? null,
     serial_mfg_date: regWindow.genDate,
     warranty_reg_deadline: regWindow.deadline,
     seven_month_expired: regWindow.expired,

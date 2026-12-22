@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { hashOtp, verifyOtpHash } from './auth.js';
+import { recordStockLedger, recordWarehouseTransfer } from './erpLedger.js';
 import {
   db,
   formatMfgYymmdd,
@@ -58,6 +59,20 @@ export const OPEN_STATUSES = [
   'reopened',
 ];
 
+export function complaintCentreArrivalTime(c: Complaint): string {
+  let latest = c.created_at || '';
+  for (const ev of db.complaintEvents) {
+    if (
+      ev.complaint_id === c.id &&
+      (ev.step === 'Centre Assigned' || ev.step === 'Reopened') &&
+      ev.created_at > latest
+    ) {
+      latest = ev.created_at;
+    }
+  }
+  return latest;
+}
+
 export class HttpError extends Error {
   status: number;
   payload: Record<string, unknown>;
@@ -84,7 +99,12 @@ export function warrantyExpiry(
   product: Product | undefined,
   purchaseDate: string
 ) {
-  const months = model?.warranty_months || product?.default_warranty_months || 24;
+  const months =
+    model?.warranty_months ||
+    model?.electrical_warranty_months ||
+    model?.motor_warranty_months ||
+    product?.default_warranty_months ||
+    24;
   const expiry = addMonthsIso(purchaseDate, months);
   const motorMonths = model?.motor_warranty_months || product?.motor_warranty_months || null;
   const elecMonths =
@@ -282,6 +302,94 @@ export function doWarrantyRegister(
     warranty.id
   );
   return { warranty, serial };
+}
+
+export function updateWarrantyRegistration(
+  warrantyId: number,
+  params: Record<string, any>,
+  actorName = 'Owner',
+  actorRole = 'owner'
+) {
+  const w = db.warranties.find((x) => x.id === Number(warrantyId));
+  if (!w) throw new HttpError(404, 'Warranty not found');
+  const serial = db.serials.find((s) => s.id === w.serial_id);
+  const model = serial ? db.models.find((m) => m.id === serial.model_id) : undefined;
+  const product = model ? db.products.find((p) => p.id === model.product_id) : undefined;
+
+  if ('purchase_date' in params && params.purchase_date !== undefined) {
+    const pd = String(params.purchase_date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(pd)) {
+      throw new HttpError(400, 'purchase_date (YYYY-MM-DD) is required');
+    }
+    if (pd > todayIso()) {
+      throw new HttpError(400, 'Purchase date cannot be in the future');
+    }
+    w.purchase_date = pd;
+    const { expiry, motor, electrical } = warrantyExpiry(model, product, pd);
+    w.expiry_date = expiry;
+    w.motor_expiry_date = motor;
+    w.electrical_expiry_date = electrical;
+    if (!('status' in params)) {
+      w.status = expiry < todayIso() ? 'expired' : 'active';
+    }
+  }
+  if ('invoice_no' in params) {
+    w.invoice_no = params.invoice_no ? String(params.invoice_no).trim() : null;
+  }
+  if ('status' in params && params.status !== undefined) {
+    const st = String(params.status).trim().toLowerCase();
+    if (st === 'active' || st === 'expired' || st === 'void') {
+      w.status = st;
+    }
+  }
+  if ('manual_verified' in params) {
+    w.manual_verified = Boolean(params.manual_verified);
+    if (w.manual_verified) {
+      w.manual_verified_by = actorName;
+      w.manual_verified_at = nowIso();
+    } else {
+      w.manual_verified_by = null;
+      w.manual_verified_at = null;
+    }
+  }
+
+  if (params.dealer_id || (params.dealer_name && String(params.dealer_name).trim())) {
+    const dealer = findOrCreateDealer({
+      dealer_id: params.dealer_id,
+      dealer_name: params.dealer_name,
+      dealer_location: params.dealer_location || params.dealer_city,
+      dealer_mobile: params.dealer_mobile,
+      city: params.dealer_city,
+    });
+    if (dealer) w.dealer_id = dealer.id;
+  }
+
+  const cust = db.customers.find((c) => c.id === w.customer_id);
+  if (cust) {
+    if ('customer_name' in params && String(params.customer_name || '').trim()) {
+      cust.name = String(params.customer_name).trim();
+    }
+    if ('customer_mobile' in params && String(params.customer_mobile || '').trim()) {
+      cust.mobile = String(params.customer_mobile).trim();
+    }
+    if ('house' in params) cust.house = params.house ? String(params.house).trim() : null;
+    if ('area' in params) cust.area = params.area ? String(params.area).trim() : null;
+    if ('city' in params) cust.city = params.city ? String(params.city).trim() : null;
+    if ('taluka' in params) cust.taluka = params.taluka ? String(params.taluka).trim() : null;
+    if ('district' in params) cust.district = params.district ? String(params.district).trim() : null;
+    if ('state' in params) cust.state = params.state ? String(params.state).trim() : null;
+    if ('pin_code' in params) cust.pin_code = params.pin_code ? String(params.pin_code).trim() : null;
+  }
+
+  logActivity(
+    actorName,
+    actorRole,
+    `Updated warranty #${w.id}${serial ? ` (${serial.serial_no})` : ''}`,
+    'warranty',
+    w.id
+  );
+  markFullSupabaseReconcile();
+  return w;
 }
 
 export function slaHoursForBand(band: string | null): number {
@@ -538,6 +646,7 @@ export function registerComplaint(params: {
     pin_code: effectivePin || null,
     service_address: resolvedServiceAddress,
     no_spare_reason: null,
+    replacement_decision: null,
     created_at: new Date(now).toISOString(),
     closed_at: null,
     delay_reason: null,
@@ -562,11 +671,12 @@ export function registerComplaint(params: {
     created_at: nowIso(),
   });
   if (centreId) {
+    const assignedCentreName = db.centres.find((ce) => ce.id === centreId)?.name || `Centre #${centreId}`;
     db.complaintEvents.push({
       id: nextId('complaint_events'),
       complaint_id: complaint.id,
       step: 'Centre Assigned',
-      note: 'Centre auto-assigned from PIN mapping',
+      note: `Assigned to ${assignedCentreName}`,
       actor_name: 'System',
       created_at: nowIso(),
     });
@@ -621,6 +731,9 @@ export function adjustWarehouseStock(params: {
   const stock = getWarehouseStock(part.id);
   const oldSummary = `Good:${stock.good_qty}, Def:${stock.defective_qty}`;
 
+  const prevGood = stock.good_qty;
+  const prevDef = stock.defective_qty;
+
   if (params.good_delta !== undefined && params.good_delta !== null && params.good_delta !== 0) {
     const nextGood = stock.good_qty + Number(params.good_delta);
     if (nextGood < 0) throw new HttpError(400, 'Warehouse Good stock cannot go below 0');
@@ -643,6 +756,39 @@ export function adjustWarehouseStock(params: {
     const nextDef = Number(params.defective_qty);
     if (nextDef < 0) throw new HttpError(400, 'Warehouse Defective stock cannot go below 0');
     stock.defective_qty = nextDef;
+  }
+
+  const goodDiff = stock.good_qty - prevGood;
+  const defDiff = stock.defective_qty - prevDef;
+  if (goodDiff !== 0) {
+    recordStockLedger({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      warehouse: 'owner_good',
+      stock_condition: 'good',
+      qty_change: goodDiff,
+      voucher_type: 'warehouse_adjustment',
+      voucher_id: part.id,
+      actor_name: params.actor_name,
+      actor_role: params.actor_role,
+      notes: params.reason || 'Manual warehouse good stock adjustment',
+    });
+  }
+  if (defDiff !== 0) {
+    recordStockLedger({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      warehouse: 'owner_defective',
+      stock_condition: 'defective',
+      qty_change: defDiff,
+      voucher_type: 'warehouse_adjustment',
+      voucher_id: part.id,
+      actor_name: params.actor_name,
+      actor_role: params.actor_role,
+      notes: params.reason || 'Manual warehouse defective stock adjustment',
+    });
   }
 
   logActivity(
@@ -725,9 +871,11 @@ export function usePartOnJob(
   const techRow = techId ? getTechnicianStock(techId, complaint.centre_id, partId) : null;
   const centreStock = getCentreStock(complaint.centre_id, partId);
   let consumedFrom = 'Centre Good Stock';
+  let consumedFromTech = false;
   if (techRow && techRow.good_qty >= q) {
     techRow.good_qty -= q;
     consumedFrom = 'Technician Held Stock';
+    consumedFromTech = true;
   } else {
     if (centreStock.good_qty < q) {
       throw new HttpError(
@@ -737,16 +885,68 @@ export function usePartOnJob(
     }
     centreStock.good_qty -= q;
   }
+  recordWarehouseTransfer({
+    item_type: 'part',
+    part_id: partId,
+    model_id: part?.model_id ?? null,
+    from_warehouse: consumedFromTech ? 'tech_good' : 'centre_good',
+    from_centre_id: consumedFromTech ? null : complaint.centre_id,
+    from_technician_id: consumedFromTech ? techId : null,
+    from_condition: 'good',
+    to_warehouse: 'customer_fitted',
+    to_condition: 'good',
+    qty: q,
+    voucher_type: 'complaint_part_usage',
+    voucher_id: complaint.id,
+    voucher_no: complaint.complaint_no,
+    complaint_id: complaint.id,
+    actor_name: usedBy,
+    notes: `Fitted on complaint ${complaint.complaint_no}`,
+  });
 
   const collectDef = Boolean(opts?.collect_defective);
   const submitToCentre = collectDef && opts?.submit_defective_to_centre !== false;
   if (collectDef) {
-    if (submitToCentre || !techRow) {
+    if (submitToCentre) {
       centreStock.defective_qty += q;
       centreStock.defective_received_tech += q;
       if (techRow) techRow.defective_handed_back += q;
-    } else {
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: partId,
+        model_id: part?.model_id ?? null,
+        from_warehouse: 'customer_fitted',
+        from_condition: 'defective',
+        to_warehouse: 'centre_defective',
+        to_centre_id: complaint.centre_id,
+        to_condition: 'defective',
+        qty: q,
+        voucher_type: 'defective_collected',
+        voucher_id: complaint.id,
+        voucher_no: complaint.complaint_no,
+        complaint_id: complaint.id,
+        actor_name: usedBy,
+        notes: `Defective collected & submitted to Centre on ${complaint.complaint_no}`,
+      });
+    } else if (techRow) {
       techRow.defective_qty = (techRow.defective_qty || 0) + q;
+      recordWarehouseTransfer({
+        item_type: 'part',
+        part_id: partId,
+        model_id: part?.model_id ?? null,
+        from_warehouse: 'customer_fitted',
+        from_condition: 'defective',
+        to_warehouse: 'tech_defective',
+        to_technician_id: techId,
+        to_condition: 'defective',
+        qty: q,
+        voucher_type: 'defective_collected',
+        voucher_id: complaint.id,
+        voucher_no: complaint.complaint_no,
+        complaint_id: complaint.id,
+        actor_name: usedBy,
+        notes: `Defective collected by technician on ${complaint.complaint_no}`,
+      });
     }
   }
 
@@ -758,7 +958,7 @@ export function usePartOnJob(
     used_by: usedBy,
     technician_id: techId,
     defective_collected: collectDef,
-    defective_submitted_to_centre: submitToCentre || (collectDef && !techRow),
+    defective_submitted_to_centre: submitToCentre,
     created_at: nowIso(),
   });
 
@@ -769,9 +969,11 @@ export function usePartOnJob(
     note:
       `${q}x ${part?.name || `Part #${partId}`} used from ${consumedFrom}` +
       (collectDef
-        ? submitToCentre || !techRow
+        ? submitToCentre
           ? ' · Defective collected & submitted to Centre Stock'
-          : ' · Defective collected by technician (pending centre handback)'
+          : techRow
+            ? ' · Defective collected by technician (pending centre handback)'
+            : ' · Defective not yet submitted to Centre'
         : ''),
     actor_name: usedBy,
     created_at: nowIso(),
@@ -879,15 +1081,20 @@ export function submitServiceReport(
       );
     }
   }
+  const hasExistingServiceCompletedEvent = db.complaintEvents.some(
+    (ev) => ev.complaint_id === complaint.id && ev.step === 'Service Completed'
+  );
   complaint.status = 'service_completed';
-  db.complaintEvents.push({
-    id: nextId('complaint_events'),
-    complaint_id: complaint.id,
-    step: 'Service Completed',
-    note: params.work_done || '',
-    actor_name: params.entered_by,
-    created_at: nowIso(),
-  });
+  if (!hasExistingServiceCompletedEvent) {
+    db.complaintEvents.push({
+      id: nextId('complaint_events'),
+      complaint_id: complaint.id,
+      step: 'Service Completed',
+      note: params.work_done || '',
+      actor_name: params.entered_by,
+      created_at: nowIso(),
+    });
+  }
   recomputePendingPaymentForComplaint(complaint);
   const code = generateHappyCodeFor(complaint);
   notifyCustomer(
@@ -981,7 +1188,12 @@ export function createPaymentOnClosure(complaint: Complaint): Payment | null {
   const warranty = complaint.warranty_id
     ? db.warranties.find((w) => w.id === complaint.warranty_id)
     : null;
-  if (!warranty || warranty.status !== 'active') return null;
+  const hasIssuedReplacement = db.replacements.some(
+    (r) => r.complaint_id === complaint.id && r.status === 'issued'
+  );
+  if (!warranty || (warranty.status !== 'active' && !(warranty.status === 'transferred' && hasIssuedReplacement))) {
+    return null;
+  }
   const payment: Payment = {
     id: nextId('payments'),
     complaint_id: complaint.id,
@@ -1008,6 +1220,9 @@ export function verifyHappyCodeAndClose(
   actorName: string,
   actorRole: string
 ): { complaint: Complaint; payment: Payment | null } {
+  if (complaint.status === 'closed' || complaint.status === 'cancelled') {
+    throw new HttpError(409, `Complaint is already ${complaint.status}. All actions are locked.`);
+  }
   const { ok, msg } = verifyHappyCode(complaint, code);
   if (!ok) {
     if (complaint.happy_code_attempts >= 3 && complaint.happy_code_blocked_until) {
@@ -1024,15 +1239,20 @@ export function verifyHappyCodeAndClose(
     throw new HttpError(400, msg);
   }
   complaint.status = 'closed';
-  complaint.closed_at = nowIso();
-  db.complaintEvents.push({
-    id: nextId('complaint_events'),
-    complaint_id: complaint.id,
-    step: 'Closed',
-    note: 'Happy Code verified',
-    actor_name: actorName,
-    created_at: nowIso(),
-  });
+  complaint.closed_at = complaint.closed_at || nowIso();
+  const hasExistingClosedEvent = db.complaintEvents.some(
+    (ev) => ev.complaint_id === complaint.id && ev.step === 'Closed'
+  );
+  if (!hasExistingClosedEvent) {
+    db.complaintEvents.push({
+      id: nextId('complaint_events'),
+      complaint_id: complaint.id,
+      step: 'Closed',
+      note: 'Happy Code verified',
+      actor_name: actorName,
+      created_at: nowIso(),
+    });
+  }
   const payment = createPaymentOnClosure(complaint);
   notifyCustomer(
     complaint,
@@ -1195,6 +1415,11 @@ export function createBackupSnapshot(
     creditNoteItems: db.creditNoteItems,
     debitNotes: db.debitNotes,
     debitNoteItems: db.debitNoteItems,
+    stockLedger: db.stockLedger,
+    batchReceipts: db.batchReceipts,
+    supplierClaims: db.supplierClaims,
+    batchReceiptSeq: db.batchReceiptSeq,
+    supplierClaimSeq: db.supplierClaimSeq,
     feedback: db.feedback,
     notifications: db.notifications,
     alerts: db.alerts,
@@ -1220,6 +1445,9 @@ export function createBackupSnapshot(
       sales: db.salesInvoices.length,
       credit_notes: db.creditNotes.length,
       debit_notes: db.debitNotes.length,
+      stock_ledger: db.stockLedger.length,
+      batch_receipts: db.batchReceipts.length,
+      supplier_claims: db.supplierClaims.length,
     },
     created_by: actorName,
     last_restore_test_at: null,
@@ -1370,6 +1598,9 @@ export function restoreBackupSnapshot(
   replaceArr(db.creditNoteItems, parsed.creditNoteItems);
   replaceArr(db.debitNotes, parsed.debitNotes);
   replaceArr(db.debitNoteItems, parsed.debitNoteItems);
+  replaceArr(db.stockLedger, parsed.stockLedger);
+  replaceArr(db.batchReceipts, parsed.batchReceipts);
+  replaceArr(db.supplierClaims, parsed.supplierClaims);
   replaceArr(db.feedback, parsed.feedback);
   replaceArr(db.notifications, parsed.notifications);
   replaceArr(db.alerts, parsed.alerts);
@@ -1414,9 +1645,22 @@ export function restoreBackupSnapshot(
   syncMax('credit_note_items', db.creditNoteItems);
   syncMax('debit_notes', db.debitNotes);
   syncMax('debit_note_items', db.debitNoteItems);
+  syncMax('stock_ledger', db.stockLedger);
+  syncMax('batch_receipts', db.batchReceipts);
+  syncMax('supplier_claims', db.supplierClaims);
   syncMax('feedback', db.feedback);
   syncMax('notifications', db.notifications);
   syncMax('alerts', db.alerts);
+  if (typeof (parsed as any).batchReceiptSeq === 'number') {
+    db.batchReceiptSeq = (parsed as any).batchReceiptSeq;
+  } else {
+    db.batchReceiptSeq = db.batchReceipts.length;
+  }
+  if (typeof (parsed as any).supplierClaimSeq === 'number') {
+    db.supplierClaimSeq = (parsed as any).supplierClaimSeq;
+  } else {
+    db.supplierClaimSeq = db.supplierClaims.length;
+  }
 
   let maxCompSeq = 141;
   for (const c of db.complaints) {
@@ -1618,6 +1862,15 @@ export function createCatalogModel(
     throw new HttpError(409, `Model code ${code} already exists and cannot be reused`);
   }
 
+  const parseOptMonths = (val: unknown, label: string): number | null => {
+    if (val === undefined || val === null || val === '') return null;
+    const num = Number(val);
+    if (!Number.isFinite(num) || num <= 0) {
+      throw new HttpError(400, `${label} must be a positive number of months`);
+    }
+    return num;
+  };
+
   const model: ProductModel = {
     id: nextId('models'),
     product_id: product.id,
@@ -1627,13 +1880,12 @@ export function createCatalogModel(
     series: range.code,
     size: params.size ? String(params.size).trim() : null,
     colour: params.colour ? String(params.colour).trim() : null,
-    warranty_months: params.warranty_months ? Number(params.warranty_months) : null,
-    motor_warranty_months: params.motor_warranty_months
-      ? Number(params.motor_warranty_months)
-      : null,
-    electrical_warranty_months: params.electrical_warranty_months
-      ? Number(params.electrical_warranty_months)
-      : null,
+    warranty_months: parseOptMonths(params.warranty_months, 'Standard warranty months'),
+    motor_warranty_months: parseOptMonths(params.motor_warranty_months, 'Motor warranty months'),
+    electrical_warranty_months: parseOptMonths(
+      params.electrical_warranty_months,
+      'Electrical warranty months'
+    ),
     active: params.active !== false,
   };
   db.models.push(model);
@@ -1676,6 +1928,24 @@ export function createModelSparePart(
   };
   db.parts.push(part);
   db.warehouseStock.push({ part_id: part.id, good_qty: initGood, defective_qty: 0 });
+  if (initGood > 0) {
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: model.id,
+      from_warehouse: 'opening_balance',
+      from_condition: 'good',
+      to_warehouse: 'owner_good',
+      to_condition: 'good',
+      qty: initGood,
+      voucher_type: 'opening_part_stock',
+      voucher_id: part.id,
+      voucher_no: `OB-PART-${part.id}`,
+      actor_name: actorName,
+      actor_role: actorRole,
+      notes: `Initial Warehouse Good stock on creating spare part "${part.name}"`,
+    });
+  }
   for (const c of db.centres) {
     getCentreStock(c.id, part.id);
   }
@@ -1870,6 +2140,24 @@ export function issueGoodToCentre(params: {
     db.challans.push(challan);
   }
 
+  recordWarehouseTransfer({
+    item_type: 'part',
+    part_id: part.id,
+    model_id: part.model_id ?? null,
+    from_warehouse: 'owner_good',
+    from_condition: 'good',
+    to_warehouse: 'centre_good',
+    to_centre_id: centre.id,
+    to_condition: 'good',
+    qty,
+    voucher_type: 'stock_transfer_direct',
+    voucher_id: challan.id,
+    voucher_no: challan.challan_no,
+    actor_name: params.actor_name,
+    actor_role: params.actor_role,
+    notes: `Direct issue ${qty} Good "${part.name}" to ${centre.name}`,
+  });
+
   logActivity(
     params.actor_name,
     params.actor_role,
@@ -1911,6 +2199,24 @@ export function issueGoodToTechnician(params: {
   ts.good_qty += qty;
   ts.good_received += qty;
 
+  recordWarehouseTransfer({
+    item_type: 'part',
+    part_id: part.id,
+    model_id: part.model_id ?? null,
+    from_warehouse: 'centre_good',
+    from_centre_id: Number(params.centre_id),
+    from_condition: 'good',
+    to_warehouse: 'tech_good',
+    to_technician_id: tech.id,
+    to_condition: 'good',
+    qty,
+    voucher_type: 'centre_to_tech_issue',
+    voucher_id: part.id,
+    actor_name: params.actor_name,
+    actor_role: params.actor_role,
+    notes: `Issued ${qty} Good "${part.name}" to ${tech.name}`,
+  });
+
   logActivity(
     params.actor_name,
     params.actor_role,
@@ -1948,8 +2254,58 @@ export function technicianReturnDefective(params: {
 
   if (pendingDef >= qty) {
     ts.defective_qty = pendingDef - qty;
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      from_warehouse: 'tech_defective',
+      from_technician_id: Number(params.technician_id),
+      from_condition: 'defective',
+      to_warehouse: 'centre_defective',
+      to_centre_id: Number(params.centre_id),
+      to_condition: 'defective',
+      qty,
+      voucher_type: 'tech_defective_handback',
+      voucher_id: params.complaint_id ?? part.id,
+      complaint_id: params.complaint_id ?? null,
+      actor_name: params.actor_name,
+      actor_role: params.actor_role,
+      notes: `Technician returned ${qty} defective "${part.name}" to Centre`,
+    });
   } else {
     ts.good_qty -= qty;
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      from_warehouse: 'tech_good',
+      from_technician_id: Number(params.technician_id),
+      from_condition: 'good',
+      to_warehouse: 'customer_fitted',
+      to_condition: 'good',
+      qty,
+      voucher_type: 'tech_good_consumed_swap',
+      voucher_id: params.complaint_id ?? part.id,
+      complaint_id: params.complaint_id ?? null,
+      actor_name: params.actor_name,
+      actor_role: params.actor_role,
+    });
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      from_warehouse: 'customer_fitted',
+      from_condition: 'defective',
+      to_warehouse: 'centre_defective',
+      to_centre_id: Number(params.centre_id),
+      to_condition: 'defective',
+      qty,
+      voucher_type: 'tech_defective_handback',
+      voucher_id: params.complaint_id ?? part.id,
+      complaint_id: params.complaint_id ?? null,
+      actor_name: params.actor_name,
+      actor_role: params.actor_role,
+    });
   }
   ts.defective_handed_back += qty;
   cs.defective_qty += qty;
@@ -2010,16 +2366,73 @@ export function receiveCollectedDefectiveFromTech(params: {
     ts.defective_handed_back += qty;
     cs.defective_qty += qty;
     cs.defective_received_tech += qty;
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      from_warehouse: 'tech_defective',
+      from_technician_id: tech.id,
+      from_condition: 'defective',
+      to_warehouse: 'centre_defective',
+      to_centre_id: Number(params.centre_id),
+      to_condition: 'defective',
+      qty,
+      voucher_type: 'centre_receive_defective',
+      voucher_id: part.id,
+      actor_name: params.actor_name,
+      actor_role: params.actor_role,
+      notes: `Centre received ${qty} defective "${part.name}" from ${tech.name}`,
+    });
   } else if (ts.good_qty >= qty) {
     ts.good_qty -= qty;
     ts.defective_handed_back += qty;
     cs.defective_qty += qty;
     cs.defective_received_tech += qty;
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      from_warehouse: 'tech_good',
+      from_technician_id: tech.id,
+      from_condition: 'good',
+      to_warehouse: 'customer_fitted',
+      to_condition: 'good',
+      qty,
+      voucher_type: 'centre_receive_defective_swap',
+      voucher_id: part.id,
+      actor_name: params.actor_name,
+      actor_role: params.actor_role,
+    });
+    recordWarehouseTransfer({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      from_warehouse: 'customer_fitted',
+      from_condition: 'defective',
+      to_warehouse: 'centre_defective',
+      to_centre_id: Number(params.centre_id),
+      to_condition: 'defective',
+      qty,
+      voucher_type: 'centre_receive_defective',
+      voucher_id: part.id,
+      actor_name: params.actor_name,
+      actor_role: params.actor_role,
+    });
   } else {
     throw new HttpError(
       400,
       `Technician has ${pendingDef} pending defective and ${ts.good_qty} good "${part.name}" to hand back`
     );
+  }
+  let remainingToMark = qty;
+  for (const u of db.partUsages) {
+    if (remainingToMark <= 0) break;
+    if (u.part_id !== part.id || u.technician_id !== tech.id) continue;
+    if (u.defective_collected === false || u.defective_submitted_to_centre !== false) continue;
+    const comp = db.complaints.find((c) => c.id === u.complaint_id);
+    if (!comp || comp.centre_id !== Number(params.centre_id)) continue;
+    u.defective_submitted_to_centre = true;
+    remainingToMark -= u.qty || 1;
   }
   logActivity(
     params.actor_name,
@@ -2075,6 +2488,24 @@ export function centreReturnDefectiveToOwner(params: {
     created_at: nowIso(),
   };
   db.challans.push(challan);
+
+  recordWarehouseTransfer({
+    item_type: 'part',
+    part_id: part.id,
+    model_id: part.model_id ?? null,
+    from_warehouse: 'centre_defective',
+    from_centre_id: centre.id,
+    from_condition: 'defective',
+    to_warehouse: 'owner_defective',
+    to_condition: 'defective',
+    qty,
+    voucher_type: 'centre_defective_return',
+    voucher_id: challan.id,
+    voucher_no: challan.challan_no,
+    actor_name: params.actor_name,
+    actor_role: params.actor_role,
+    notes: `${centre.name} returned ${qty} Defective "${part.name}" to Owner`,
+  });
 
   logActivity(
     params.actor_name,
@@ -2135,7 +2566,10 @@ export function syncComplaintsByPinRouting(params?: {
           c.technician_id = null;
         }
         c.centre_id = mapping.centre_id;
-        if (c.status === 'registered' || (changedCentre && c.status === 'technician_assigned')) {
+        if (
+          c.status === 'registered' ||
+          (changedCentre && c.status !== 'closed' && c.status !== 'cancelled')
+        ) {
           c.status = 'centre_assigned';
         }
         c.distance_band = band;
@@ -2410,32 +2844,15 @@ export function reconcilePaymentsAndStock(): void {
     }
   }
 
-  // 2. Reconcile Centre Stock: ensure mathematical identity
-  // good_received = good_qty + good_issued_tech + direct_usages
-  // defective_qty = collected_from_jobs - returned_to_owner
+  // 2. Clamp Centre Stock counters non-negative without overwriting transactional ledger movements
+  // (Transfers, Technician issues, Job spare usages, Defective receipts, Return slips, and HQ Sales already update these atomically.)
   for (const cs of db.centreStock) {
-    const usages = db.partUsages.filter((u) => {
-      if (u.part_id !== cs.part_id) return false;
-      const comp = db.complaints.find((c) => c.id === u.complaint_id);
-      return comp && comp.centre_id === cs.centre_id;
-    });
-    const defCollected = usages.reduce((s, u) => s + (u.qty || 1), 0);
-    const retChallans = db.challans.filter(
-      (ch) => ch.type === 'return' && ch.centre_id === cs.centre_id && ch.part_id === cs.part_id && ch.status === 'confirmed'
-    );
-    const defReturned = retChallans.reduce((s, ch) => s + ch.qty_defective, 0);
-    cs.defective_returned_owner = defReturned;
-    cs.defective_qty = Math.max(0, defCollected - defReturned);
-    cs.defective_received_tech = defCollected;
-
-    const tStock = db.techStock.filter((ts) => ts.centre_id === cs.centre_id && ts.part_id === cs.part_id);
-    const techGood = tStock.reduce((s, ts) => s + (ts.good_qty || 0), 0);
-    cs.good_issued_tech = techGood;
-
-    const directUsages = usages.filter((u) => !u.technician_id).reduce((s, u) => s + (u.qty || 1), 0);
-    if (cs.good_received > 0) {
-      cs.good_qty = Math.max(0, cs.good_received - cs.good_issued_tech - directUsages);
-    }
+    cs.good_qty = Math.max(0, cs.good_qty || 0);
+    cs.defective_qty = Math.max(0, cs.defective_qty || 0);
+    cs.good_received = Math.max(0, cs.good_received || 0);
+    cs.good_issued_tech = Math.max(0, cs.good_issued_tech || 0);
+    cs.defective_received_tech = Math.max(0, cs.defective_received_tech || 0);
+    cs.defective_returned_owner = Math.max(0, cs.defective_returned_owner || 0);
   }
 }
 
@@ -2501,6 +2918,9 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
       spare_deduction_total,
       net_centre_total,
       centre_spare_balance,
+      defective_stock_value: centre_spare_balance,
+      centre_balance: balance_due - centre_spare_balance,
+      total_centre_balance: net_centre_total - centre_spare_balance,
       good_on_hand,
       good_received,
       good_issued_tech,
@@ -2522,17 +2942,21 @@ export function computeCentrePaymentSummaries(scopedCentreId?: number | null) {
   const totalDefectivePendingOwner = by_centre.reduce((s, c) => s + c.defective_pending_owner, 0);
   const totalDefectiveReturnedOwner = by_centre.reduce((s, c) => s + c.defective_returned_owner, 0);
   const totalDefectiveWithTech = by_centre.reduce((s, c) => s + c.defective_with_tech, 0);
+  const totalBalanceDue = totalPending + totalApproved;
 
   return {
     pending_amount: totalPending,
     approved_amount: totalApproved,
-    balance_due: totalPending + totalApproved,
+    balance_due: totalBalanceDue,
     paid_amount: totalPaid,
     total_amount: totalNet,
     gross_total: totalGross,
     spare_deduction_total: totalSpareDeduction,
     net_centre_total: totalNet,
     centre_spare_balance: totalSpareBalance,
+    defective_stock_value: totalSpareBalance,
+    centre_balance: totalBalanceDue - totalSpareBalance,
+    total_centre_balance: totalNet - totalSpareBalance,
     total_good_on_hand: totalGoodOnHand,
     total_defective_pending_owner: totalDefectivePendingOwner,
     total_defective_returned_owner: totalDefectiveReturnedOwner,
@@ -2813,8 +3237,10 @@ function round2(n: number): number {
 export function getFinishedStock(modelId: number): FinishedStock {
   let row = db.finishedStock.find((f) => f.model_id === modelId);
   if (!row) {
-    row = { model_id: modelId, good_qty: 0, sold_qty: 0 };
+    row = { model_id: modelId, good_qty: 0, defective_qty: 0, sold_qty: 0 };
     db.finishedStock.push(row);
+  } else if (row.defective_qty == null) {
+    row.defective_qty = 0;
   }
   return row;
 }
@@ -2956,11 +3382,18 @@ export function enrichPurchaseInvoice(pi: PurchaseInvoice) {
     .filter((it) => it.purchase_id === pi.id)
     .map((it) => ({
       ...it,
+      stock_condition: it.stock_condition === 'defective' ? ('defective' as const) : ('good' as const),
       ...enrichItemMetadata(it),
     }));
   const payments = db.purchasePayments
     .filter((p) => p.purchase_id === pi.id)
     .sort((a, b) => a.paid_at.localeCompare(b.paid_at) || a.id - b.id);
+  const cashPaid = round2(payments.reduce((s, p) => s + Number(p.amount || 0), 0));
+  const debitNotesApplied = round2(
+    db.debitNotes
+      .filter((dn) => dn.purchase_id === pi.id && dn.status !== 'cancelled')
+      .reduce((s, dn) => s + Number(dn.grand_total || 0), 0)
+  );
   const balanceDue = Math.max(0, round2(pi.grand_total - pi.paid_amount));
   return {
     ...pi,
@@ -2970,6 +3403,8 @@ export function enrichPurchaseInvoice(pi: PurchaseInvoice) {
     vendor_city: vendor?.city || null,
     vendor_address: vendor?.address || null,
     ...gstBreakdownFor(pi.gst_type, pi.gst_total),
+    cash_paid: cashPaid,
+    debit_notes_applied: debitNotesApplied,
     balance_due: balanceDue,
     items,
     items_count: items.length,
@@ -2993,6 +3428,7 @@ export function enrichSalesInvoice(si: SalesInvoice) {
             : null;
       return {
         ...it,
+        stock_condition: it.stock_condition === 'defective' ? ('defective' as const) : ('good' as const),
         ...enrichItemMetadata(it),
         serial_range_summary: serialSummary,
       };
@@ -3060,6 +3496,7 @@ export interface PurchaseLineInput {
   gst_percent?: number;
   generate_serial_batch?: boolean;
   mfg_date?: string | null;
+  stock_condition?: 'good' | 'defective';
 }
 
 export function createPurchaseInvoice(
@@ -3106,6 +3543,7 @@ export function createPurchaseInvoice(
     line_total: number;
     generate_serial_batch: boolean;
     mfg_date: string;
+    stock_condition: 'good' | 'defective';
   }> = [];
 
   for (let i = 0; i < params.items.length; i++) {
@@ -3165,6 +3603,7 @@ export function createPurchaseInvoice(
       line_total: lineTotal,
       generate_serial_batch: Boolean(raw.generate_serial_batch),
       mfg_date: cleanDateStr(raw.mfg_date) || billDate,
+      stock_condition: normStockCondition(raw.stock_condition, 'good'),
     });
   }
 
@@ -3202,20 +3641,60 @@ export function createPurchaseInvoice(
 
   for (const line of prepared) {
     let batchId: number | null = null;
+    const isDef = line.stock_condition === 'defective';
+    const targetWh = isDef ? 'owner_defective' : 'owner_good';
+    const targetCond = isDef ? 'defective' : 'good';
     if (line.item_type === 'part' && line.part_id) {
       const wh = getWarehouseStock(line.part_id);
-      wh.good_qty += line.qty;
+      if (isDef) wh.defective_qty += line.qty;
+      else wh.good_qty += line.qty;
+      recordWarehouseTransfer({
+        posting_date: billDate,
+        item_type: 'part',
+        part_id: line.part_id,
+        model_id: line.model_id,
+        from_warehouse: 'vendor_external',
+        from_condition: targetCond,
+        to_warehouse: targetWh,
+        to_condition: targetCond,
+        qty: line.qty,
+        valuation_rate: line.rate,
+        voucher_type: 'purchase_invoice',
+        voucher_id: invoice.id,
+        voucher_no: purchaseNo,
+        actor_name: actorName,
+        actor_role: actorRole,
+        notes: `Purchase Bill ${purchaseNo} (${isDef ? 'Defective' : 'Good'}) from ${vendor.name}`,
+      });
       db.warehousePurchases.push({
         id: nextId('warehouse_purchases'),
         part_id: line.part_id,
-        qty_good: line.qty,
-        qty_defective: 0,
+        qty_good: isDef ? 0 : line.qty,
+        qty_defective: isDef ? line.qty : 0,
         entered_by: `${actorName} (${purchaseNo})`,
         created_at: nowIso(),
       });
     } else if (line.item_type === 'finished_product' && line.model_id) {
       const fs = getFinishedStock(line.model_id);
-      fs.good_qty += line.qty;
+      if (isDef) fs.defective_qty = (fs.defective_qty || 0) + line.qty;
+      else fs.good_qty += line.qty;
+      recordWarehouseTransfer({
+        posting_date: billDate,
+        item_type: 'finished_product',
+        model_id: line.model_id,
+        from_warehouse: 'vendor_external',
+        from_condition: targetCond,
+        to_warehouse: targetWh,
+        to_condition: targetCond,
+        qty: line.qty,
+        valuation_rate: line.rate,
+        voucher_type: 'purchase_invoice',
+        voucher_id: invoice.id,
+        voucher_no: purchaseNo,
+        actor_name: actorName,
+        actor_role: actorRole,
+        notes: `Purchase Bill ${purchaseNo} (${isDef ? 'Defective' : 'Good'}) from ${vendor.name}`,
+      });
       if (line.generate_serial_batch) {
         const gen = generateSerialBatchAtomic(
           {
@@ -3230,6 +3709,7 @@ export function createPurchaseInvoice(
         for (const s of db.serials) {
           if (s.batch_id === gen.batch.id) {
             s.purchase_invoice_id = invoice.id;
+            if (isDef) s.inspection_status = 'rejected';
           }
         }
         generatedBatches.push({ batch_no: gen.batch.batch_no, serial_count: gen.serials.length });
@@ -3251,6 +3731,7 @@ export function createPurchaseInvoice(
       gst_amount: line.gst_amount,
       line_total: line.line_total,
       batch_id: batchId,
+      stock_condition: line.stock_condition,
     });
   }
 
@@ -3274,6 +3755,434 @@ export function createPurchaseInvoice(
     actorName,
     actorRole,
     `Recorded Purchase Bill ${invoice.purchase_no} from ${vendor.name} (Rs.${grandTotal})`,
+    'purchase_invoice',
+    invoice.id
+  );
+
+  return {
+    purchase: enrichPurchaseInvoice(invoice),
+    generated_batches: generatedBatches,
+  };
+}
+
+export function recomputePurchaseBillPaymentState(bill: PurchaseInvoice) {
+  const cashPaid = db.purchasePayments
+    .filter((pp) => pp.purchase_id === bill.id)
+    .reduce((s, pp) => s + pp.amount, 0);
+  const activeDnCredits = db.debitNotes
+    .filter((dn) => dn.purchase_id === bill.id && dn.status !== 'cancelled')
+    .reduce((s, dn) => s + dn.grand_total, 0);
+  bill.paid_amount = Math.min(bill.grand_total, Math.max(0, round2(cashPaid + activeDnCredits)));
+  bill.payment_status =
+    bill.paid_amount <= 0.01
+      ? 'unpaid'
+      : bill.paid_amount < bill.grand_total - 0.01
+        ? 'partial'
+        : 'paid';
+}
+
+export function updatePurchaseInvoice(
+  purchaseId: number,
+  params: {
+    vendor_id: number;
+    supplier_bill_no?: string | null;
+    bill_date?: string | null;
+    gst_type?: 'cgst_sgst' | 'igst' | 'none';
+    attachment_url?: string | null;
+    notes?: string | null;
+    items: PurchaseLineInput[];
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+) {
+  const invoice = db.purchaseInvoices.find((p) => p.id === Number(purchaseId));
+  if (!invoice) throw new HttpError(404, 'Purchase bill not found');
+
+  const vendor = db.vendors.find((v) => v.id === Number(params.vendor_id));
+  if (!vendor) throw new HttpError(404, 'Vendor not found');
+  if (!Array.isArray(params.items) || params.items.length === 0) {
+    throw new HttpError(400, 'Add at least one purchase line item');
+  }
+  const gstType: 'cgst_sgst' | 'igst' | 'none' =
+    params.gst_type === 'igst' || params.gst_type === 'none' ? params.gst_type : 'cgst_sgst';
+  const billDate = cleanDateStr(params.bill_date) || invoice.bill_date || todayIso();
+
+  const prepared: Array<{
+    item_type: 'part' | 'finished_product';
+    product_id: number | null;
+    range_id: number | null;
+    model_id: number | null;
+    part_id: number | null;
+    qty: number;
+    rate: number;
+    gst_percent: number;
+    taxable_amount: number;
+    gst_amount: number;
+    line_total: number;
+    generate_serial_batch: boolean;
+    mfg_date: string;
+    stock_condition: 'good' | 'defective';
+  }> = [];
+
+  for (let i = 0; i < params.items.length; i++) {
+    const raw = params.items[i];
+    const rowNo = i + 1;
+    const itemType: 'part' | 'finished_product' =
+      raw.item_type === 'finished_product' ? 'finished_product' : 'part';
+    const qty = Number(raw.qty);
+    const rate = Number(raw.rate);
+    const gstPercent =
+      gstType === 'none'
+        ? 0
+        : raw.gst_percent != null && String(raw.gst_percent) !== ''
+          ? Number(raw.gst_percent)
+          : 18;
+
+    if (!Number.isInteger(qty) || qty <= 0) {
+      throw new HttpError(400, `Line ${rowNo}: Quantity must be a positive whole number`);
+    }
+    if (!Number.isFinite(rate) || rate < 0) {
+      throw new HttpError(400, `Line ${rowNo}: Rate must be zero or positive`);
+    }
+    if (!Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 40) {
+      throw new HttpError(400, `Line ${rowNo}: Invalid GST %`);
+    }
+
+    let part: Part | null = null;
+    let model: ProductModel | null = null;
+    if (itemType === 'part') {
+      part = db.parts.find((p) => p.id === Number(raw.part_id)) || null;
+      if (!part) throw new HttpError(404, `Line ${rowNo}: Selected spare part not found`);
+      const mId = raw.model_id ?? part.model_id;
+      model = mId ? db.models.find((m) => m.id === Number(mId)) || null : null;
+    } else {
+      model = db.models.find((m) => m.id === Number(raw.model_id)) || null;
+      if (!model) throw new HttpError(404, `Line ${rowNo}: Selected model not found`);
+      if (raw.generate_serial_batch) {
+        if (qty > 10000) {
+          throw new HttpError(400, `Line ${rowNo}: Serial batch max quantity is 10000`);
+        }
+        if (!model.active) {
+          throw new HttpError(409, `Line ${rowNo}: Model ${model.name} is inactive for serial generation`);
+        }
+      }
+    }
+
+    const taxable = round2(qty * rate);
+    const gstAmt = gstType === 'none' ? 0 : round2((taxable * gstPercent) / 100);
+    const lineTotal = round2(taxable + gstAmt);
+
+    prepared.push({
+      item_type: itemType,
+      product_id: raw.product_id ? Number(raw.product_id) : model?.product_id ?? null,
+      range_id: raw.range_id ? Number(raw.range_id) : model?.range_id ?? null,
+      model_id: model?.id ?? null,
+      part_id: part?.id ?? null,
+      qty,
+      rate: round2(rate),
+      gst_percent: round2(gstPercent),
+      taxable_amount: taxable,
+      gst_amount: gstAmt,
+      line_total: lineTotal,
+      generate_serial_batch: Boolean(raw.generate_serial_batch),
+      mfg_date: cleanDateStr(raw.mfg_date) || billDate,
+      stock_condition: normStockCondition(raw.stock_condition, 'good'),
+    });
+  }
+
+  const subtotal = round2(prepared.reduce((s, r) => s + r.taxable_amount, 0));
+  const gstTotal = round2(prepared.reduce((s, r) => s + r.gst_amount, 0));
+  const grandTotal = round2(subtotal + gstTotal);
+
+  const cashPaid = db.purchasePayments
+    .filter((pp) => pp.purchase_id === invoice.id)
+    .reduce((s, pp) => s + pp.amount, 0);
+  const activeDnCredits = db.debitNotes
+    .filter((dn) => dn.purchase_id === invoice.id && dn.status !== 'cancelled')
+    .reduce((s, dn) => s + dn.grand_total, 0);
+  const committedCredit = round2(cashPaid + activeDnCredits);
+  if (committedCredit > grandTotal + 0.01) {
+    throw new HttpError(
+      409,
+      `Edited bill Grand Total (Rs.${grandTotal}) cannot be less than recorded payments & debit notes (Rs.${committedCredit})`
+    );
+  }
+
+  const oldItems = db.purchaseItems.filter((it) => it.purchase_id === invoice.id);
+
+  // Net stock validation before mutating (keyed by item + stock_condition)
+  const oldPartQty = new Map<string, number>();
+  const newPartQty = new Map<string, number>();
+  const oldModelQty = new Map<string, number>();
+  const newModelQty = new Map<string, number>();
+  for (const oi of oldItems) {
+    const cond = normStockCondition(oi.stock_condition, 'good');
+    if (oi.item_type === 'part' && oi.part_id) {
+      const k = `${oi.part_id}|${cond}`;
+      oldPartQty.set(k, (oldPartQty.get(k) || 0) + oi.qty);
+    } else if (oi.item_type === 'finished_product' && oi.model_id) {
+      const k = `${oi.model_id}|${cond}`;
+      oldModelQty.set(k, (oldModelQty.get(k) || 0) + oi.qty);
+    }
+  }
+  for (const ni of prepared) {
+    if (ni.item_type === 'part' && ni.part_id) {
+      const k = `${ni.part_id}|${ni.stock_condition}`;
+      newPartQty.set(k, (newPartQty.get(k) || 0) + ni.qty);
+    } else if (ni.item_type === 'finished_product' && ni.model_id) {
+      const k = `${ni.model_id}|${ni.stock_condition}`;
+      newModelQty.set(k, (newModelQty.get(k) || 0) + ni.qty);
+    }
+  }
+  for (const [key, oldQ] of oldPartQty.entries()) {
+    const [pidStr, cond] = key.split('|');
+    const partId = Number(pidStr);
+    const isDef = cond === 'defective';
+    const newQ = newPartQty.get(key) || 0;
+    const wh = getWarehouseStock(partId);
+    const curAvail = isDef ? wh.defective_qty : wh.good_qty;
+    if (curAvail - oldQ + newQ < 0) {
+      const partName = db.parts.find((p) => p.id === partId)?.name || `Part #${partId}`;
+      throw new HttpError(
+        409,
+        `Cannot reduce quantity of ${partName}: ${oldQ - newQ} units already consumed/dispatched from Warehouse ${isDef ? 'Defective' : 'Good'} stock (${curAvail} available).`
+      );
+    }
+  }
+  for (const [key, oldQ] of oldModelQty.entries()) {
+    const [midStr, cond] = key.split('|');
+    const modelId = Number(midStr);
+    const isDef = cond === 'defective';
+    const newQ = newModelQty.get(key) || 0;
+    const fs = getFinishedStock(modelId);
+    const curAvail = isDef ? fs.defective_qty || 0 : fs.good_qty;
+    if (curAvail - oldQ + newQ < 0) {
+      const modelName = db.models.find((m) => m.id === modelId)?.name || `Model #${modelId}`;
+      throw new HttpError(
+        409,
+        `Cannot reduce ${isDef ? 'defective ' : ''}finished units of ${modelName}: ${oldQ - newQ} units already sold/dispatched.`
+      );
+    }
+  }
+
+  // Match reusable existing batches vs batches that need removal
+  const reusableBatchIds = new Set<number>();
+  const oldFinishedWithBatch = oldItems.filter((oi) => oi.item_type === 'finished_product' && oi.batch_id);
+  const newLinesReuseBatch = new Map<number, number>();
+  prepared.forEach((ni, idx) => {
+    if (ni.item_type === 'finished_product' && ni.generate_serial_batch && ni.model_id) {
+      const match = oldFinishedWithBatch.find(
+        (oi) =>
+          oi.batch_id &&
+          !reusableBatchIds.has(oi.batch_id) &&
+          oi.model_id === ni.model_id &&
+          oi.qty === ni.qty &&
+          normStockCondition(oi.stock_condition, 'good') === ni.stock_condition
+      );
+      if (match && match.batch_id) {
+        reusableBatchIds.add(match.batch_id);
+        newLinesReuseBatch.set(idx, match.batch_id);
+      }
+    }
+  });
+  for (const oi of oldFinishedWithBatch) {
+    if (!oi.batch_id || reusableBatchIds.has(oi.batch_id)) continue;
+    const batchSerials = db.serials.filter((s) => s.batch_id === oi.batch_id);
+    const inUse = batchSerials.some(
+      (s) =>
+        s.status !== 'active' ||
+        Boolean(s.sales_invoice_id) ||
+        Boolean(s.dealer_id) ||
+        db.warranties.some((w) => w.serial_id === s.id)
+    );
+    if (inUse) {
+      const batchNo = db.serialBatches.find((b) => b.id === oi.batch_id)?.batch_no || `#${oi.batch_id}`;
+      throw new HttpError(
+        409,
+        `Cannot remove or resize Serial Batch ${batchNo} because some serials are already sold or warranty-registered.`
+      );
+    }
+  }
+
+  // Commit reversals cleanly (with append-only reversal SLEs)
+  for (const oi of oldItems) {
+    const oiCond = normStockCondition(oi.stock_condition, 'good');
+    const isDef = oiCond === 'defective';
+    const fromWh = isDef ? 'owner_defective' : 'owner_good';
+    if (oi.item_type === 'part' && oi.part_id) {
+      const wh = getWarehouseStock(oi.part_id);
+      if (isDef) wh.defective_qty = Math.max(0, wh.defective_qty - oi.qty);
+      else wh.good_qty = Math.max(0, wh.good_qty - oi.qty);
+      recordWarehouseTransfer({
+        posting_date: billDate,
+        item_type: 'part',
+        part_id: oi.part_id,
+        model_id: oi.model_id,
+        from_warehouse: fromWh,
+        from_condition: oiCond,
+        to_warehouse: 'vendor_external',
+        to_condition: oiCond,
+        qty: oi.qty,
+        valuation_rate: oi.rate,
+        voucher_type: 'purchase_invoice_edit_reversal',
+        voucher_id: invoice.id,
+        voucher_no: invoice.purchase_no,
+        actor_name: actorName,
+        actor_role: actorRole,
+        notes: `Reversal before editing Purchase Bill ${invoice.purchase_no} (${isDef ? 'Defective' : 'Good'})`,
+      });
+    } else if (oi.item_type === 'finished_product' && oi.model_id) {
+      const fs = getFinishedStock(oi.model_id);
+      if (isDef) fs.defective_qty = Math.max(0, (fs.defective_qty || 0) - oi.qty);
+      else fs.good_qty = Math.max(0, fs.good_qty - oi.qty);
+      recordWarehouseTransfer({
+        posting_date: billDate,
+        item_type: 'finished_product',
+        model_id: oi.model_id,
+        batch_id: oi.batch_id,
+        from_warehouse: fromWh,
+        from_condition: oiCond,
+        to_warehouse: 'vendor_external',
+        to_condition: oiCond,
+        qty: oi.qty,
+        valuation_rate: oi.rate,
+        voucher_type: 'purchase_invoice_edit_reversal',
+        voucher_id: invoice.id,
+        voucher_no: invoice.purchase_no,
+        actor_name: actorName,
+        actor_role: actorRole,
+        notes: `Reversal before editing Purchase Bill ${invoice.purchase_no} (${isDef ? 'Defective' : 'Good'})`,
+      });
+      if (oi.batch_id && !reusableBatchIds.has(oi.batch_id)) {
+        db.serials = db.serials.filter((s) => s.batch_id !== oi.batch_id);
+        db.serialBatches = db.serialBatches.filter((b) => b.id !== oi.batch_id);
+      }
+    }
+  }
+  const purchaseTag = `(${invoice.purchase_no})`;
+  db.warehousePurchases = db.warehousePurchases.filter(
+    (wp) => !(wp.entered_by && wp.entered_by.includes(purchaseTag))
+  );
+  db.purchaseItems = db.purchaseItems.filter((it) => it.purchase_id !== invoice.id);
+
+  // Apply updated bill header
+  invoice.vendor_id = vendor.id;
+  invoice.supplier_bill_no = params.supplier_bill_no ? String(params.supplier_bill_no).trim() : null;
+  invoice.bill_date = billDate;
+  invoice.gst_type = gstType;
+  if (params.attachment_url !== undefined) {
+    invoice.attachment_url = params.attachment_url ? String(params.attachment_url).trim() : null;
+  }
+  invoice.notes = params.notes ? String(params.notes).trim() : null;
+  invoice.subtotal = subtotal;
+  invoice.gst_total = gstTotal;
+  invoice.grand_total = grandTotal;
+
+  const generatedBatches: Array<{ batch_no: string; serial_count: number }> = [];
+
+  prepared.forEach((line, idx) => {
+    let batchId: number | null = newLinesReuseBatch.get(idx) ?? null;
+    const isDef = line.stock_condition === 'defective';
+    const targetWh = isDef ? 'owner_defective' : 'owner_good';
+    const targetCond = isDef ? 'defective' : 'good';
+    if (line.item_type === 'part' && line.part_id) {
+      const wh = getWarehouseStock(line.part_id);
+      if (isDef) wh.defective_qty += line.qty;
+      else wh.good_qty += line.qty;
+      recordWarehouseTransfer({
+        posting_date: billDate,
+        item_type: 'part',
+        part_id: line.part_id,
+        model_id: line.model_id,
+        from_warehouse: 'vendor_external',
+        from_condition: targetCond,
+        to_warehouse: targetWh,
+        to_condition: targetCond,
+        qty: line.qty,
+        valuation_rate: line.rate,
+        voucher_type: 'purchase_invoice_edit_repost',
+        voucher_id: invoice.id,
+        voucher_no: invoice.purchase_no,
+        actor_name: actorName,
+        actor_role: actorRole,
+        notes: `Repost after editing Purchase Bill ${invoice.purchase_no} (${isDef ? 'Defective' : 'Good'})`,
+      });
+      db.warehousePurchases.push({
+        id: nextId('warehouse_purchases'),
+        part_id: line.part_id,
+        qty_good: isDef ? 0 : line.qty,
+        qty_defective: isDef ? line.qty : 0,
+        entered_by: `${actorName} (${invoice.purchase_no})`,
+        created_at: nowIso(),
+      });
+    } else if (line.item_type === 'finished_product' && line.model_id) {
+      const fs = getFinishedStock(line.model_id);
+      if (isDef) fs.defective_qty = (fs.defective_qty || 0) + line.qty;
+      else fs.good_qty += line.qty;
+      recordWarehouseTransfer({
+        posting_date: billDate,
+        item_type: 'finished_product',
+        model_id: line.model_id,
+        batch_id: batchId,
+        from_warehouse: 'vendor_external',
+        from_condition: targetCond,
+        to_warehouse: targetWh,
+        to_condition: targetCond,
+        qty: line.qty,
+        valuation_rate: line.rate,
+        voucher_type: 'purchase_invoice_edit_repost',
+        voucher_id: invoice.id,
+        voucher_no: invoice.purchase_no,
+        actor_name: actorName,
+        actor_role: actorRole,
+        notes: `Repost after editing Purchase Bill ${invoice.purchase_no} (${isDef ? 'Defective' : 'Good'})`,
+      });
+      if (line.generate_serial_batch && !batchId) {
+        const gen = generateSerialBatchAtomic(
+          {
+            model_id: line.model_id,
+            quantity: line.qty,
+            mfg_date: line.mfg_date,
+          },
+          actorName,
+          actorRole
+        );
+        batchId = gen.batch.id;
+        for (const s of db.serials) {
+          if (s.batch_id === gen.batch.id) {
+            s.purchase_invoice_id = invoice.id;
+            if (isDef) s.inspection_status = 'rejected';
+          }
+        }
+        generatedBatches.push({ batch_no: gen.batch.batch_no, serial_count: gen.serials.length });
+      }
+    }
+
+    db.purchaseItems.push({
+      id: nextId('purchase_items'),
+      purchase_id: invoice.id,
+      item_type: line.item_type,
+      product_id: line.product_id,
+      range_id: line.range_id,
+      model_id: line.model_id,
+      part_id: line.part_id,
+      qty: line.qty,
+      rate: line.rate,
+      gst_percent: line.gst_percent,
+      taxable_amount: line.taxable_amount,
+      gst_amount: line.gst_amount,
+      line_total: line.line_total,
+      batch_id: batchId,
+      stock_condition: line.stock_condition,
+    });
+  });
+
+  recomputePurchaseBillPaymentState(invoice);
+  markFullSupabaseReconcile();
+  logActivity(
+    actorName,
+    actorRole,
+    `Updated Purchase Bill ${invoice.purchase_no} (Rs.${grandTotal})`,
     'purchase_invoice',
     invoice.id
   );
@@ -3343,6 +4252,7 @@ export interface SalesLineInput {
   batch_id?: number | null;
   serial_nos?: string[] | null;
   credit_centre_stock?: boolean;
+  stock_condition?: 'good' | 'defective';
 }
 
 export function createSalesInvoice(
@@ -3396,7 +4306,8 @@ export function createSalesInvoice(
     params.gst_type === 'igst' || params.gst_type === 'none' ? params.gst_type : 'cgst_sgst';
   const invoiceDate = cleanDateStr(params.invoice_date) || todayIso();
 
-  const partDemand = new Map<number, number>();
+  const partDemand = new Map<string, number>();
+  const modelDefDemand = new Map<number, number>();
   const claimedSerialIds = new Set<number>();
 
   const prepared: Array<{
@@ -3414,6 +4325,7 @@ export function createSalesInvoice(
     batch_id: number | null;
     attachedSerials: Serial[];
     credit_centre_stock: boolean;
+    stock_condition: 'good' | 'defective';
   }> = [];
 
   for (let i = 0; i < params.items.length; i++) {
@@ -3421,6 +4333,8 @@ export function createSalesInvoice(
     const rowNo = i + 1;
     const itemType: 'part' | 'finished_product' =
       raw.item_type === 'finished_product' ? 'finished_product' : 'part';
+    const stockCondition = normStockCondition(raw.stock_condition, 'good');
+    const isDef = stockCondition === 'defective';
     const qty = Number(raw.qty);
     const rate = Number(raw.rate);
     const gstPercent = gstType === 'none' ? 0 : raw.gst_percent != null ? Number(raw.gst_percent) : 18;
@@ -3446,18 +4360,32 @@ export function createSalesInvoice(
       const mId = raw.model_id ?? part.model_id;
       model = mId ? db.models.find((m) => m.id === Number(mId)) || null : null;
 
-      const totalNeed = (partDemand.get(part.id) || 0) + qty;
+      const demandKey = `${part.id}|${stockCondition}`;
+      const totalNeed = (partDemand.get(demandKey) || 0) + qty;
       const wh = getWarehouseStock(part.id);
-      if (wh.good_qty < totalNeed) {
+      const avail = isDef ? wh.defective_qty : wh.good_qty;
+      if (avail < totalNeed) {
         throw new HttpError(
           409,
-          `Line ${rowNo}: Insufficient Warehouse Good stock for "${part.name}" (${wh.good_qty} available, ${totalNeed} requested)`
+          `Line ${rowNo}: Insufficient Warehouse ${isDef ? 'Defective' : 'Good'} stock for "${part.name}" (${avail} available, ${totalNeed} requested)`
         );
       }
-      partDemand.set(part.id, totalNeed);
+      partDemand.set(demandKey, totalNeed);
     } else {
       model = db.models.find((m) => m.id === Number(raw.model_id)) || null;
       if (!model) throw new HttpError(404, `Line ${rowNo}: Selected model not found`);
+      if (isDef) {
+        const totalNeed = (modelDefDemand.get(model.id) || 0) + qty;
+        const fs = getFinishedStock(model.id);
+        const avail = fs.defective_qty || 0;
+        if (avail < totalNeed) {
+          throw new HttpError(
+            409,
+            `Line ${rowNo}: Insufficient Warehouse Defective stock for "${model.name}" (${avail} available, ${totalNeed} requested)`
+          );
+        }
+        modelDefDemand.set(model.id, totalNeed);
+      }
 
       const explicitSerials = Array.isArray(raw.serial_nos)
         ? raw.serial_nos.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean)
@@ -3535,6 +4463,7 @@ export function createSalesInvoice(
       attachedSerials,
       credit_centre_stock:
         buyerType === 'centre' && itemType === 'part' && raw.credit_centre_stock !== false,
+      stock_condition: stockCondition,
     });
   }
 
@@ -3581,22 +4510,87 @@ export function createSalesInvoice(
   db.salesInvoices.push(invoice);
 
   for (const line of prepared) {
+    const isDef = line.stock_condition === 'defective';
+    const fromWh = isDef ? 'owner_defective' : 'owner_good';
+    const cond = isDef ? 'defective' : 'good';
     if (line.item_type === 'part' && line.part_id) {
       const wh = getWarehouseStock(line.part_id);
-      wh.good_qty -= line.qty;
+      if (isDef) wh.defective_qty -= line.qty;
+      else wh.good_qty -= line.qty;
       if (line.credit_centre_stock && centre) {
         const cs = getCentreStock(centre.id, line.part_id);
-        cs.good_qty += line.qty;
-        cs.good_received += line.qty;
+        if (isDef) {
+          cs.defective_qty += line.qty;
+        } else {
+          cs.good_qty += line.qty;
+          cs.good_received += line.qty;
+        }
+        recordWarehouseTransfer({
+          posting_date: invoiceDate,
+          item_type: 'part',
+          part_id: line.part_id,
+          model_id: line.model_id,
+          from_warehouse: fromWh,
+          from_condition: cond,
+          to_warehouse: isDef ? 'centre_defective' : 'centre_good',
+          to_centre_id: centre.id,
+          to_condition: cond,
+          qty: line.qty,
+          valuation_rate: line.rate,
+          voucher_type: 'sales_invoice',
+          voucher_id: invoice.id,
+          voucher_no: invoice.invoice_no,
+          actor_name: actorName,
+          actor_role: actorRole,
+          notes: `Sales Invoice ${invoice.invoice_no} (${isDef ? 'Defective' : 'Good'}) to ${centre.name}`,
+        });
+      } else {
+        recordWarehouseTransfer({
+          posting_date: invoiceDate,
+          item_type: 'part',
+          part_id: line.part_id,
+          model_id: line.model_id,
+          from_warehouse: fromWh,
+          from_condition: cond,
+          to_warehouse: 'customer_sold',
+          to_condition: cond,
+          qty: line.qty,
+          valuation_rate: line.rate,
+          voucher_type: 'sales_invoice',
+          voucher_id: invoice.id,
+          voucher_no: invoice.invoice_no,
+          actor_name: actorName,
+          actor_role: actorRole,
+          notes: `Sales Invoice ${invoice.invoice_no} (${isDef ? 'Defective' : 'Good'}) to ${buyerName}`,
+        });
       }
     } else if (line.item_type === 'finished_product' && line.model_id) {
       const fs = getFinishedStock(line.model_id);
       fs.sold_qty += line.qty;
-      fs.good_qty = Math.max(0, fs.good_qty - line.qty);
+      if (isDef) fs.defective_qty = Math.max(0, (fs.defective_qty || 0) - line.qty);
+      else fs.good_qty = Math.max(0, fs.good_qty - line.qty);
       for (const s of line.attachedSerials) {
         s.sales_invoice_id = invoice.id;
         if (dealer) s.dealer_id = dealer.id;
       }
+      recordWarehouseTransfer({
+        posting_date: invoiceDate,
+        item_type: 'finished_product',
+        model_id: line.model_id,
+        batch_id: line.batch_id,
+        from_warehouse: fromWh,
+        from_condition: cond,
+        to_warehouse: 'customer_sold',
+        to_condition: cond,
+        qty: line.qty,
+        valuation_rate: line.rate,
+        voucher_type: 'sales_invoice',
+        voucher_id: invoice.id,
+        voucher_no: invoice.invoice_no,
+        actor_name: actorName,
+        actor_role: actorRole,
+        notes: `Sales Invoice ${invoice.invoice_no} (${isDef ? 'Defective' : 'Good'}) to ${buyerName}`,
+      });
     }
 
     db.salesItems.push({
@@ -3616,6 +4610,7 @@ export function createSalesInvoice(
       batch_id: line.batch_id,
       serial_nos: line.attachedSerials.map((s) => s.serial_no),
       credit_centre_stock: line.credit_centre_stock,
+      stock_condition: line.stock_condition,
     });
   }
 
@@ -3639,6 +4634,538 @@ export function createSalesInvoice(
     actorName,
     actorRole,
     `Created Sales Invoice ${invoice.invoice_no} for ${buyerName} (${buyerType}, Rs.${grandTotal})`,
+    'sales_invoice',
+    invoice.id
+  );
+
+  return enrichSalesInvoice(invoice);
+}
+
+export function updateSalesInvoice(
+  salesId: number,
+  params: {
+    buyer_type: 'dealer' | 'centre' | 'direct';
+    dealer_id?: number | null;
+    centre_id?: number | null;
+    buyer_name?: string | null;
+    buyer_mobile?: string | null;
+    buyer_gstin?: string | null;
+    buyer_address?: string | null;
+    invoice_date?: string | null;
+    gst_type?: 'cgst_sgst' | 'igst' | 'none';
+    notes?: string | null;
+    items: SalesLineInput[];
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+) {
+  const invoice = db.salesInvoices.find((s) => s.id === Number(salesId));
+  if (!invoice) throw new HttpError(404, 'Sales invoice not found');
+
+  const buyerType: 'dealer' | 'centre' | 'direct' =
+    params.buyer_type === 'centre' || params.buyer_type === 'direct' ? params.buyer_type : 'dealer';
+
+  let dealer: Dealer | null = null;
+  let centre: Centre | null = null;
+  if (buyerType === 'dealer') {
+    dealer = db.dealers.find((d) => d.id === Number(params.dealer_id)) || null;
+    if (!dealer) throw new HttpError(404, 'Selected Dealer not found');
+  } else if (buyerType === 'centre') {
+    centre = db.centres.find((c) => c.id === Number(params.centre_id)) || null;
+    if (!centre) throw new HttpError(404, 'Selected Service Centre not found');
+  }
+
+  const buyerName =
+    dealer?.name || centre?.name || String(params.buyer_name || '').trim();
+  if (!buyerName) {
+    throw new HttpError(400, 'Buyer / Customer name is required');
+  }
+  if (!Array.isArray(params.items) || params.items.length === 0) {
+    throw new HttpError(400, 'Add at least one sales line item');
+  }
+
+  const gstType: 'cgst_sgst' | 'igst' | 'none' =
+    params.gst_type === 'igst' || params.gst_type === 'none' ? params.gst_type : 'cgst_sgst';
+  const invoiceDate = cleanDateStr(params.invoice_date) || invoice.invoice_date || todayIso();
+
+  const oldItems = db.salesItems.filter((it) => it.sales_id === invoice.id);
+  const oldSerials = db.serials.filter((s) => s.sales_invoice_id === invoice.id);
+  const oldSerialIds = new Set(oldSerials.map((s) => s.id));
+
+  const oldPartQty = new Map<string, number>();
+  const oldModelDefQty = new Map<number, number>();
+  const oldCentreCreditedQty = new Map<string, number>();
+  for (const oi of oldItems) {
+    const oiCond = normStockCondition(oi.stock_condition, 'good');
+    if (oi.item_type === 'part' && oi.part_id) {
+      const k = `${oi.part_id}|${oiCond}`;
+      oldPartQty.set(k, (oldPartQty.get(k) || 0) + oi.qty);
+      if (invoice.buyer_type === 'centre' && invoice.centre_id && oi.credit_centre_stock) {
+        oldCentreCreditedQty.set(k, (oldCentreCreditedQty.get(k) || 0) + oi.qty);
+      }
+    } else if (oi.item_type === 'finished_product' && oi.model_id && oiCond === 'defective') {
+      oldModelDefQty.set(oi.model_id, (oldModelDefQty.get(oi.model_id) || 0) + oi.qty);
+    }
+  }
+
+  const partDemand = new Map<string, number>();
+  const modelDefDemand = new Map<number, number>();
+  const newCentreCreditedQty = new Map<string, number>();
+  const claimedSerialIds = new Set<number>();
+
+  const prepared: Array<{
+    item_type: 'part' | 'finished_product';
+    product_id: number | null;
+    range_id: number | null;
+    model_id: number | null;
+    part_id: number | null;
+    qty: number;
+    rate: number;
+    gst_percent: number;
+    taxable_amount: number;
+    gst_amount: number;
+    line_total: number;
+    batch_id: number | null;
+    attachedSerials: Serial[];
+    credit_centre_stock: boolean;
+    stock_condition: 'good' | 'defective';
+  }> = [];
+
+  for (let i = 0; i < params.items.length; i++) {
+    const raw = params.items[i];
+    const rowNo = i + 1;
+    const itemType: 'part' | 'finished_product' =
+      raw.item_type === 'finished_product' ? 'finished_product' : 'part';
+    const stockCondition = normStockCondition(raw.stock_condition, 'good');
+    const isDef = stockCondition === 'defective';
+    const qty = Number(raw.qty);
+    const rate = Number(raw.rate);
+    const gstPercent =
+      gstType === 'none'
+        ? 0
+        : raw.gst_percent != null && String(raw.gst_percent) !== ''
+          ? Number(raw.gst_percent)
+          : 18;
+
+    if (!Number.isInteger(qty) || qty <= 0) {
+      throw new HttpError(400, `Line ${rowNo}: Quantity must be a positive whole number`);
+    }
+    if (!Number.isFinite(rate) || rate < 0) {
+      throw new HttpError(400, `Line ${rowNo}: Rate must be zero or positive`);
+    }
+    if (!Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 40) {
+      throw new HttpError(400, `Line ${rowNo}: Invalid GST %`);
+    }
+
+    let part: Part | null = null;
+    let model: ProductModel | null = null;
+    let batchId: number | null = raw.batch_id ? Number(raw.batch_id) : null;
+    const attachedSerials: Serial[] = [];
+    const creditCentre =
+      buyerType === 'centre' && itemType === 'part' && raw.credit_centre_stock !== false;
+
+    if (itemType === 'part') {
+      part = db.parts.find((p) => p.id === Number(raw.part_id)) || null;
+      if (!part) throw new HttpError(404, `Line ${rowNo}: Selected spare part not found`);
+      const mId = raw.model_id ?? part.model_id;
+      model = mId ? db.models.find((m) => m.id === Number(mId)) || null : null;
+
+      const key = `${part.id}|${stockCondition}`;
+      const totalNeed = (partDemand.get(key) || 0) + qty;
+      const wh = getWarehouseStock(part.id);
+      const curAvail = isDef ? wh.defective_qty : wh.good_qty;
+      const availAfterRevert = curAvail + (oldPartQty.get(key) || 0);
+      if (availAfterRevert < totalNeed) {
+        throw new HttpError(
+          409,
+          `Line ${rowNo}: Insufficient Warehouse ${isDef ? 'Defective' : 'Good'} stock for "${part.name}" (${availAfterRevert} available after reverting this invoice, ${totalNeed} requested)`
+        );
+      }
+      partDemand.set(key, totalNeed);
+      if (creditCentre) {
+        newCentreCreditedQty.set(key, (newCentreCreditedQty.get(key) || 0) + qty);
+      }
+    } else {
+      model = db.models.find((m) => m.id === Number(raw.model_id)) || null;
+      if (!model) throw new HttpError(404, `Line ${rowNo}: Selected model not found`);
+      if (isDef) {
+        const totalNeed = (modelDefDemand.get(model.id) || 0) + qty;
+        const fs = getFinishedStock(model.id);
+        const availAfterRevert = (fs.defective_qty || 0) + (oldModelDefQty.get(model.id) || 0);
+        if (availAfterRevert < totalNeed) {
+          throw new HttpError(
+            409,
+            `Line ${rowNo}: Insufficient Warehouse Defective stock for "${model.name}" (${availAfterRevert} available after reverting this invoice, ${totalNeed} requested)`
+          );
+        }
+        modelDefDemand.set(model.id, totalNeed);
+      }
+
+      const explicitSerials = Array.isArray(raw.serial_nos)
+        ? raw.serial_nos.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean)
+        : [];
+
+      if (explicitSerials.length > 0) {
+        if (explicitSerials.length !== qty) {
+          throw new HttpError(
+            400,
+            `Line ${rowNo}: Selected ${explicitSerials.length} serial(s) does not match Qty (${qty})`
+          );
+        }
+        for (const sn of explicitSerials) {
+          const s = db.serials.find((x) => x.serial_no === sn);
+          if (!s) throw new HttpError(404, `Line ${rowNo}: Serial ${sn} not found`);
+          if (s.model_id !== model.id) {
+            throw new HttpError(400, `Line ${rowNo}: Serial ${sn} belongs to a different model`);
+          }
+          if (s.status === 'cancelled' || (s.status !== 'active' && !oldSerialIds.has(s.id))) {
+            throw new HttpError(409, `Line ${rowNo}: Serial ${sn} is ${s.status}, cannot dispatch`);
+          }
+          if (
+            (s.sales_invoice_id && s.sales_invoice_id !== invoice.id) ||
+            (!oldSerialIds.has(s.id) && s.dealer_id) ||
+            claimedSerialIds.has(s.id)
+          ) {
+            throw new HttpError(409, `Line ${rowNo}: Serial ${sn} is already dispatched on another invoice`);
+          }
+          claimedSerialIds.add(s.id);
+          attachedSerials.push(s);
+          if (!batchId && s.batch_id) batchId = s.batch_id;
+        }
+      } else if (batchId) {
+        const batch = db.serialBatches.find((b) => b.id === batchId);
+        if (!batch) throw new HttpError(404, `Line ${rowNo}: Serial Batch not found`);
+        if (batch.model_id !== model.id) {
+          throw new HttpError(400, `Line ${rowNo}: Serial Batch ${batch.batch_no} is for a different model`);
+        }
+        // Keep serials already attached to THIS invoice first (warranty-registered first so partial reductions spare registered ones)
+        const ownedFromBatch = oldSerials
+          .filter(
+            (s) =>
+              s.batch_id === batch.id &&
+              s.model_id === model!.id &&
+              s.status !== 'cancelled' &&
+              !claimedSerialIds.has(s.id)
+          )
+          .sort((a, b) => {
+            const aW = db.warranties.some((w) => w.serial_id === a.id) ? 1 : 0;
+            const bW = db.warranties.some((w) => w.serial_id === b.id) ? 1 : 0;
+            if (aW !== bW) return bW - aW;
+            return a.id - b.id;
+          });
+        const freeFromBatch = db.serials
+          .filter(
+            (s) =>
+              s.batch_id === batch.id &&
+              s.status === 'active' &&
+              !s.sales_invoice_id &&
+              !s.dealer_id &&
+              !claimedSerialIds.has(s.id)
+          )
+          .sort((a, b) => a.id - b.id);
+        const pool = [...ownedFromBatch, ...freeFromBatch];
+        if (pool.length < qty) {
+          throw new HttpError(
+            409,
+            `Line ${rowNo}: Batch ${batch.batch_no} only has ${pool.length} assignable serial(s) available for Qty ${qty}`
+          );
+        }
+        for (const s of pool.slice(0, qty)) {
+          claimedSerialIds.add(s.id);
+          attachedSerials.push(s);
+        }
+      }
+    }
+
+    const taxable = round2(qty * rate);
+    const gstAmt = gstType === 'none' ? 0 : round2((taxable * gstPercent) / 100);
+    const lineTotal = round2(taxable + gstAmt);
+
+    prepared.push({
+      item_type: itemType,
+      product_id: raw.product_id ? Number(raw.product_id) : model?.product_id ?? null,
+      range_id: raw.range_id ? Number(raw.range_id) : model?.range_id ?? null,
+      model_id: model?.id ?? null,
+      part_id: part?.id ?? null,
+      qty,
+      rate: round2(rate),
+      gst_percent: round2(gstPercent),
+      taxable_amount: taxable,
+      gst_amount: gstAmt,
+      line_total: lineTotal,
+      batch_id: batchId,
+      attachedSerials,
+      credit_centre_stock: creditCentre,
+      stock_condition: stockCondition,
+    });
+  }
+
+  // Ensure no warranty-registered serial on this invoice is being detached
+  for (const s of oldSerials) {
+    if (!claimedSerialIds.has(s.id) && db.warranties.some((w) => w.serial_id === s.id)) {
+      throw new HttpError(
+        409,
+        `Cannot detach Serial ${s.serial_no} from ${invoice.invoice_no} because customer warranty is already registered.`
+      );
+    }
+  }
+
+  // Ensure credited Service Centre stock doesn't drop below zero
+  if (invoice.buyer_type === 'centre' && invoice.centre_id) {
+    const oldCentreObj = db.centres.find((c) => c.id === invoice.centre_id);
+    for (const [key, oldCred] of oldCentreCreditedQty.entries()) {
+      const [pidStr, cond] = key.split('|');
+      const partId = Number(pidStr);
+      const isDef = cond === 'defective';
+      const sameCentre = buyerType === 'centre' && centre && centre.id === invoice.centre_id;
+      const newCred = sameCentre ? newCentreCreditedQty.get(key) || 0 : 0;
+      const cs = getCentreStock(invoice.centre_id, partId);
+      const curBal = isDef ? cs.defective_qty : cs.good_qty;
+      if (curBal - oldCred + newCred < 0) {
+        const partName = db.parts.find((p) => p.id === partId)?.name || `Part #${partId}`;
+        throw new HttpError(
+          409,
+          `Cannot reduce or remove "${partName}" (${isDef ? 'Defective' : 'Good'}) from ${oldCentreObj?.name || 'Service Centre'}: some credited stock has already been used.`
+        );
+      }
+    }
+  }
+
+  const subtotal = round2(prepared.reduce((s, r) => s + r.taxable_amount, 0));
+  const gstTotal = round2(prepared.reduce((s, r) => s + r.gst_amount, 0));
+  const grandTotal = round2(subtotal + gstTotal);
+
+  const collectedPaid = round2(
+    db.salesPayments.filter((p) => p.sales_id === invoice.id).reduce((s, p) => s + p.amount, 0)
+  );
+  if (collectedPaid > grandTotal + 0.01) {
+    throw new HttpError(
+      409,
+      `Edited invoice Grand Total (Rs.${grandTotal}) cannot be less than already collected receipts (Rs.${collectedPaid})`
+    );
+  }
+
+  // Commit reversals cleanly (with append-only reversal SLEs)
+  for (const oi of oldItems) {
+    const oiCond = normStockCondition(oi.stock_condition, 'good');
+    const isDef = oiCond === 'defective';
+    const toWh = isDef ? 'owner_defective' : 'owner_good';
+    if (oi.item_type === 'part' && oi.part_id) {
+      const wh = getWarehouseStock(oi.part_id);
+      if (isDef) wh.defective_qty += oi.qty;
+      else wh.good_qty += oi.qty;
+      if (invoice.buyer_type === 'centre' && invoice.centre_id && oi.credit_centre_stock) {
+        const cs = getCentreStock(invoice.centre_id, oi.part_id);
+        if (isDef) {
+          cs.defective_qty = Math.max(0, cs.defective_qty - oi.qty);
+        } else {
+          cs.good_qty = Math.max(0, cs.good_qty - oi.qty);
+          cs.good_received = Math.max(0, cs.good_received - oi.qty);
+        }
+        recordWarehouseTransfer({
+          posting_date: invoiceDate,
+          item_type: 'part',
+          part_id: oi.part_id,
+          model_id: oi.model_id,
+          from_warehouse: isDef ? 'centre_defective' : 'centre_good',
+          from_centre_id: invoice.centre_id,
+          from_condition: oiCond,
+          to_warehouse: toWh,
+          to_condition: oiCond,
+          qty: oi.qty,
+          valuation_rate: oi.rate,
+          voucher_type: 'sales_invoice_edit_reversal',
+          voucher_id: invoice.id,
+          voucher_no: invoice.invoice_no,
+          actor_name: actorName,
+          actor_role: actorRole,
+        });
+      } else {
+        recordWarehouseTransfer({
+          posting_date: invoiceDate,
+          item_type: 'part',
+          part_id: oi.part_id,
+          model_id: oi.model_id,
+          from_warehouse: 'customer_sold',
+          from_condition: oiCond,
+          to_warehouse: toWh,
+          to_condition: oiCond,
+          qty: oi.qty,
+          valuation_rate: oi.rate,
+          voucher_type: 'sales_invoice_edit_reversal',
+          voucher_id: invoice.id,
+          voucher_no: invoice.invoice_no,
+          actor_name: actorName,
+          actor_role: actorRole,
+        });
+      }
+    } else if (oi.item_type === 'finished_product' && oi.model_id) {
+      const fs = getFinishedStock(oi.model_id);
+      fs.sold_qty = Math.max(0, fs.sold_qty - oi.qty);
+      if (isDef) fs.defective_qty = (fs.defective_qty || 0) + oi.qty;
+      else fs.good_qty += oi.qty;
+      recordWarehouseTransfer({
+        posting_date: invoiceDate,
+        item_type: 'finished_product',
+        model_id: oi.model_id,
+        batch_id: oi.batch_id,
+        from_warehouse: 'customer_sold',
+        from_condition: oiCond,
+        to_warehouse: toWh,
+        to_condition: oiCond,
+        qty: oi.qty,
+        valuation_rate: oi.rate,
+        voucher_type: 'sales_invoice_edit_reversal',
+        voucher_id: invoice.id,
+        voucher_no: invoice.invoice_no,
+        actor_name: actorName,
+        actor_role: actorRole,
+      });
+    }
+  }
+  for (const s of oldSerials) {
+    s.sales_invoice_id = null;
+    s.dealer_id = null;
+  }
+  db.salesItems = db.salesItems.filter((it) => it.sales_id !== invoice.id);
+
+  // Apply updated invoice header
+  invoice.invoice_date = invoiceDate;
+  invoice.buyer_type = buyerType;
+  invoice.dealer_id = dealer?.id ?? null;
+  invoice.centre_id = centre?.id ?? null;
+  invoice.buyer_name = buyerName;
+  invoice.buyer_mobile =
+    (params.buyer_mobile ? String(params.buyer_mobile).trim() : '') ||
+    dealer?.mobile ||
+    centre?.mobile ||
+    null;
+  invoice.buyer_gstin = params.buyer_gstin ? String(params.buyer_gstin).trim().toUpperCase() : null;
+  invoice.buyer_address =
+    (params.buyer_address ? String(params.buyer_address).trim() : '') ||
+    dealer?.address ||
+    centre?.address ||
+    null;
+  invoice.gst_type = gstType;
+  invoice.subtotal = subtotal;
+  invoice.gst_total = gstTotal;
+  invoice.grand_total = grandTotal;
+  invoice.paid_amount = Math.min(grandTotal, collectedPaid);
+  invoice.payment_status =
+    invoice.paid_amount <= 0.01
+      ? 'unpaid'
+      : invoice.paid_amount >= invoice.grand_total - 0.01
+        ? 'paid'
+        : 'partial';
+  invoice.notes = params.notes ? String(params.notes).trim() : null;
+
+  for (const line of prepared) {
+    const isDef = line.stock_condition === 'defective';
+    const fromWh = isDef ? 'owner_defective' : 'owner_good';
+    const cond = isDef ? 'defective' : 'good';
+    if (line.item_type === 'part' && line.part_id) {
+      const wh = getWarehouseStock(line.part_id);
+      if (isDef) wh.defective_qty -= line.qty;
+      else wh.good_qty -= line.qty;
+      if (line.credit_centre_stock && centre) {
+        const cs = getCentreStock(centre.id, line.part_id);
+        if (isDef) {
+          cs.defective_qty += line.qty;
+        } else {
+          cs.good_qty += line.qty;
+          cs.good_received += line.qty;
+        }
+        recordWarehouseTransfer({
+          posting_date: invoiceDate,
+          item_type: 'part',
+          part_id: line.part_id,
+          model_id: line.model_id,
+          from_warehouse: fromWh,
+          from_condition: cond,
+          to_warehouse: isDef ? 'centre_defective' : 'centre_good',
+          to_centre_id: centre.id,
+          to_condition: cond,
+          qty: line.qty,
+          valuation_rate: line.rate,
+          voucher_type: 'sales_invoice_edit_repost',
+          voucher_id: invoice.id,
+          voucher_no: invoice.invoice_no,
+          actor_name: actorName,
+          actor_role: actorRole,
+        });
+      } else {
+        recordWarehouseTransfer({
+          posting_date: invoiceDate,
+          item_type: 'part',
+          part_id: line.part_id,
+          model_id: line.model_id,
+          from_warehouse: fromWh,
+          from_condition: cond,
+          to_warehouse: 'customer_sold',
+          to_condition: cond,
+          qty: line.qty,
+          valuation_rate: line.rate,
+          voucher_type: 'sales_invoice_edit_repost',
+          voucher_id: invoice.id,
+          voucher_no: invoice.invoice_no,
+          actor_name: actorName,
+          actor_role: actorRole,
+        });
+      }
+    } else if (line.item_type === 'finished_product' && line.model_id) {
+      const fs = getFinishedStock(line.model_id);
+      fs.sold_qty += line.qty;
+      if (isDef) fs.defective_qty = Math.max(0, (fs.defective_qty || 0) - line.qty);
+      else fs.good_qty = Math.max(0, fs.good_qty - line.qty);
+      for (const s of line.attachedSerials) {
+        s.sales_invoice_id = invoice.id;
+        if (dealer) s.dealer_id = dealer.id;
+      }
+      recordWarehouseTransfer({
+        posting_date: invoiceDate,
+        item_type: 'finished_product',
+        model_id: line.model_id,
+        batch_id: line.batch_id,
+        from_warehouse: fromWh,
+        from_condition: cond,
+        to_warehouse: 'customer_sold',
+        to_condition: cond,
+        qty: line.qty,
+        valuation_rate: line.rate,
+        voucher_type: 'sales_invoice_edit_repost',
+        voucher_id: invoice.id,
+        voucher_no: invoice.invoice_no,
+        actor_name: actorName,
+        actor_role: actorRole,
+      });
+    }
+
+    db.salesItems.push({
+      id: nextId('sales_items'),
+      sales_id: invoice.id,
+      item_type: line.item_type,
+      product_id: line.product_id,
+      range_id: line.range_id,
+      model_id: line.model_id,
+      part_id: line.part_id,
+      qty: line.qty,
+      rate: line.rate,
+      gst_percent: line.gst_percent,
+      taxable_amount: line.taxable_amount,
+      gst_amount: line.gst_amount,
+      line_total: line.line_total,
+      batch_id: line.batch_id,
+      serial_nos: line.attachedSerials.map((s) => s.serial_no),
+      credit_centre_stock: line.credit_centre_stock,
+      stock_condition: line.stock_condition,
+    });
+  }
+
+  markFullSupabaseReconcile();
+  logActivity(
+    actorName,
+    actorRole,
+    `Updated Sales Invoice ${invoice.invoice_no} for ${buyerName} (${buyerType}, Rs.${grandTotal})`,
     'sales_invoice',
     invoice.id
   );
@@ -3694,13 +5221,29 @@ export function recordSalesPayment(
 }
 
 export function getPurchaseSalesSummary() {
+  const activePurchaseIds = new Set(db.purchaseInvoices.map((p) => p.id));
   const purchaseTotal = round2(db.purchaseInvoices.reduce((s, p) => s + p.grand_total, 0));
-  const purchasePaid = round2(db.purchaseInvoices.reduce((s, p) => s + p.paid_amount, 0));
-  const purchaseDue = Math.max(0, round2(purchaseTotal - purchasePaid));
+  const purchaseCashPaid = round2(
+    db.purchasePayments
+      .filter((pp) => activePurchaseIds.has(pp.purchase_id))
+      .reduce((s, pp) => s + Number(pp.amount || 0), 0)
+  );
+  const activeDebitsTotal = round2(
+    db.debitNotes
+      .filter((d) => d.status !== 'cancelled')
+      .reduce((s, d) => s + d.grand_total, 0)
+  );
+  const purchaseDue = Math.max(0, round2(purchaseTotal - purchaseCashPaid - activeDebitsTotal));
 
   const salesTotal = round2(db.salesInvoices.reduce((s, si) => s + si.grand_total, 0));
   const salesCollected = round2(db.salesInvoices.reduce((s, si) => s + si.paid_amount, 0));
-  const salesDue = Math.max(0, round2(salesTotal - salesCollected));
+  const activeCredits = db.creditNotes.filter((c) => c.status === 'issued' || c.status === 'applied');
+  const dealerCreditTotal = round2(
+    activeCredits
+      .filter((c) => c.recipient_type === 'dealer')
+      .reduce((s, c) => s + c.grand_total, 0)
+  );
+  const salesDue = Math.max(0, round2(salesTotal - salesCollected - dealerCreditTotal));
 
   const dealerDispatchedUnits = db.salesItems
     .filter((it) => it.item_type === 'finished_product')
@@ -3710,18 +5253,24 @@ export function getPurchaseSalesSummary() {
     vendors_count: db.vendors.filter((v) => v.active).length,
     purchase_bills_count: db.purchaseInvoices.length,
     purchase_total: purchaseTotal,
-    purchase_paid: purchasePaid,
+    purchase_paid: purchaseCashPaid,
+    purchase_debit_notes_applied: activeDebitsTotal,
     purchase_due: purchaseDue,
     sales_invoices_count: db.salesInvoices.length,
     sales_total: salesTotal,
     sales_collected: salesCollected,
+    sales_credit_notes_applied: dealerCreditTotal,
     sales_due: salesDue,
     dealer_dispatched_units: dealerDispatchedUnits,
     finished_goods_on_hand: db.finishedStock.reduce((s, f) => s + f.good_qty, 0),
     credit_notes_count: db.creditNotes.length,
-    credit_notes_total: round2(db.creditNotes.filter((c) => c.status !== 'cancelled').reduce((s, c) => s + c.grand_total, 0)),
+    credit_notes_total: round2(
+      db.creditNotes
+        .filter((c) => c.status !== 'cancelled' && c.status !== 'rejected')
+        .reduce((s, c) => s + c.grand_total, 0)
+    ),
     debit_notes_count: db.debitNotes.length,
-    debit_notes_total: round2(db.debitNotes.filter((d) => d.status !== 'cancelled').reduce((s, d) => s + d.grand_total, 0)),
+    debit_notes_total: activeDebitsTotal,
   };
 }
 
@@ -3731,7 +5280,390 @@ function cleanDateStr(raw: unknown): string | null {
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
 }
 
+function normStockCondition(val: unknown, fallback: 'good' | 'defective' = 'defective'): 'good' | 'defective' {
+  if (val === 'good') return 'good';
+  if (val === 'defective') return 'defective';
+  return fallback;
+}
+
+function validateDebitNoteAgainstBillAndStock(
+  dn: { id?: number; purchase_id?: number | null; stock_condition?: 'good' | 'defective'; update_stock?: boolean },
+  items: Array<{ item_type: 'part' | 'finished_product'; part_id: number | null; model_id: number | null; stock_condition?: 'good' | 'defective'; qty: number }>
+): void {
+  if (dn.update_stock === false) return;
+  const noteCond = normStockCondition(dn.stock_condition, 'defective');
+
+  if (dn.purchase_id) {
+    const bill = db.purchaseInvoices.find((p) => p.id === dn.purchase_id);
+    if (!bill) throw new HttpError(404, 'Linked purchase bill not found');
+    const billItems = db.purchaseItems.filter((pi) => pi.purchase_id === bill.id);
+    const priorActiveDns = db.debitNotes.filter(
+      (x) => x.purchase_id === bill.id && x.status !== 'cancelled' && x.id !== dn.id
+    );
+    const priorIds = new Set(priorActiveDns.map((x) => x.id));
+    const priorDnItems = db.debitNoteItems.filter((di) => priorIds.has(di.debit_note_id));
+
+    const reqTotals = new Map<string, number>();
+    for (const item of items) {
+      const key =
+        item.item_type === 'part' ? `part:${item.part_id || 0}` : `model:${item.model_id || 0}`;
+      reqTotals.set(key, (reqTotals.get(key) || 0) + item.qty);
+    }
+
+    for (const [key, reqQty] of reqTotals.entries()) {
+      const [type, idStr] = key.split(':');
+      const targetId = Number(idStr);
+      const billedQty = billItems
+        .filter((bi) =>
+          type === 'part'
+            ? bi.item_type === 'part' && bi.part_id === targetId
+            : bi.item_type === 'finished_product' && bi.model_id === targetId
+        )
+        .reduce((sum, bi) => sum + bi.qty, 0);
+      const alreadyReturned = priorDnItems
+        .filter((di) =>
+          type === 'part'
+            ? di.item_type === 'part' && di.part_id === targetId
+            : di.item_type === 'finished_product' && di.model_id === targetId
+        )
+        .reduce((sum, di) => sum + di.qty, 0);
+      if (billedQty === 0 || reqQty + alreadyReturned > billedQty) {
+        throw new HttpError(
+          409,
+          `Debit note qty (${reqQty}) exceeds remaining returnable qty (${Math.max(0, billedQty - alreadyReturned)}) on Purchase Bill ${bill.purchase_no}`
+        );
+      }
+    }
+  }
+
+  // Validate live warehouse stock availability (no silent clamping to 0)
+  const partNeed = new Map<string, number>();
+  const modelNeed = new Map<string, number>();
+  for (const item of items) {
+    const cond = normStockCondition(item.stock_condition, noteCond);
+    if (item.item_type === 'part' && item.part_id) {
+      const k = `${item.part_id}|${cond}`;
+      partNeed.set(k, (partNeed.get(k) || 0) + item.qty);
+    } else if (item.item_type === 'finished_product' && item.model_id) {
+      const k = `${item.model_id}|${cond}`;
+      modelNeed.set(k, (modelNeed.get(k) || 0) + item.qty);
+    }
+  }
+  for (const [k, need] of partNeed.entries()) {
+    const [pidStr, cond] = k.split('|');
+    const wh = getWarehouseStock(Number(pidStr));
+    const avail = cond === 'good' ? wh.good_qty : wh.defective_qty;
+    if (avail < need) {
+      const pName = db.parts.find((p) => p.id === Number(pidStr))?.name || `Part #${pidStr}`;
+      throw new HttpError(
+        409,
+        `Insufficient Warehouse ${cond} stock for "${pName}" (available: ${avail}, requested: ${need})`
+      );
+    }
+  }
+  for (const [k, need] of modelNeed.entries()) {
+    const [midStr, cond] = k.split('|');
+    const fs = getFinishedStock(Number(midStr));
+    const avail = cond === 'good' ? fs.good_qty : fs.defective_qty || 0;
+    if (avail < need) {
+      const mName = db.models.find((m) => m.id === Number(midStr))?.name || `Model #${midStr}`;
+      throw new HttpError(
+        409,
+        `Insufficient Finished ${cond} stock for "${mName}" (available: ${avail}, requested: ${need})`
+      );
+    }
+  }
+}
+
+export function validateCreditNoteStock(
+  cn: { recipient_type: 'centre' | 'dealer'; recipient_id: number; stock_condition?: 'good' | 'defective'; requested_by_role?: string | null; update_stock?: boolean },
+  items: Array<{ item_type: 'part' | 'finished_product'; part_id: number | null; model_id: number | null; stock_condition?: 'good' | 'defective'; qty: number }>
+): void {
+  if (cn.update_stock === false) return;
+  if (cn.recipient_type !== 'centre' || !cn.recipient_id) return;
+  const noteCond = normStockCondition(cn.stock_condition, 'defective');
+  const needs = new Map<string, number>();
+  for (const item of items) {
+    if (item.item_type !== 'part' || !item.part_id) continue;
+    const cond = normStockCondition(item.stock_condition, noteCond);
+    const shouldDeductCentre =
+      cond === 'defective' || (cond === 'good' && cn.requested_by_role === 'centre_admin');
+    if (!shouldDeductCentre) continue;
+    const k = `${item.part_id}|${cond}`;
+    needs.set(k, (needs.get(k) || 0) + item.qty);
+  }
+  for (const [k, need] of needs.entries()) {
+    const [pidStr, cond] = k.split('|');
+    const cs = db.centreStock.find(
+      (s) => s.centre_id === cn.recipient_id && s.part_id === Number(pidStr)
+    );
+    const avail = cs ? (cond === 'good' ? cs.good_qty : cs.defective_qty) : 0;
+    if (avail < need) {
+      const pName = db.parts.find((p) => p.id === Number(pidStr))?.name || `Part #${pidStr}`;
+      throw new HttpError(
+        409,
+        `Insufficient Centre ${cond} stock for "${pName}" (available: ${avail}, requested: ${need})`
+      );
+    }
+  }
+}
+
+export function applyCreditNoteStock(cn: CreditNote, items: CreditNoteItem[]): void {
+  if (cn.update_stock === false) return;
+  const noteCond = normStockCondition(cn.stock_condition, 'defective');
+  for (const item of items) {
+    const cond = normStockCondition(item.stock_condition, noteCond);
+    if (item.item_type === 'part' && item.part_id) {
+      const wh = getWarehouseStock(item.part_id);
+      if (cond === 'good') {
+        wh.good_qty += item.qty;
+      } else {
+        wh.defective_qty += item.qty;
+      }
+      let fromCentre = false;
+      if (cn.recipient_type === 'centre' && cn.recipient_id) {
+        const cs = db.centreStock.find(
+          (s) => s.centre_id === cn.recipient_id && s.part_id === item.part_id
+        );
+        if (cs) {
+          if (cond === 'defective') {
+            cs.defective_qty -= item.qty;
+            cs.defective_returned_owner += item.qty;
+            fromCentre = true;
+          } else if (cond === 'good' && cn.requested_by_role === 'centre_admin') {
+            cs.good_qty -= item.qty;
+            fromCentre = true;
+          }
+        }
+      }
+      recordWarehouseTransfer({
+        posting_date: cn.cn_date,
+        item_type: 'part',
+        part_id: item.part_id,
+        model_id: item.model_id,
+        from_warehouse: fromCentre
+          ? cond === 'good'
+            ? 'centre_good'
+            : 'centre_defective'
+          : 'vendor_external',
+        from_centre_id: fromCentre ? cn.recipient_id : null,
+        from_condition: cond,
+        to_warehouse: cond === 'good' ? 'owner_good' : 'owner_defective',
+        to_condition: cond,
+        qty: item.qty,
+        valuation_rate: item.rate,
+        voucher_type: 'credit_note',
+        voucher_id: cn.id,
+        voucher_no: cn.cn_no,
+        notes: `Credit Note ${cn.cn_no} (${cond})`,
+      });
+    } else if (item.item_type === 'finished_product' && item.model_id) {
+      const fs = getFinishedStock(item.model_id);
+      if (cond === 'good') {
+        fs.good_qty += item.qty;
+      } else {
+        fs.defective_qty = (fs.defective_qty || 0) + item.qty;
+      }
+      recordWarehouseTransfer({
+        posting_date: cn.cn_date,
+        item_type: 'finished_product',
+        model_id: item.model_id,
+        from_warehouse: 'customer_sold',
+        from_condition: cond,
+        to_warehouse: cond === 'good' ? 'owner_good' : 'owner_defective',
+        to_condition: cond,
+        qty: item.qty,
+        valuation_rate: item.rate,
+        voucher_type: 'credit_note',
+        voucher_id: cn.id,
+        voucher_no: cn.cn_no,
+        notes: `Credit Note ${cn.cn_no} (${cond})`,
+      });
+    }
+  }
+}
+
+export function reverseCreditNoteStock(cn: CreditNote, items: CreditNoteItem[]): void {
+  if (cn.update_stock === false) return;
+  const noteCond = normStockCondition(cn.stock_condition, 'defective');
+  for (const item of items) {
+    const cond = normStockCondition(item.stock_condition, noteCond);
+    if (item.item_type === 'part' && item.part_id) {
+      const wh = getWarehouseStock(item.part_id);
+      if (cond === 'good') {
+        wh.good_qty = Math.max(0, wh.good_qty - item.qty);
+      } else {
+        wh.defective_qty = Math.max(0, wh.defective_qty - item.qty);
+      }
+      let toCentre = false;
+      if (cn.recipient_type === 'centre' && cn.recipient_id) {
+        const cs = db.centreStock.find(
+          (s) => s.centre_id === cn.recipient_id && s.part_id === item.part_id
+        );
+        if (cs) {
+          if (cond === 'defective') {
+            cs.defective_returned_owner = Math.max(0, cs.defective_returned_owner - item.qty);
+            cs.defective_qty += item.qty;
+            toCentre = true;
+          } else if (cond === 'good' && cn.requested_by_role === 'centre_admin') {
+            cs.good_qty += item.qty;
+            toCentre = true;
+          }
+        }
+      }
+      recordWarehouseTransfer({
+        posting_date: cn.cn_date,
+        item_type: 'part',
+        part_id: item.part_id,
+        model_id: item.model_id,
+        from_warehouse: cond === 'good' ? 'owner_good' : 'owner_defective',
+        from_condition: cond,
+        to_warehouse: toCentre
+          ? cond === 'good'
+            ? 'centre_good'
+            : 'centre_defective'
+          : 'vendor_external',
+        to_centre_id: toCentre ? cn.recipient_id : null,
+        to_condition: cond,
+        qty: item.qty,
+        valuation_rate: item.rate,
+        voucher_type: 'credit_note_reversal',
+        voucher_id: cn.id,
+        voucher_no: cn.cn_no,
+      });
+    } else if (item.item_type === 'finished_product' && item.model_id) {
+      const fs = getFinishedStock(item.model_id);
+      if (cond === 'good') {
+        fs.good_qty = Math.max(0, fs.good_qty - item.qty);
+      } else {
+        fs.defective_qty = Math.max(0, (fs.defective_qty || 0) - item.qty);
+      }
+      recordWarehouseTransfer({
+        posting_date: cn.cn_date,
+        item_type: 'finished_product',
+        model_id: item.model_id,
+        from_warehouse: cond === 'good' ? 'owner_good' : 'owner_defective',
+        from_condition: cond,
+        to_warehouse: 'customer_sold',
+        to_condition: cond,
+        qty: item.qty,
+        valuation_rate: item.rate,
+        voucher_type: 'credit_note_reversal',
+        voucher_id: cn.id,
+        voucher_no: cn.cn_no,
+      });
+    }
+  }
+}
+
+export function applyDebitNoteStock(dn: DebitNote, items: DebitNoteItem[]): void {
+  if (dn.update_stock === false) return;
+  const noteCond = normStockCondition(dn.stock_condition, 'defective');
+  for (const item of items) {
+    const cond = normStockCondition(item.stock_condition, noteCond);
+    if (item.item_type === 'part' && item.part_id) {
+      const wh = getWarehouseStock(item.part_id);
+      if (cond === 'good') {
+        wh.good_qty -= item.qty;
+      } else {
+        wh.defective_qty -= item.qty;
+      }
+      recordWarehouseTransfer({
+        posting_date: dn.dn_date,
+        item_type: 'part',
+        part_id: item.part_id,
+        model_id: item.model_id,
+        from_warehouse: cond === 'good' ? 'owner_good' : 'owner_defective',
+        from_condition: cond,
+        to_warehouse: 'vendor_external',
+        to_condition: cond,
+        qty: item.qty,
+        valuation_rate: item.rate,
+        voucher_type: 'debit_note',
+        voucher_id: dn.id,
+        voucher_no: dn.dn_no,
+        notes: `Debit Note ${dn.dn_no} (${cond})`,
+      });
+    } else if (item.item_type === 'finished_product' && item.model_id) {
+      const fs = getFinishedStock(item.model_id);
+      if (cond === 'good') {
+        fs.good_qty -= item.qty;
+      } else {
+        fs.defective_qty = (fs.defective_qty || 0) - item.qty;
+      }
+      recordWarehouseTransfer({
+        posting_date: dn.dn_date,
+        item_type: 'finished_product',
+        model_id: item.model_id,
+        from_warehouse: cond === 'good' ? 'owner_good' : 'owner_defective',
+        from_condition: cond,
+        to_warehouse: 'vendor_external',
+        to_condition: cond,
+        qty: item.qty,
+        valuation_rate: item.rate,
+        voucher_type: 'debit_note',
+        voucher_id: dn.id,
+        voucher_no: dn.dn_no,
+        notes: `Debit Note ${dn.dn_no} (${cond})`,
+      });
+    }
+  }
+}
+
+export function reverseDebitNoteStock(dn: DebitNote, items: DebitNoteItem[]): void {
+  if (dn.update_stock === false) return;
+  const noteCond = normStockCondition(dn.stock_condition, 'defective');
+  for (const item of items) {
+    const cond = normStockCondition(item.stock_condition, noteCond);
+    if (item.item_type === 'part' && item.part_id) {
+      const wh = getWarehouseStock(item.part_id);
+      if (cond === 'good') {
+        wh.good_qty += item.qty;
+      } else {
+        wh.defective_qty += item.qty;
+      }
+      recordWarehouseTransfer({
+        posting_date: dn.dn_date,
+        item_type: 'part',
+        part_id: item.part_id,
+        model_id: item.model_id,
+        from_warehouse: 'vendor_external',
+        from_condition: cond,
+        to_warehouse: cond === 'good' ? 'owner_good' : 'owner_defective',
+        to_condition: cond,
+        qty: item.qty,
+        valuation_rate: item.rate,
+        voucher_type: 'debit_note_reversal',
+        voucher_id: dn.id,
+        voucher_no: dn.dn_no,
+      });
+    } else if (item.item_type === 'finished_product' && item.model_id) {
+      const fs = getFinishedStock(item.model_id);
+      if (cond === 'good') {
+        fs.good_qty += item.qty;
+      } else {
+        fs.defective_qty = (fs.defective_qty || 0) + item.qty;
+      }
+      recordWarehouseTransfer({
+        posting_date: dn.dn_date,
+        item_type: 'finished_product',
+        model_id: item.model_id,
+        from_warehouse: 'vendor_external',
+        from_condition: cond,
+        to_warehouse: cond === 'good' ? 'owner_good' : 'owner_defective',
+        to_condition: cond,
+        qty: item.qty,
+        valuation_rate: item.rate,
+        voucher_type: 'debit_note_reversal',
+        voucher_id: dn.id,
+        voucher_no: dn.dn_no,
+      });
+    }
+  }
+}
+
 export function enrichCreditNote(cn: CreditNote) {
+  const noteCond = normStockCondition(cn.stock_condition, 'defective');
   const items = db.creditNoteItems
     .filter((it) => it.credit_note_id === cn.id)
     .map((it) => {
@@ -3739,6 +5671,7 @@ export function enrichCreditNote(cn: CreditNote) {
       const model = it.model_id ? db.models.find((m) => m.id === it.model_id) : null;
       return {
         ...it,
+        stock_condition: normStockCondition(it.stock_condition, noteCond),
         part_name: part?.name || null,
         part_code: part?.code || null,
         model_name: model?.name || null,
@@ -3749,6 +5682,7 @@ export function enrichCreditNote(cn: CreditNote) {
     : db.dealers.find((d) => d.id === cn.recipient_id);
   return {
     ...cn,
+    stock_condition: noteCond,
     recipient_name: recipient?.name || null,
     recipient_mobile: recipient?.mobile || null,
     recipient_city: recipient?.city || null,
@@ -3756,34 +5690,41 @@ export function enrichCreditNote(cn: CreditNote) {
   };
 }
 
+export interface CreditNoteLineInput {
+  item_type?: 'part' | 'finished_product';
+  part_id?: number | null;
+  model_id?: number | null;
+  stock_condition?: 'good' | 'defective';
+  qty: number;
+  rate: number;
+  gst_percent?: number;
+}
+
 export function createCreditNote(
   params: {
     cn_date?: string | null;
     recipient_type: 'centre' | 'dealer';
     recipient_id: number;
+    stock_condition?: 'good' | 'defective';
     reason: string;
     notes?: string | null;
-    items: Array<{
-      item_type?: 'part' | 'finished_product';
-      part_id?: number | null;
-      model_id?: number | null;
-      qty: number;
-      rate: number;
-      gst_percent?: number;
-    }>;
+    update_stock?: boolean;
+    items: CreditNoteLineInput[];
   },
   actorName = 'Owner',
   actorRole = 'owner'
 ) {
-  if (!params.recipient_type || !['centre', 'dealer'].includes(params.recipient_type)) {
+  const isCentreRequest = actorRole === 'centre_admin';
+  const recipientType: 'centre' | 'dealer' = isCentreRequest ? 'centre' : params.recipient_type;
+  if (!recipientType || !['centre', 'dealer'].includes(recipientType)) {
     throw new HttpError(400, 'recipient_type must be either centre or dealer');
   }
   const recipientId = Number(params.recipient_id);
   if (!recipientId) throw new HttpError(400, 'recipient_id is required');
-  if (params.recipient_type === 'centre' && !db.centres.some((c) => c.id === recipientId)) {
+  if (recipientType === 'centre' && !db.centres.some((c) => c.id === recipientId)) {
     throw new HttpError(404, 'Service centre not found');
   }
-  if (params.recipient_type === 'dealer' && !db.dealers.some((d) => d.id === recipientId)) {
+  if (recipientType === 'dealer' && !db.dealers.some((d) => d.id === recipientId)) {
     throw new HttpError(404, 'Dealer not found');
   }
   if (!params.reason || !String(params.reason).trim()) {
@@ -3793,6 +5734,7 @@ export function createCreditNote(
     throw new HttpError(400, 'At least one item is required in credit note');
   }
 
+  const noteCond = normStockCondition(params.stock_condition, 'defective');
   const cnId = nextId('credit_notes');
   let subtotal = 0;
   let gstTotal = 0;
@@ -3801,8 +5743,26 @@ export function createCreditNote(
   for (const raw of params.items) {
     const qty = Number(raw.qty || 1);
     const rate = round2(Number(raw.rate || 0));
-    const gstPercent = round2(Number(raw.gst_percent || 18));
-    if (qty <= 0 || rate < 0) throw new HttpError(400, 'Item quantity and rate must be valid');
+    const gstPercent = round2(
+      raw.gst_percent != null && String(raw.gst_percent) !== '' ? Number(raw.gst_percent) : 18
+    );
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) {
+      throw new HttpError(400, 'Item quantity and rate must be valid');
+    }
+    if (!Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 40) {
+      throw new HttpError(400, 'Invalid GST %');
+    }
+    const itemType: 'part' | 'finished_product' =
+      raw.item_type || (raw.part_id ? 'part' : 'finished_product');
+    const partId = itemType === 'part' && raw.part_id ? Number(raw.part_id) : null;
+    const partObj = partId ? db.parts.find((p) => p.id === partId) : null;
+    const modelId = raw.model_id ? Number(raw.model_id) : (partObj?.model_id ?? null);
+    if (itemType === 'part' && !partObj) {
+      throw new HttpError(404, 'Selected spare part not found');
+    }
+    if (itemType === 'finished_product' && (!modelId || !db.models.some((m) => m.id === modelId))) {
+      throw new HttpError(404, 'Selected product model not found');
+    }
 
     const taxable = round2(qty * rate);
     const gstAmt = round2((taxable * gstPercent) / 100);
@@ -3811,14 +5771,14 @@ export function createCreditNote(
     subtotal += taxable;
     gstTotal += gstAmt;
 
-    const itemId = nextId('credit_note_items');
     cnItems.push({
-      id: itemId,
+      id: nextId('credit_note_items'),
       credit_note_id: cnId,
-      item_type: raw.item_type || (raw.part_id ? 'part' : 'finished_product'),
+      item_type: itemType,
       product_id: null,
-      model_id: raw.model_id ? Number(raw.model_id) : null,
-      part_id: raw.part_id ? Number(raw.part_id) : null,
+      model_id: modelId,
+      part_id: partId,
+      stock_condition: normStockCondition(raw.stock_condition, noteCond),
       qty,
       rate,
       gst_percent: gstPercent,
@@ -3836,31 +5796,54 @@ export function createCreditNote(
     id: cnId,
     cn_no: nextCreditNoteNo(),
     cn_date: cleanDateStr(params.cn_date) || todayIso(),
-    recipient_type: params.recipient_type,
+    recipient_type: recipientType,
     recipient_id: recipientId,
+    stock_condition: noteCond,
     reason: String(params.reason).trim(),
     subtotal,
     gst_total: gstTotal,
     grand_total: grandTotal,
-    status: 'issued',
+    status: isCentreRequest ? 'pending_approval' : 'issued',
+    requested_by_role: isCentreRequest ? 'centre_admin' : 'owner',
+    approved_by: isCentreRequest ? null : actorName,
+    approved_at: isCentreRequest ? null : nowIso(),
+    rejected_reason: null,
+    update_stock: params.update_stock !== false,
     notes: params.notes ? String(params.notes).trim() : null,
     created_by: actorName,
     created_at: nowIso(),
   };
 
+  if (!isCentreRequest) {
+    validateCreditNoteStock(cn, cnItems);
+  }
+
   db.creditNotes.push(cn);
   for (const item of cnItems) {
     db.creditNoteItems.push(item);
-    if (item.part_id) {
-      const wh = getWarehouseStock(item.part_id);
-      wh.defective_qty += item.qty;
-    }
+  }
+
+  if (isCentreRequest) {
+    const centreName = db.centres.find((c) => c.id === recipientId)?.name || `Centre #${recipientId}`;
+    db.alerts.push({
+      id: nextId('alerts'),
+      type: 'credit_note_pending',
+      title: `Credit Note ${cn.cn_no} approval requested by ${centreName} (Rs.${grandTotal})`,
+      related_type: 'credit_note',
+      related_id: cnId,
+      is_read: false,
+      created_at: nowIso(),
+    });
+  } else {
+    applyCreditNoteStock(cn, cnItems);
   }
 
   logActivity(
     actorName,
     actorRole,
-    `Issued Credit Note ${cn.cn_no} for Rs.${grandTotal}`,
+    isCentreRequest
+      ? `Requested Credit Note ${cn.cn_no} for Rs.${grandTotal} (Pending Owner Approval)`
+      : `Issued Credit Note ${cn.cn_no} for Rs.${grandTotal}`,
     'credit_note',
     cnId
   );
@@ -3868,7 +5851,231 @@ export function createCreditNote(
   return enrichCreditNote(cn);
 }
 
+export function approveCreditNote(id: number, actorName = 'Owner', actorRole = 'owner') {
+  const cn = db.creditNotes.find((c) => c.id === Number(id));
+  if (!cn) throw new HttpError(404, 'Credit note not found');
+  if (cn.status !== 'pending_approval') {
+    throw new HttpError(409, `Credit note ${cn.cn_no} is already ${cn.status}`);
+  }
+  const items = db.creditNoteItems.filter((i) => i.credit_note_id === cn.id);
+  validateCreditNoteStock(cn, items);
+  cn.status = 'issued';
+  cn.approved_by = actorName;
+  cn.approved_at = nowIso();
+  cn.rejected_reason = null;
+
+  applyCreditNoteStock(cn, items);
+
+  for (const al of db.alerts) {
+    if (al.type === 'credit_note_pending' && al.related_id === cn.id) {
+      al.is_read = true;
+    }
+  }
+  logActivity(
+    actorName,
+    actorRole,
+    `Approved Credit Note ${cn.cn_no} (${normStockCondition(cn.stock_condition, 'defective')} stock synced, Rs.${cn.grand_total})`,
+    'credit_note',
+    cn.id
+  );
+  return enrichCreditNote(cn);
+}
+
+export function rejectCreditNote(
+  id: number,
+  reason: string,
+  actorName = 'Owner',
+  actorRole = 'owner'
+) {
+  const cn = db.creditNotes.find((c) => c.id === Number(id));
+  if (!cn) throw new HttpError(404, 'Credit note not found');
+  if (cn.status !== 'pending_approval') {
+    throw new HttpError(409, `Credit note ${cn.cn_no} is already ${cn.status}`);
+  }
+  const rejReason = String(reason || '').trim() || 'Rejected by Owner';
+  cn.status = 'rejected';
+  cn.approved_by = actorName;
+  cn.approved_at = nowIso();
+  cn.rejected_reason = rejReason;
+
+  for (const al of db.alerts) {
+    if (al.type === 'credit_note_pending' && al.related_id === cn.id) {
+      al.is_read = true;
+    }
+  }
+  logActivity(
+    actorName,
+    actorRole,
+    `Rejected Credit Note ${cn.cn_no}: ${rejReason}`,
+    'credit_note',
+    cn.id
+  );
+  return enrichCreditNote(cn);
+}
+
+export function updateCreditNote(
+  id: number,
+  params: {
+    cn_date?: string | null;
+    recipient_type?: 'centre' | 'dealer';
+    recipient_id?: number;
+    stock_condition?: 'good' | 'defective';
+    reason: string;
+    notes?: string | null;
+    update_stock?: boolean;
+    items: CreditNoteLineInput[];
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+) {
+  const cn = db.creditNotes.find((c) => c.id === Number(id));
+  if (!cn) throw new HttpError(404, 'Credit note not found');
+  if (cn.status === 'cancelled' || cn.status === 'rejected') {
+    throw new HttpError(409, `Cannot edit ${cn.status} credit note`);
+  }
+  if (actorRole === 'centre_admin' && cn.status !== 'pending_approval') {
+    throw new HttpError(409, 'Only pending approval credit notes can be edited by Service Centre');
+  }
+  const recipientType: 'centre' | 'dealer' =
+    actorRole === 'centre_admin' ? 'centre' : (params.recipient_type || cn.recipient_type);
+  const recipientId = Number(params.recipient_id ?? cn.recipient_id);
+  if (recipientType === 'centre' && !db.centres.some((c) => c.id === recipientId)) {
+    throw new HttpError(404, 'Service centre not found');
+  }
+  if (recipientType === 'dealer' && !db.dealers.some((d) => d.id === recipientId)) {
+    throw new HttpError(404, 'Dealer not found');
+  }
+  if (!params.reason || !String(params.reason).trim()) {
+    throw new HttpError(400, 'Reason for credit note is required');
+  }
+  if (!Array.isArray(params.items) || params.items.length === 0) {
+    throw new HttpError(400, 'At least one item is required in credit note');
+  }
+
+  const noteCond = normStockCondition(params.stock_condition, normStockCondition(cn.stock_condition, 'defective'));
+  let subtotal = 0;
+  let gstTotal = 0;
+  const nextItems: CreditNoteItem[] = [];
+
+  for (const raw of params.items) {
+    const qty = Number(raw.qty || 1);
+    const rate = round2(Number(raw.rate || 0));
+    const gstPercent = round2(
+      raw.gst_percent != null && String(raw.gst_percent) !== '' ? Number(raw.gst_percent) : 18
+    );
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) {
+      throw new HttpError(400, 'Item quantity and rate must be valid');
+    }
+    if (!Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 40) {
+      throw new HttpError(400, 'Invalid GST %');
+    }
+    const itemType: 'part' | 'finished_product' =
+      raw.item_type || (raw.part_id ? 'part' : 'finished_product');
+    const partId = itemType === 'part' && raw.part_id ? Number(raw.part_id) : null;
+    const partObj = partId ? db.parts.find((p) => p.id === partId) : null;
+    const modelId = raw.model_id ? Number(raw.model_id) : (partObj?.model_id ?? null);
+    if (itemType === 'part' && !partObj) throw new HttpError(404, 'Selected spare part not found');
+    if (itemType === 'finished_product' && (!modelId || !db.models.some((m) => m.id === modelId))) {
+      throw new HttpError(404, 'Selected product model not found');
+    }
+
+    const taxable = round2(qty * rate);
+    const gstAmt = round2((taxable * gstPercent) / 100);
+    const lineTot = round2(taxable + gstAmt);
+    subtotal += taxable;
+    gstTotal += gstAmt;
+
+    nextItems.push({
+      id: nextId('credit_note_items'),
+      credit_note_id: cn.id,
+      item_type: itemType,
+      product_id: null,
+      model_id: modelId,
+      part_id: partId,
+      stock_condition: normStockCondition(raw.stock_condition, noteCond),
+      qty,
+      rate,
+      gst_percent: gstPercent,
+      taxable_amount: taxable,
+      gst_amount: gstAmt,
+      line_total: lineTot,
+    });
+  }
+
+  subtotal = round2(subtotal);
+  gstTotal = round2(gstTotal);
+  const grandTotal = round2(subtotal + gstTotal);
+
+  const wasApplied = cn.status === 'issued' || cn.status === 'applied';
+  const nextUpdateStock = params.update_stock !== undefined ? params.update_stock !== false : cn.update_stock !== false;
+  const oldItems = db.creditNoteItems.filter((i) => i.credit_note_id === cn.id);
+  if (wasApplied) {
+    reverseCreditNoteStock(cn, oldItems);
+  }
+  try {
+    if (wasApplied) {
+      validateCreditNoteStock(
+        {
+          recipient_type: recipientType,
+          recipient_id: recipientId,
+          stock_condition: noteCond,
+          requested_by_role: cn.requested_by_role,
+          update_stock: nextUpdateStock,
+        },
+        nextItems
+      );
+    }
+  } catch (err) {
+    if (wasApplied) applyCreditNoteStock(cn, oldItems);
+    throw err;
+  }
+
+  cn.cn_date = cleanDateStr(params.cn_date) || cn.cn_date;
+  cn.recipient_type = recipientType;
+  cn.recipient_id = recipientId;
+  cn.stock_condition = noteCond;
+  cn.update_stock = nextUpdateStock;
+  cn.reason = String(params.reason).trim();
+  cn.notes = params.notes !== undefined ? (params.notes ? String(params.notes).trim() : null) : cn.notes;
+  cn.subtotal = subtotal;
+  cn.gst_total = gstTotal;
+  cn.grand_total = grandTotal;
+
+  db.creditNoteItems = db.creditNoteItems.filter((i) => i.credit_note_id !== cn.id);
+  for (const item of nextItems) {
+    db.creditNoteItems.push(item);
+  }
+  if (wasApplied) {
+    applyCreditNoteStock(cn, nextItems);
+  }
+
+  markFullSupabaseReconcile();
+  logActivity(actorName, actorRole, `Updated Credit Note ${cn.cn_no} (Rs.${grandTotal})`, 'credit_note', cn.id);
+  return enrichCreditNote(cn);
+}
+
+export function cancelCreditNote(id: number, actorName = 'Owner', actorRole = 'owner') {
+  const cn = db.creditNotes.find((c) => c.id === Number(id));
+  if (!cn) throw new HttpError(404, 'Credit note not found');
+  if (cn.status === 'cancelled') return enrichCreditNote(cn);
+
+  const wasApplied = cn.status === 'issued' || cn.status === 'applied';
+  cn.status = 'cancelled';
+  if (wasApplied) {
+    const items = db.creditNoteItems.filter((i) => i.credit_note_id === cn.id);
+    reverseCreditNoteStock(cn, items);
+  }
+  for (const al of db.alerts) {
+    if (al.type === 'credit_note_pending' && al.related_id === cn.id) {
+      al.is_read = true;
+    }
+  }
+  logActivity(actorName, actorRole, `Cancelled Credit Note ${cn.cn_no}`, 'credit_note', cn.id);
+  return enrichCreditNote(cn);
+}
+
 export function enrichDebitNote(dn: DebitNote) {
+  const noteCond = normStockCondition(dn.stock_condition, 'defective');
   const items = db.debitNoteItems
     .filter((it) => it.debit_note_id === dn.id)
     .map((it) => {
@@ -3876,14 +6083,18 @@ export function enrichDebitNote(dn: DebitNote) {
       const model = it.model_id ? db.models.find((m) => m.id === it.model_id) : null;
       return {
         ...it,
+        stock_condition: normStockCondition(it.stock_condition, noteCond),
         part_name: part?.name || null,
         part_code: part?.code || null,
         model_name: model?.name || null,
       };
     });
   const vendor = db.vendors.find((v) => v.id === dn.vendor_id);
+  const bill = dn.purchase_id ? db.purchaseInvoices.find((p) => p.id === dn.purchase_id) : null;
   return {
     ...dn,
+    stock_condition: noteCond,
+    purchase_no: bill?.purchase_no || null,
     vendor_name: vendor?.name || null,
     vendor_mobile: vendor?.mobile || null,
     vendor_city: vendor?.city || null,
@@ -3891,21 +6102,26 @@ export function enrichDebitNote(dn: DebitNote) {
   };
 }
 
+export interface DebitNoteLineInput {
+  item_type?: 'part' | 'finished_product';
+  part_id?: number | null;
+  model_id?: number | null;
+  stock_condition?: 'good' | 'defective';
+  qty: number;
+  rate: number;
+  gst_percent?: number;
+}
+
 export function createDebitNote(
   params: {
     dn_date?: string | null;
     vendor_id: number;
     purchase_id?: number | null;
+    stock_condition?: 'good' | 'defective';
     reason: string;
     notes?: string | null;
-    items: Array<{
-      item_type?: 'part' | 'finished_product';
-      part_id?: number | null;
-      model_id?: number | null;
-      qty: number;
-      rate: number;
-      gst_percent?: number;
-    }>;
+    update_stock?: boolean;
+    items: DebitNoteLineInput[];
   },
   actorName = 'Owner',
   actorRole = 'owner'
@@ -3921,6 +6137,7 @@ export function createDebitNote(
     throw new HttpError(400, 'At least one item is required in debit note');
   }
 
+  const noteCond = normStockCondition(params.stock_condition, 'defective');
   const dnId = nextId('debit_notes');
   let subtotal = 0;
   let gstTotal = 0;
@@ -3929,8 +6146,24 @@ export function createDebitNote(
   for (const raw of params.items) {
     const qty = Number(raw.qty || 1);
     const rate = round2(Number(raw.rate || 0));
-    const gstPercent = round2(Number(raw.gst_percent || 18));
-    if (qty <= 0 || rate < 0) throw new HttpError(400, 'Item quantity and rate must be valid');
+    const gstPercent = round2(
+      raw.gst_percent != null && String(raw.gst_percent) !== '' ? Number(raw.gst_percent) : 18
+    );
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) {
+      throw new HttpError(400, 'Item quantity and rate must be valid');
+    }
+    if (!Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 40) {
+      throw new HttpError(400, 'Invalid GST %');
+    }
+    const itemType: 'part' | 'finished_product' =
+      raw.item_type || (raw.part_id ? 'part' : 'finished_product');
+    const partId = itemType === 'part' && raw.part_id ? Number(raw.part_id) : null;
+    const partObj = partId ? db.parts.find((p) => p.id === partId) : null;
+    const modelId = raw.model_id ? Number(raw.model_id) : (partObj?.model_id ?? null);
+    if (itemType === 'part' && !partObj) throw new HttpError(404, 'Selected spare part not found');
+    if (itemType === 'finished_product' && (!modelId || !db.models.some((m) => m.id === modelId))) {
+      throw new HttpError(404, 'Selected product model not found');
+    }
 
     const taxable = round2(qty * rate);
     const gstAmt = round2((taxable * gstPercent) / 100);
@@ -3939,14 +6172,14 @@ export function createDebitNote(
     subtotal += taxable;
     gstTotal += gstAmt;
 
-    const itemId = nextId('debit_note_items');
     dnItems.push({
-      id: itemId,
+      id: nextId('debit_note_items'),
       debit_note_id: dnId,
-      item_type: raw.item_type || (raw.part_id ? 'part' : 'finished_product'),
+      item_type: itemType,
       product_id: null,
-      model_id: raw.model_id ? Number(raw.model_id) : null,
-      part_id: raw.part_id ? Number(raw.part_id) : null,
+      model_id: modelId,
+      part_id: partId,
+      stock_condition: normStockCondition(raw.stock_condition, noteCond),
       qty,
       rate,
       gst_percent: gstPercent,
@@ -3966,33 +6199,29 @@ export function createDebitNote(
     dn_date: cleanDateStr(params.dn_date) || todayIso(),
     vendor_id: vendorId,
     purchase_id: params.purchase_id ? Number(params.purchase_id) : null,
+    stock_condition: noteCond,
     reason: String(params.reason).trim(),
     subtotal,
     gst_total: gstTotal,
     grand_total: grandTotal,
     status: 'issued',
+    update_stock: params.update_stock !== false,
     notes: params.notes ? String(params.notes).trim() : null,
     created_by: actorName,
     created_at: nowIso(),
   };
 
+  validateDebitNoteAgainstBillAndStock(dn, dnItems);
+
   db.debitNotes.push(dn);
   for (const item of dnItems) {
     db.debitNoteItems.push(item);
-    if (item.part_id) {
-      const wh = getWarehouseStock(item.part_id);
-      wh.defective_qty = Math.max(0, wh.defective_qty - item.qty);
-    }
   }
+  applyDebitNoteStock(dn, dnItems);
 
   if (dn.purchase_id) {
     const bill = db.purchaseInvoices.find((p) => p.id === dn.purchase_id);
-    if (bill) {
-      bill.paid_amount = round2(bill.paid_amount + grandTotal);
-      if (bill.paid_amount >= bill.grand_total - 0.01) {
-        bill.payment_status = 'paid';
-      }
-    }
+    if (bill) recomputePurchaseBillPaymentState(bill);
   }
 
   logActivity(
@@ -4003,6 +6232,159 @@ export function createDebitNote(
     dnId
   );
 
+  return enrichDebitNote(dn);
+}
+
+export function updateDebitNote(
+  id: number,
+  params: {
+    dn_date?: string | null;
+    vendor_id?: number;
+    purchase_id?: number | null;
+    stock_condition?: 'good' | 'defective';
+    reason: string;
+    notes?: string | null;
+    update_stock?: boolean;
+    items: DebitNoteLineInput[];
+  },
+  actorName = 'Owner',
+  actorRole = 'owner'
+) {
+  const dn = db.debitNotes.find((d) => d.id === Number(id));
+  if (!dn) throw new HttpError(404, 'Debit note not found');
+  if (dn.status === 'cancelled') {
+    throw new HttpError(409, 'Cancelled debit note cannot be edited');
+  }
+  const vendorId = Number(params.vendor_id ?? dn.vendor_id);
+  if (!vendorId || !db.vendors.some((v) => v.id === vendorId)) {
+    throw new HttpError(404, 'Vendor not found');
+  }
+  if (!params.reason || !String(params.reason).trim()) {
+    throw new HttpError(400, 'Reason for debit note is required');
+  }
+  if (!Array.isArray(params.items) || params.items.length === 0) {
+    throw new HttpError(400, 'At least one item is required in debit note');
+  }
+
+  const noteCond = normStockCondition(params.stock_condition, normStockCondition(dn.stock_condition, 'defective'));
+  let subtotal = 0;
+  let gstTotal = 0;
+  const nextItems: DebitNoteItem[] = [];
+
+  for (const raw of params.items) {
+    const qty = Number(raw.qty || 1);
+    const rate = round2(Number(raw.rate || 0));
+    const gstPercent = round2(
+      raw.gst_percent != null && String(raw.gst_percent) !== '' ? Number(raw.gst_percent) : 18
+    );
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(rate) || rate < 0) {
+      throw new HttpError(400, 'Item quantity and rate must be valid');
+    }
+    if (!Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 40) {
+      throw new HttpError(400, 'Invalid GST %');
+    }
+    const itemType: 'part' | 'finished_product' =
+      raw.item_type || (raw.part_id ? 'part' : 'finished_product');
+    const partId = itemType === 'part' && raw.part_id ? Number(raw.part_id) : null;
+    const partObj = partId ? db.parts.find((p) => p.id === partId) : null;
+    const modelId = raw.model_id ? Number(raw.model_id) : (partObj?.model_id ?? null);
+    if (itemType === 'part' && !partObj) throw new HttpError(404, 'Selected spare part not found');
+    if (itemType === 'finished_product' && (!modelId || !db.models.some((m) => m.id === modelId))) {
+      throw new HttpError(404, 'Selected product model not found');
+    }
+
+    const taxable = round2(qty * rate);
+    const gstAmt = round2((taxable * gstPercent) / 100);
+    const lineTot = round2(taxable + gstAmt);
+    subtotal += taxable;
+    gstTotal += gstAmt;
+
+    nextItems.push({
+      id: nextId('debit_note_items'),
+      debit_note_id: dn.id,
+      item_type: itemType,
+      product_id: null,
+      model_id: modelId,
+      part_id: partId,
+      stock_condition: normStockCondition(raw.stock_condition, noteCond),
+      qty,
+      rate,
+      gst_percent: gstPercent,
+      taxable_amount: taxable,
+      gst_amount: gstAmt,
+      line_total: lineTot,
+    });
+  }
+
+  subtotal = round2(subtotal);
+  gstTotal = round2(gstTotal);
+  const grandTotal = round2(subtotal + gstTotal);
+
+  const oldPurchaseId = dn.purchase_id;
+  const nextPurchaseId = params.purchase_id !== undefined ? (params.purchase_id ? Number(params.purchase_id) : null) : dn.purchase_id;
+  const nextUpdateStock = params.update_stock !== undefined ? params.update_stock !== false : dn.update_stock !== false;
+  const oldItems = db.debitNoteItems.filter((i) => i.debit_note_id === dn.id);
+  reverseDebitNoteStock(dn, oldItems);
+  try {
+    validateDebitNoteAgainstBillAndStock(
+      {
+        id: dn.id,
+        purchase_id: nextPurchaseId,
+        stock_condition: noteCond,
+        update_stock: nextUpdateStock,
+      },
+      nextItems
+    );
+  } catch (err) {
+    applyDebitNoteStock(dn, oldItems);
+    throw err;
+  }
+
+  dn.dn_date = cleanDateStr(params.dn_date) || dn.dn_date;
+  dn.vendor_id = vendorId;
+  dn.purchase_id = nextPurchaseId;
+  dn.stock_condition = noteCond;
+  dn.update_stock = nextUpdateStock;
+  dn.reason = String(params.reason).trim();
+  dn.notes = params.notes !== undefined ? (params.notes ? String(params.notes).trim() : null) : dn.notes;
+  dn.subtotal = subtotal;
+  dn.gst_total = gstTotal;
+  dn.grand_total = grandTotal;
+
+  db.debitNoteItems = db.debitNoteItems.filter((i) => i.debit_note_id !== dn.id);
+  for (const item of nextItems) {
+    db.debitNoteItems.push(item);
+  }
+  applyDebitNoteStock(dn, nextItems);
+
+  if (oldPurchaseId) {
+    const oldBill = db.purchaseInvoices.find((p) => p.id === oldPurchaseId);
+    if (oldBill) recomputePurchaseBillPaymentState(oldBill);
+  }
+  if (dn.purchase_id && dn.purchase_id !== oldPurchaseId) {
+    const newBill = db.purchaseInvoices.find((p) => p.id === dn.purchase_id);
+    if (newBill) recomputePurchaseBillPaymentState(newBill);
+  }
+
+  markFullSupabaseReconcile();
+  logActivity(actorName, actorRole, `Updated Debit Note ${dn.dn_no} (Rs.${grandTotal})`, 'debit_note', dn.id);
+  return enrichDebitNote(dn);
+}
+
+export function cancelDebitNote(id: number, actorName = 'Owner', actorRole = 'owner') {
+  const dn = db.debitNotes.find((d) => d.id === Number(id));
+  if (!dn) throw new HttpError(404, 'Debit note not found');
+  if (dn.status === 'cancelled') return enrichDebitNote(dn);
+
+  dn.status = 'cancelled';
+  const items = db.debitNoteItems.filter((i) => i.debit_note_id === dn.id);
+  reverseDebitNoteStock(dn, items);
+
+  if (dn.purchase_id) {
+    const bill = db.purchaseInvoices.find((p) => p.id === dn.purchase_id);
+    if (bill) recomputePurchaseBillPaymentState(bill);
+  }
+  logActivity(actorName, actorRole, `Cancelled Debit Note ${dn.dn_no}`, 'debit_note', dn.id);
   return enrichDebitNote(dn);
 }
 

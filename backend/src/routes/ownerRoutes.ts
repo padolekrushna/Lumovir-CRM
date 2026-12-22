@@ -38,9 +38,11 @@ import {
   simulateBackupFailure,
   slaHoursForBand,
   syncComplaintsByPinRouting,
+  updateWarrantyRegistration,
   verifyBackupSnapshot,
   verifyHappyCodeAndClose,
 } from '../logic.js';
+import { recordStockLedger, recordWarehouseTransfer } from '../erpLedger.js';
 import { scheduleSupabaseSync } from '../db/supabaseSync.js';
 import { getEmailProviderStatus } from '../emailOtp.js';
 import { resolveManyIndianPincodes } from '../pincodeService.js';
@@ -194,32 +196,43 @@ ownerRouter.get('/dashboard/owner', ownerOnly, (req, res) => {
     total_good_issued_tech: totalGoodIssuedTech,
     total_defective_pending_owner: totalDefectivePendingOwner,
     total_defective_returned_owner: totalDefectiveReturnedOwner,
-    centre_payments: {
-      pending: filteredPayments.filter((p) => p.status === 'pending').length,
-      approved: filteredPayments.filter((p) => p.status === 'approved').length,
-      paid: filteredPayments.filter((p) => p.status === 'paid').length,
-      pending_amount: filteredPayments
+    centre_payments: (() => {
+      const paySum = computeCentrePaymentSummaries(centreId);
+      const pendingAmt = filteredPayments
         .filter((p) => p.status === 'pending')
-        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
-      approved_amount: filteredPayments
+        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0);
+      const approvedAmt = filteredPayments
         .filter((p) => p.status === 'approved')
-        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
-      paid_amount: filteredPayments
+        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0);
+      const paidAmt = filteredPayments
         .filter((p) => p.status === 'paid')
-        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
-      gross_total: filteredPayments.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
-      spare_deduction_total: filteredPayments.reduce((s, p) => s + (p.spare_part_deduction || 0), 0),
-      technician_deduction_total: 0,
-      net_centre_total: filteredPayments.reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
-      total_amount: filteredPayments.reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0),
-      tech_pending_amount: filteredPayments
-        .filter((p) => p.technician_id && p.tech_payout_status === 'pending')
-        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
-      tech_paid_amount: filteredPayments
-        .filter((p) => p.technician_id && p.tech_payout_status === 'paid')
-        .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
-      by_centre: computeCentrePaymentSummaries(centreId).by_centre,
-    },
+        .reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0);
+      const netTotal = filteredPayments.reduce((s, p) => s + (p.net_centre_amount ?? (p.gross_amount - (p.spare_part_deduction || 0))), 0);
+      const defVal = paySum.defective_stock_value;
+      return {
+        pending: filteredPayments.filter((p) => p.status === 'pending').length,
+        approved: filteredPayments.filter((p) => p.status === 'approved').length,
+        paid: filteredPayments.filter((p) => p.status === 'paid').length,
+        pending_amount: pendingAmt,
+        approved_amount: approvedAmt,
+        paid_amount: paidAmt,
+        gross_total: filteredPayments.reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+        spare_deduction_total: filteredPayments.reduce((s, p) => s + (p.spare_part_deduction || 0), 0),
+        technician_deduction_total: 0,
+        net_centre_total: netTotal,
+        total_amount: netTotal,
+        defective_stock_value: defVal,
+        centre_balance: (pendingAmt + approvedAmt) - defVal,
+        total_centre_balance: netTotal - defVal,
+        tech_pending_amount: filteredPayments
+          .filter((p) => p.technician_id && p.tech_payout_status === 'pending')
+          .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+        tech_paid_amount: filteredPayments
+          .filter((p) => p.technician_id && p.tech_payout_status === 'paid')
+          .reduce((s, p) => s + (p.gross_amount ?? p.amount), 0),
+        by_centre: paySum.by_centre,
+      };
+    })(),
     customer_feedback: db.feedback.filter((f) => !centreId || f.centre_id === centreId).length,
     failed_notifications: db.notifications.filter((n) => n.status === 'failed').length,
     unassigned_complaints: filtered.filter(
@@ -291,7 +304,7 @@ ownerRouter.get('/products/:pid', staffRole, (req, res) => {
   res.json(p);
 });
 
-ownerRouter.put('/products/:pid', ownerOnly, (req, res) => {
+ownerRouter.put('/products/:pid', ownerOnly, (req: AuthRequest, res) => {
   const p = db.products.find((x) => x.id === Number(req.params.pid));
   if (!p) {
     res.status(404).json({ detail: 'Product not found' });
@@ -310,15 +323,25 @@ ownerRouter.put('/products/:pid', ownerOnly, (req, res) => {
     }
     p.code = nextCode;
   }
+  if ('name' in b && b.name !== undefined) {
+    const nextName = String(b.name).trim();
+    if (!nextName) {
+      res.status(400).json({ detail: 'Product name is required' });
+      return;
+    }
+    p.name = nextName;
+  }
   for (const k of [
-    'name',
     'default_warranty_months',
     'motor_warranty_months',
     'electrical_warranty_months',
-    'active',
   ] as const) {
-    if (k in b) (p as any)[k] = b[k];
+    if (k in b && b[k] !== undefined && b[k] !== null && b[k] !== '') {
+      (p as any)[k] = Number(b[k]);
+    }
   }
+  if ('active' in b) p.active = Boolean(b.active);
+  logActivity(req.user!.name, req.user!.role, `Product updated: ${p.code} — ${p.name}`, 'product', p.id);
   res.json(p);
 });
 
@@ -357,15 +380,49 @@ ownerRouter.post('/ranges', ownerOnly, (req: AuthRequest, res, next) => {
   }
 });
 
-ownerRouter.put('/ranges/:rid', ownerOnly, (req, res) => {
+ownerRouter.put('/ranges/:rid', ownerOnly, (req: AuthRequest, res) => {
   const r = db.ranges.find((x) => x.id === Number(req.params.rid));
   if (!r) {
     res.status(404).json({ detail: 'Range not found' });
     return;
   }
   const b = req.body || {};
-  if ('name' in b && b.name) r.name = String(b.name).trim();
+  if ('product_id' in b && b.product_id !== undefined) {
+    const nextPid = Number(b.product_id);
+    if (!db.products.some((p) => p.id === nextPid)) {
+      res.status(404).json({ detail: 'Product not found' });
+      return;
+    }
+    r.product_id = nextPid;
+  }
+  if ('code' in b && b.code !== undefined) {
+    const nextCode = String(b.code).trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(nextCode)) {
+      res.status(400).json({ detail: 'Range/Series code must be exactly 2 uppercase letters' });
+      return;
+    }
+    if (db.ranges.some((x) => x.id !== r.id && x.product_id === r.product_id && x.code.toUpperCase() === nextCode)) {
+      res.status(409).json({ detail: `Range code ${nextCode} already exists for this product` });
+      return;
+    }
+    r.code = nextCode;
+    for (const m of db.models) {
+      if (m.range_id === r.id) {
+        m.series = nextCode;
+        m.product_id = r.product_id;
+      }
+    }
+  }
+  if ('name' in b && b.name !== undefined) {
+    const nextName = String(b.name).trim();
+    if (!nextName) {
+      res.status(400).json({ detail: 'Range name is required' });
+      return;
+    }
+    r.name = nextName;
+  }
   if ('active' in b) r.active = Boolean(b.active);
+  logActivity(req.user!.name, req.user!.role, `Range updated: ${r.code} — ${r.name}`, 'range', r.id);
   res.json(r);
 });
 
@@ -431,28 +488,77 @@ ownerRouter.get('/models/:mid', staffRole, (req, res) => {
   res.json(m);
 });
 
-ownerRouter.put('/models/:mid', ownerOnly, (req, res) => {
+ownerRouter.put('/models/:mid', ownerOnly, (req: AuthRequest, res) => {
   const m = db.models.find((x) => x.id === Number(req.params.mid));
   if (!m) {
     res.status(404).json({ detail: 'Model not found' });
     return;
   }
   const b = req.body || {};
+  if ('product_id' in b && b.product_id !== undefined) {
+    const pid = Number(b.product_id);
+    if (!db.products.some((p) => p.id === pid)) {
+      res.status(404).json({ detail: 'Product not found' });
+      return;
+    }
+    m.product_id = pid;
+  }
+  if ('range_id' in b && b.range_id !== undefined && b.range_id !== null && b.range_id !== '') {
+    const rid = Number(b.range_id);
+    const rng = db.ranges.find((r) => r.id === rid);
+    if (!rng) {
+      res.status(404).json({ detail: 'Range not found' });
+      return;
+    }
+    m.range_id = rng.id;
+    m.product_id = rng.product_id;
+    m.series = rng.code;
+  } else if ('series' in b && b.series !== undefined) {
+    m.series = String(b.series).trim().toUpperCase();
+  }
+  if ('code' in b && b.code !== undefined) {
+    const nextCode = String(b.code).trim().toUpperCase();
+    if (!/^[A-Z0-9]{2,12}$/.test(nextCode)) {
+      res.status(400).json({ detail: 'Model code must be 2-12 uppercase letters/digits' });
+      return;
+    }
+    if (db.models.some((x) => x.id !== m.id && x.code.toUpperCase() === nextCode)) {
+      res.status(409).json({ detail: `Model code ${nextCode} already exists` });
+      return;
+    }
+    m.code = nextCode;
+  }
+  if ('name' in b && b.name !== undefined) {
+    const nextName = String(b.name).trim();
+    if (!nextName) {
+      res.status(400).json({ detail: 'Model name is required' });
+      return;
+    }
+    m.name = nextName;
+  }
+  if ('size' in b) m.size = b.size ? String(b.size).trim() : null;
+  if ('colour' in b) m.colour = b.colour ? String(b.colour).trim() : null;
   for (const k of [
-    'product_id',
-    'range_id',
-    'code',
-    'name',
-    'series',
-    'size',
-    'colour',
     'warranty_months',
     'motor_warranty_months',
     'electrical_warranty_months',
-    'active',
   ] as const) {
-    if (k in b) (m as any)[k] = b[k];
+    if (k in b && b[k] !== undefined) {
+      if (b[k] === null || b[k] === '') {
+        (m as any)[k] = null;
+      } else {
+        const num = Number(b[k]);
+        if (!Number.isFinite(num) || num <= 0) {
+          res.status(400).json({ detail: `${k} must be a positive number of months` });
+          return;
+        }
+        (m as any)[k] = num;
+      }
+    }
   }
+  if ('active' in b) m.active = Boolean(b.active);
+  logActivity(req.user!.name, req.user!.role, `Model updated: ${m.code} — ${m.name}`, 'model', m.id);
+  scheduleSupabaseSync();
   res.json(m);
 });
 
@@ -484,16 +590,24 @@ ownerRouter.post('/problems', ownerOnly, (req, res) => {
   res.json(p);
 });
 
-ownerRouter.put('/problems/:pid', ownerOnly, (req, res) => {
+ownerRouter.put('/problems/:pid', ownerOnly, (req: AuthRequest, res) => {
   const p = db.problems.find((x) => x.id === Number(req.params.pid));
   if (!p) {
     res.status(404).json({ detail: 'Problem not found' });
     return;
   }
   const b = req.body || {};
-  if ('label' in b && b.label !== undefined) p.label = String(b.label).trim();
+  if ('label' in b && b.label !== undefined) {
+    const lbl = String(b.label).trim();
+    if (!lbl) {
+      res.status(400).json({ detail: 'Problem label is required' });
+      return;
+    }
+    p.label = lbl;
+  }
   if ('product_id' in b && b.product_id !== undefined) p.product_id = Number(b.product_id);
   if ('active' in b && b.active !== undefined) p.active = Boolean(b.active);
+  logActivity(req.user!.name, req.user!.role, `Problem updated: ${p.label}`, 'problem', p.id);
   res.json(p);
 });
 
@@ -535,6 +649,7 @@ ownerRouter.get('/inventory/overview', ownerOnly, (req, res) => {
       parts_count: db.parts.filter((pt) => pt.model_id === m.id).length,
       batches_count: db.serialBatches.filter((b) => b.model_id === m.id).length,
       finished_good_qty: finStock.good_qty,
+      finished_defective_qty: finStock.defective_qty || 0,
       finished_sold_qty: finStock.sold_qty,
     };
   });
@@ -608,6 +723,107 @@ ownerRouter.post('/inventory/models/:mid/parts', ownerOnly, (req: AuthRequest, r
   } catch (err) {
     next(err);
   }
+});
+
+ownerRouter.put('/inventory/parts/:pid', ownerOnly, (req: AuthRequest, res) => {
+  const part = db.parts.find((p) => p.id === Number(req.params.pid));
+  if (!part) {
+    res.status(404).json({ detail: 'Spare part not found' });
+    return;
+  }
+  const b = req.body || {};
+  if ('name' in b && b.name !== undefined) {
+    const nextName = String(b.name).trim();
+    if (!nextName) {
+      res.status(400).json({ detail: 'Spare part name is required' });
+      return;
+    }
+    part.name = nextName;
+  }
+  if ('code' in b && b.code !== undefined) {
+    const nextCode = String(b.code).trim().toUpperCase();
+    if (!nextCode) {
+      res.status(400).json({ detail: 'Spare part code is required' });
+      return;
+    }
+    if (db.parts.some((x) => x.id !== part.id && x.code.toUpperCase() === nextCode)) {
+      res.status(409).json({ detail: `Spare part code ${nextCode} already exists` });
+      return;
+    }
+    part.code = nextCode;
+  }
+  if ('model_id' in b && b.model_id !== undefined) {
+    if (b.model_id === null || b.model_id === '') {
+      part.model_id = null;
+    } else {
+      const mid = Number(b.model_id);
+      if (!db.models.some((m) => m.id === mid)) {
+        res.status(404).json({ detail: 'Model not found' });
+        return;
+      }
+      part.model_id = mid;
+    }
+  }
+  if ('unit' in b && b.unit !== undefined) {
+    part.unit = String(b.unit).trim() || 'pcs';
+  }
+  const wh = getWarehouseStock(part.id);
+  const prevGood = wh.good_qty;
+  const prevDef = wh.defective_qty;
+  if ('warehouse_good' in b && b.warehouse_good !== undefined && b.warehouse_good !== '') {
+    const g = Number(b.warehouse_good);
+    if (!Number.isInteger(g) || g < 0) {
+      res.status(400).json({ detail: 'warehouse_good must be a non-negative whole number' });
+      return;
+    }
+    wh.good_qty = g;
+  }
+  if ('warehouse_defective' in b && b.warehouse_defective !== undefined && b.warehouse_defective !== '') {
+    const d = Number(b.warehouse_defective);
+    if (!Number.isInteger(d) || d < 0) {
+      res.status(400).json({ detail: 'warehouse_defective must be a non-negative whole number' });
+      return;
+    }
+    wh.defective_qty = d;
+  }
+  if (wh.good_qty !== prevGood) {
+    recordStockLedger({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      warehouse: 'owner_good',
+      stock_condition: 'good',
+      qty_change: wh.good_qty - prevGood,
+      voucher_type: 'manual_warehouse_adjustment',
+      voucher_id: part.id,
+      voucher_no: part.code,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+      notes: `Manual warehouse good count update (${prevGood} -> ${wh.good_qty})`,
+    });
+  }
+  if (wh.defective_qty !== prevDef) {
+    recordStockLedger({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      warehouse: 'owner_defective',
+      stock_condition: 'defective',
+      qty_change: wh.defective_qty - prevDef,
+      voucher_type: 'manual_warehouse_adjustment',
+      voucher_id: part.id,
+      voucher_no: part.code,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+      notes: `Manual warehouse defective count update (${prevDef} -> ${wh.defective_qty})`,
+    });
+  }
+  logActivity(req.user!.name, req.user!.role, `Spare part updated: ${part.code} — ${part.name}`, 'part', part.id);
+  res.json({
+    ...part,
+    warehouse_good: wh.good_qty,
+    warehouse_defective: wh.defective_qty,
+  });
 });
 
 ownerRouter.post('/inventory/parts/:pid/restock', ownerOnly, (req: AuthRequest, res, next) => {
@@ -1200,6 +1416,7 @@ ownerRouter.put('/centres/:cid', ownerOnly, (req: AuthRequest, res) => {
   for (const k of [
     'name',
     'city',
+    'taluka',
     'district',
     'state',
     'pin_code',
@@ -1221,6 +1438,29 @@ ownerRouter.put('/centres/:cid', ownerOnly, (req: AuthRequest, res) => {
       actorName: req.user!.name,
       actorRole: req.user!.role,
     });
+    if (!c.active) {
+      for (const comp of db.complaints) {
+        if (
+          comp.centre_id === c.id &&
+          (comp.status === 'centre_assigned' ||
+            comp.status === 'technician_assigned' ||
+            comp.status === 'in_progress' ||
+            comp.status === 'reopened')
+        ) {
+          comp.centre_id = null;
+          comp.technician_id = null;
+          comp.status = 'registered';
+          db.complaintEvents.push({
+            id: nextId('complaint_events'),
+            complaint_id: comp.id,
+            step: 'Registered',
+            note: `Service centre ${c.name} deactivated — returned to Unassigned Queue`,
+            actor_name: req.user!.name,
+            created_at: nowIso(),
+          });
+        }
+      }
+    }
   }
   logActivity(req.user!.name, req.user!.role, `Updated service centre ${c.name}`, 'centre', c.id);
   res.json(c);
@@ -1383,6 +1623,7 @@ ownerRouter.put('/dealers/:did', ownerOnly, (req, res) => {
     'name',
     'mobile',
     'shop_name',
+    'taluka',
     'district',
     'city',
     'state',
@@ -1391,6 +1632,7 @@ ownerRouter.put('/dealers/:did', ownerOnly, (req, res) => {
   ] as const) {
     if (k in b) (d as any)[k] = b[k];
   }
+  scheduleSupabaseSync();
   res.json(d);
 });
 
@@ -1469,6 +1711,20 @@ ownerRouter.post('/warranties/:wid/verify', ownerOnly, (req: AuthRequest, res) =
   );
   scheduleSupabaseSync();
   res.json(enrichWarranty(w));
+});
+
+ownerRouter.put('/warranties/:wid', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const updated = updateWarrantyRegistration(
+      Number(req.params.wid),
+      req.body || {},
+      req.user!.name,
+      req.user!.role
+    );
+    res.json(enrichWarranty(updated));
+  } catch (err) {
+    next(err);
+  }
 });
 
 ownerRouter.post('/warranties/:wid/transfer', ownerOnly, (req: AuthRequest, res) => {
@@ -1732,17 +1988,37 @@ ownerRouter.post('/complaints/:cid/start', staffPlusTech, (req: AuthRequest, res
 });
 
 ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res) => {
-  const err = requireReason(req.body?.reason);
-  if (err) {
-    res.status(400).json({ detail: err });
-    return;
-  }
+  const reasonText =
+    typeof req.body?.reason === 'string' && req.body.reason.trim()
+      ? req.body.reason.trim()
+      : 'Assigned by Owner';
   const c = db.complaints.find((x) => x.id === Number(req.params.cid));
   if (!c) {
     res.status(404).json({ detail: 'Complaint not found' });
     return;
   }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}. Reassignment is disabled.` });
+    return;
+  }
   const old = c.centre_id;
+  if (old === null && req.body?.centre_id !== undefined && req.body?.centre_id !== null && req.body?.centre_id !== '') {
+    const hasTargetTimeUpdated =
+      Boolean(c.target_time_updated) ||
+      db.complaintEvents.some((ev) => ev.complaint_id === c.id && ev.step === 'SLA Updated') ||
+      db.activityLog.some(
+        (l) =>
+          l.related_type === 'complaint' &&
+          l.related_id === c.id &&
+          (l.action.startsWith('Updated target time') || l.action.startsWith('Updated SLA'))
+      );
+    if (!hasTargetTimeUpdated && !req.body?.distance_band) {
+      res.status(409).json({
+        detail: 'Save Target Time & Fee first before assigning an unmapped complaint to a Service Centre.',
+      });
+      return;
+    }
+  }
   if (req.body?.centre_id !== undefined && req.body?.centre_id !== null && req.body?.centre_id !== '') {
     const nextCid = Number(req.body.centre_id);
     const centre = db.centres.find((ce) => ce.id === nextCid);
@@ -1750,9 +2026,19 @@ ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res)
       res.status(404).json({ detail: 'Target service centre not found' });
       return;
     }
+    if (old !== null && old === nextCid && c.status !== 'registered') {
+      res.json(enrichComplaint(c));
+      return;
+    }
     c.centre_id = nextCid;
-    if (old !== nextCid) c.technician_id = null;
-    if (c.status === 'registered') c.status = 'centre_assigned';
+    if (old !== nextCid) {
+      c.technician_id = null;
+      if (c.status !== 'closed' && c.status !== 'cancelled') {
+        c.status = 'centre_assigned';
+      }
+    } else if (c.status === 'registered') {
+      c.status = 'centre_assigned';
+    }
     if (req.body?.distance_band) {
       c.distance_band = req.body.distance_band;
       c.sla_hours = slaHoursForBand(c.distance_band);
@@ -1770,7 +2056,7 @@ ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res)
     id: nextId('complaint_events'),
     complaint_id: c.id,
     step: 'Centre Assigned',
-    note: `Reassigned to ${db.centres.find((ce) => ce.id === c.centre_id)?.name || c.centre_id} (reason: ${req.body.reason})`,
+    note: `Assigned to ${db.centres.find((ce) => ce.id === c.centre_id)?.name || c.centre_id}${req.body?.reason && String(req.body.reason).trim() ? ` (${reasonText})` : ''}`,
     actor_name: req.user!.name,
     created_at: nowIso(),
   });
@@ -1792,6 +2078,10 @@ ownerRouter.post('/complaints/:cid/sla', ownerOnly, (req: AuthRequest, res) => {
     res.status(404).json({ detail: 'Complaint not found' });
     return;
   }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+    return;
+  }
   const b = req.body || {};
   const allowedBands = new Set(['local', 'outside', 'far']);
   const nextBand = b.distance_band ? String(b.distance_band).trim().toLowerCase() : c.distance_band || 'local';
@@ -1809,23 +2099,16 @@ ownerRouter.post('/complaints/:cid/sla', ownerOnly, (req: AuthRequest, res) => {
   const oldHours = c.sla_hours ?? slaHoursForBand(oldBand);
   c.distance_band = nextBand;
   c.sla_hours = nextHours;
+  c.target_time_updated = true;
   const createdMs = new Date(c.created_at).getTime() || Date.now();
   c.sla_deadline = new Date(createdMs + nextHours * 3600 * 1000).toISOString();
   recomputePendingPaymentForComplaint(c);
 
   const noteText = b.note ? ` — ${String(b.note).trim()}` : '';
-  db.complaintEvents.push({
-    id: nextId('complaint_events'),
-    complaint_id: c.id,
-    step: 'SLA Updated',
-    note: `SLA updated to ${nextHours}h (${nextBand}, Rs.${nextBand === 'local' ? 180 : 300})${noteText}`,
-    actor_name: req.user!.name,
-    created_at: nowIso(),
-  });
   logActivity(
     req.user!.name,
     req.user!.role,
-    `Updated SLA on ${c.complaint_no} to ${nextHours}h (${nextBand})`,
+    `Updated target time & fee on ${c.complaint_no} to ${nextHours}h (${nextBand})${noteText}`,
     'complaint',
     c.id,
     `${oldBand}/${oldHours}h`,
@@ -1897,6 +2180,10 @@ ownerRouter.post('/complaints/:cid/delay-reason', staffRole, (req: AuthRequest, 
     res.status(404).json({ detail: 'Complaint not found' });
     return;
   }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+    return;
+  }
   if (req.user!.role === 'centre_admin') {
     const cerr = assertCentreAccess(req.user!, c.centre_id);
     if (cerr) {
@@ -1932,6 +2219,10 @@ ownerRouter.post(
         res.status(404).json({ detail: 'Complaint not found' });
         return;
       }
+      if (c.status === 'closed' || c.status === 'cancelled') {
+        res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+        return;
+      }
       if (req.user!.role === 'centre_admin' || req.user!.role === 'technician') {
         const err = assertComplaintAccess(req.user!, c);
         if (err) {
@@ -1959,6 +2250,10 @@ ownerRouter.post('/complaints/:cid/happy-code/reset', ownerOnly, (req: AuthReque
     res.status(404).json({ detail: 'Complaint not found' });
     return;
   }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+    return;
+  }
   const nextCode = generateHappyCodeFor(c);
   notifyCustomer(
     c,
@@ -1984,6 +2279,10 @@ ownerRouter.post('/complaints/:cid/happy-code/override', ownerOnly, (req: AuthRe
   const c = db.complaints.find((x) => x.id === Number(req.params.cid));
   if (!c) {
     res.status(404).json({ detail: 'Complaint not found' });
+    return;
+  }
+  if (c.status === 'closed' || c.status === 'cancelled') {
+    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
     return;
   }
   c.status = 'closed';
@@ -2060,11 +2359,18 @@ ownerRouter.post('/replacements/:rid/approve', ownerOnly, (req: AuthRequest, res
     series: oldSerial.series,
     mfg_date: todayIso(),
     quantity: 1,
+    seq_start: null as number | null,
+    seq_end: null as number | null,
     created_by: req.user!.name,
     created_at: nowIso(),
   };
   db.serialBatches.push(batch);
   const newNo = nextSerial(model, oldSerial.series, todayIso());
+  const seqTail = Number(String(newNo).slice(-6));
+  if (Number.isFinite(seqTail) && seqTail > 0) {
+    batch.seq_start = seqTail;
+    batch.seq_end = seqTail;
+  }
   const newSerial = {
     id: nextId('serials'),
     serial_no: newNo,
@@ -2073,12 +2379,48 @@ ownerRouter.post('/replacements/:rid/approve', ownerOnly, (req: AuthRequest, res
     batch_id: batch.id,
     mfg_date: todayIso(),
     status: 'registered' as const,
+    inspection_status: 'accepted' as const,
     cancel_reason: null,
     created_at: nowIso(),
   };
   db.serials.push(newSerial);
   oldSerial.status = 'cancelled';
   oldSerial.cancel_reason = `Unit replaced by ${newNo}`;
+  recordWarehouseTransfer({
+    item_type: 'finished_product',
+    model_id: model.id,
+    batch_id: batch.id,
+    serial_no: newNo,
+    from_warehouse: 'owner_good',
+    from_condition: 'good',
+    to_warehouse: 'customer_sold',
+    to_condition: 'good',
+    qty: 1,
+    voucher_type: 'warranty_replacement_issue',
+    voucher_id: r.id,
+    voucher_no: `REP-${r.id}`,
+    complaint_id: r.complaint_id,
+    actor_name: req.user!.name,
+    actor_role: req.user!.role,
+    notes: `Replacement serial ${newNo} issued for cancelled ${oldSerial.serial_no}`,
+  });
+  recordWarehouseTransfer({
+    item_type: 'finished_product',
+    model_id: model.id,
+    serial_no: oldSerial.serial_no,
+    from_warehouse: 'customer_sold',
+    from_condition: 'defective',
+    to_warehouse: 'owner_defective',
+    to_condition: 'defective',
+    qty: 1,
+    voucher_type: 'warranty_replacement_return',
+    voucher_id: r.id,
+    voucher_no: `REP-${r.id}`,
+    complaint_id: r.complaint_id,
+    actor_name: req.user!.name,
+    actor_role: req.user!.role,
+    notes: `Defective unit ${oldSerial.serial_no} superseded by ${newNo}`,
+  });
   if (oldWarranty) {
     oldWarranty.status = 'transferred';
     oldWarranty.transfer_reason = `Superseded by replacement serial ${newNo}`;
@@ -2112,17 +2454,29 @@ ownerRouter.post('/replacements/:rid/approve', ownerOnly, (req: AuthRequest, res
   r.decided_by = req.user!.name;
   const comp = db.complaints.find((c) => c.id === r.complaint_id);
   if (comp) {
+    comp.replacement_decision = 'needed';
+    if (['registered', 'centre_assigned', 'technician_assigned'].includes(comp.status)) {
+      comp.status = 'in_progress';
+      db.complaintEvents.push({
+        id: nextId('complaint_events'),
+        complaint_id: comp.id,
+        step: 'In Progress',
+        note: 'Unit replacement approved — repair workflow active',
+        actor_name: req.user!.name,
+        created_at: nowIso(),
+      });
+    }
     db.complaintEvents.push({
       id: nextId('complaint_events'),
       complaint_id: comp.id,
-      step: 'Replacement Issued',
-      note: `Unit replacement approved by ${req.user!.name} — new serial ${newNo} issued`,
+      step: 'Replacement Approved',
+      note: `Unit replacement approved by ${req.user!.name} — new serial ${newNo} assigned`,
       actor_name: req.user!.name,
       created_at: nowIso(),
     });
     notifyCustomer(
       comp,
-      'Replacement Issued',
+      'Replacement Approved',
       `Your unit replacement for ${comp.complaint_no} is approved. New serial: ${newNo}.`
     );
   }
