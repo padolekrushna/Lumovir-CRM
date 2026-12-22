@@ -995,7 +995,10 @@ td .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
   gap: 10px;
 }
 .inv-line-grid .field { margin-bottom: 0; grid-column: span 3; }
+.inv-line-grid .field.span-4 { grid-column: span 4; }
 .inv-line-grid .field.span-6 { grid-column: span 6; }
+.inv-line-grid .field.span-9 { grid-column: span 9; }
+.inv-line-grid .field.span-12 { grid-column: span 12; }
 .inv-line-grid .field.span-2 { grid-column: span 2; }
 .inv-totals-box {
   background: #F8FAFC;
@@ -1011,8 +1014,20 @@ td .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .inv-totals-box .tot-item .tot-val { font-size: 17px; font-weight: 800; color: var(--navy-ink); font-variant-numeric: tabular-nums; margin-top: 2px; }
 @media (max-width: 700px) {
   .inv-line-grid, .inv-totals-box { grid-template-columns: 1fr; }
-  .inv-line-grid .field, .inv-line-grid .field.span-6, .inv-line-grid .field.span-2 { grid-column: span 1; }
+  .inv-line-grid .field, .inv-line-grid .field.span-4, .inv-line-grid .field.span-6, .inv-line-grid .field.span-9, .inv-line-grid .field.span-12, .inv-line-grid .field.span-2 { grid-column: span 1; }
 }
+.stat-grid.sp-kpi-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.stat-grid.sp-kpi-grid-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.stat-grid.sp-kpi-grid-5 .stat { padding: 12px 14px; }
+@media (max-width: 1024px) {
+  .stat-grid.sp-kpi-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat-grid.sp-kpi-grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .stat-grid.sp-kpi-grid-3, .stat-grid.sp-kpi-grid-5 { grid-template-columns: 1fr; }
+}
+.sp-doc-table th, .sp-doc-table td { padding: 8px 6px; font-size: 12px; }
+.sp-doc-table .badge { font-size: 10.5px; padding: 2px 6px; }
 
 /* ---------- Plain-English Flow Guides ---------- */
 .flow-guide {

@@ -3382,6 +3382,7 @@ export function enrichPurchaseInvoice(pi: PurchaseInvoice) {
     .filter((it) => it.purchase_id === pi.id)
     .map((it) => ({
       ...it,
+      stock_condition: it.stock_condition === 'defective' ? ('defective' as const) : ('good' as const),
       ...enrichItemMetadata(it),
     }));
   const payments = db.purchasePayments
@@ -3427,6 +3428,7 @@ export function enrichSalesInvoice(si: SalesInvoice) {
             : null;
       return {
         ...it,
+        stock_condition: it.stock_condition === 'defective' ? ('defective' as const) : ('good' as const),
         ...enrichItemMetadata(it),
         serial_range_summary: serialSummary,
       };
@@ -3494,6 +3496,7 @@ export interface PurchaseLineInput {
   gst_percent?: number;
   generate_serial_batch?: boolean;
   mfg_date?: string | null;
+  stock_condition?: 'good' | 'defective';
 }
 
 export function createPurchaseInvoice(
@@ -3540,6 +3543,7 @@ export function createPurchaseInvoice(
     line_total: number;
     generate_serial_batch: boolean;
     mfg_date: string;
+    stock_condition: 'good' | 'defective';
   }> = [];
 
   for (let i = 0; i < params.items.length; i++) {
@@ -3599,6 +3603,7 @@ export function createPurchaseInvoice(
       line_total: lineTotal,
       generate_serial_batch: Boolean(raw.generate_serial_batch),
       mfg_date: cleanDateStr(raw.mfg_date) || billDate,
+      stock_condition: normStockCondition(raw.stock_condition, 'good'),
     });
   }
 
@@ -3636,18 +3641,22 @@ export function createPurchaseInvoice(
 
   for (const line of prepared) {
     let batchId: number | null = null;
+    const isDef = line.stock_condition === 'defective';
+    const targetWh = isDef ? 'owner_defective' : 'owner_good';
+    const targetCond = isDef ? 'defective' : 'good';
     if (line.item_type === 'part' && line.part_id) {
       const wh = getWarehouseStock(line.part_id);
-      wh.good_qty += line.qty;
+      if (isDef) wh.defective_qty += line.qty;
+      else wh.good_qty += line.qty;
       recordWarehouseTransfer({
         posting_date: billDate,
         item_type: 'part',
         part_id: line.part_id,
         model_id: line.model_id,
         from_warehouse: 'vendor_external',
-        from_condition: 'good',
-        to_warehouse: 'owner_good',
-        to_condition: 'good',
+        from_condition: targetCond,
+        to_warehouse: targetWh,
+        to_condition: targetCond,
         qty: line.qty,
         valuation_rate: line.rate,
         voucher_type: 'purchase_invoice',
@@ -3655,27 +3664,28 @@ export function createPurchaseInvoice(
         voucher_no: purchaseNo,
         actor_name: actorName,
         actor_role: actorRole,
-        notes: `Purchase Bill ${purchaseNo} from ${vendor.name}`,
+        notes: `Purchase Bill ${purchaseNo} (${isDef ? 'Defective' : 'Good'}) from ${vendor.name}`,
       });
       db.warehousePurchases.push({
         id: nextId('warehouse_purchases'),
         part_id: line.part_id,
-        qty_good: line.qty,
-        qty_defective: 0,
+        qty_good: isDef ? 0 : line.qty,
+        qty_defective: isDef ? line.qty : 0,
         entered_by: `${actorName} (${purchaseNo})`,
         created_at: nowIso(),
       });
     } else if (line.item_type === 'finished_product' && line.model_id) {
       const fs = getFinishedStock(line.model_id);
-      fs.good_qty += line.qty;
+      if (isDef) fs.defective_qty = (fs.defective_qty || 0) + line.qty;
+      else fs.good_qty += line.qty;
       recordWarehouseTransfer({
         posting_date: billDate,
         item_type: 'finished_product',
         model_id: line.model_id,
         from_warehouse: 'vendor_external',
-        from_condition: 'good',
-        to_warehouse: 'owner_good',
-        to_condition: 'good',
+        from_condition: targetCond,
+        to_warehouse: targetWh,
+        to_condition: targetCond,
         qty: line.qty,
         valuation_rate: line.rate,
         voucher_type: 'purchase_invoice',
@@ -3683,7 +3693,7 @@ export function createPurchaseInvoice(
         voucher_no: purchaseNo,
         actor_name: actorName,
         actor_role: actorRole,
-        notes: `Purchase Bill ${purchaseNo} from ${vendor.name}`,
+        notes: `Purchase Bill ${purchaseNo} (${isDef ? 'Defective' : 'Good'}) from ${vendor.name}`,
       });
       if (line.generate_serial_batch) {
         const gen = generateSerialBatchAtomic(
@@ -3699,6 +3709,7 @@ export function createPurchaseInvoice(
         for (const s of db.serials) {
           if (s.batch_id === gen.batch.id) {
             s.purchase_invoice_id = invoice.id;
+            if (isDef) s.inspection_status = 'rejected';
           }
         }
         generatedBatches.push({ batch_no: gen.batch.batch_no, serial_count: gen.serials.length });
@@ -3720,6 +3731,7 @@ export function createPurchaseInvoice(
       gst_amount: line.gst_amount,
       line_total: line.line_total,
       batch_id: batchId,
+      stock_condition: line.stock_condition,
     });
   }
 
@@ -3809,6 +3821,7 @@ export function updatePurchaseInvoice(
     line_total: number;
     generate_serial_batch: boolean;
     mfg_date: string;
+    stock_condition: 'good' | 'defective';
   }> = [];
 
   for (let i = 0; i < params.items.length; i++) {
@@ -3873,6 +3886,7 @@ export function updatePurchaseInvoice(
       line_total: lineTotal,
       generate_serial_batch: Boolean(raw.generate_serial_batch),
       mfg_date: cleanDateStr(raw.mfg_date) || billDate,
+      stock_condition: normStockCondition(raw.stock_condition, 'good'),
     });
   }
 
@@ -3896,44 +3910,57 @@ export function updatePurchaseInvoice(
 
   const oldItems = db.purchaseItems.filter((it) => it.purchase_id === invoice.id);
 
-  // Net stock validation before mutating
-  const oldPartQty = new Map<number, number>();
-  const newPartQty = new Map<number, number>();
-  const oldModelQty = new Map<number, number>();
-  const newModelQty = new Map<number, number>();
+  // Net stock validation before mutating (keyed by item + stock_condition)
+  const oldPartQty = new Map<string, number>();
+  const newPartQty = new Map<string, number>();
+  const oldModelQty = new Map<string, number>();
+  const newModelQty = new Map<string, number>();
   for (const oi of oldItems) {
+    const cond = normStockCondition(oi.stock_condition, 'good');
     if (oi.item_type === 'part' && oi.part_id) {
-      oldPartQty.set(oi.part_id, (oldPartQty.get(oi.part_id) || 0) + oi.qty);
+      const k = `${oi.part_id}|${cond}`;
+      oldPartQty.set(k, (oldPartQty.get(k) || 0) + oi.qty);
     } else if (oi.item_type === 'finished_product' && oi.model_id) {
-      oldModelQty.set(oi.model_id, (oldModelQty.get(oi.model_id) || 0) + oi.qty);
+      const k = `${oi.model_id}|${cond}`;
+      oldModelQty.set(k, (oldModelQty.get(k) || 0) + oi.qty);
     }
   }
   for (const ni of prepared) {
     if (ni.item_type === 'part' && ni.part_id) {
-      newPartQty.set(ni.part_id, (newPartQty.get(ni.part_id) || 0) + ni.qty);
+      const k = `${ni.part_id}|${ni.stock_condition}`;
+      newPartQty.set(k, (newPartQty.get(k) || 0) + ni.qty);
     } else if (ni.item_type === 'finished_product' && ni.model_id) {
-      newModelQty.set(ni.model_id, (newModelQty.get(ni.model_id) || 0) + ni.qty);
+      const k = `${ni.model_id}|${ni.stock_condition}`;
+      newModelQty.set(k, (newModelQty.get(k) || 0) + ni.qty);
     }
   }
-  for (const [partId, oldQ] of oldPartQty.entries()) {
-    const newQ = newPartQty.get(partId) || 0;
+  for (const [key, oldQ] of oldPartQty.entries()) {
+    const [pidStr, cond] = key.split('|');
+    const partId = Number(pidStr);
+    const isDef = cond === 'defective';
+    const newQ = newPartQty.get(key) || 0;
     const wh = getWarehouseStock(partId);
-    if (wh.good_qty - oldQ + newQ < 0) {
+    const curAvail = isDef ? wh.defective_qty : wh.good_qty;
+    if (curAvail - oldQ + newQ < 0) {
       const partName = db.parts.find((p) => p.id === partId)?.name || `Part #${partId}`;
       throw new HttpError(
         409,
-        `Cannot reduce quantity of ${partName}: ${oldQ - newQ} units already consumed/dispatched from Warehouse Good stock (${wh.good_qty} available).`
+        `Cannot reduce quantity of ${partName}: ${oldQ - newQ} units already consumed/dispatched from Warehouse ${isDef ? 'Defective' : 'Good'} stock (${curAvail} available).`
       );
     }
   }
-  for (const [modelId, oldQ] of oldModelQty.entries()) {
-    const newQ = newModelQty.get(modelId) || 0;
+  for (const [key, oldQ] of oldModelQty.entries()) {
+    const [midStr, cond] = key.split('|');
+    const modelId = Number(midStr);
+    const isDef = cond === 'defective';
+    const newQ = newModelQty.get(key) || 0;
     const fs = getFinishedStock(modelId);
-    if (fs.good_qty - oldQ + newQ < 0) {
+    const curAvail = isDef ? fs.defective_qty || 0 : fs.good_qty;
+    if (curAvail - oldQ + newQ < 0) {
       const modelName = db.models.find((m) => m.id === modelId)?.name || `Model #${modelId}`;
       throw new HttpError(
         409,
-        `Cannot reduce finished units of ${modelName}: ${oldQ - newQ} units already sold/dispatched.`
+        `Cannot reduce ${isDef ? 'defective ' : ''}finished units of ${modelName}: ${oldQ - newQ} units already sold/dispatched.`
       );
     }
   }
@@ -3949,7 +3976,8 @@ export function updatePurchaseInvoice(
           oi.batch_id &&
           !reusableBatchIds.has(oi.batch_id) &&
           oi.model_id === ni.model_id &&
-          oi.qty === ni.qty
+          oi.qty === ni.qty &&
+          normStockCondition(oi.stock_condition, 'good') === ni.stock_condition
       );
       if (match && match.batch_id) {
         reusableBatchIds.add(match.batch_id);
@@ -3978,18 +4006,22 @@ export function updatePurchaseInvoice(
 
   // Commit reversals cleanly (with append-only reversal SLEs)
   for (const oi of oldItems) {
+    const oiCond = normStockCondition(oi.stock_condition, 'good');
+    const isDef = oiCond === 'defective';
+    const fromWh = isDef ? 'owner_defective' : 'owner_good';
     if (oi.item_type === 'part' && oi.part_id) {
       const wh = getWarehouseStock(oi.part_id);
-      wh.good_qty = Math.max(0, wh.good_qty - oi.qty);
+      if (isDef) wh.defective_qty = Math.max(0, wh.defective_qty - oi.qty);
+      else wh.good_qty = Math.max(0, wh.good_qty - oi.qty);
       recordWarehouseTransfer({
         posting_date: billDate,
         item_type: 'part',
         part_id: oi.part_id,
         model_id: oi.model_id,
-        from_warehouse: 'owner_good',
-        from_condition: 'good',
+        from_warehouse: fromWh,
+        from_condition: oiCond,
         to_warehouse: 'vendor_external',
-        to_condition: 'good',
+        to_condition: oiCond,
         qty: oi.qty,
         valuation_rate: oi.rate,
         voucher_type: 'purchase_invoice_edit_reversal',
@@ -3997,20 +4029,21 @@ export function updatePurchaseInvoice(
         voucher_no: invoice.purchase_no,
         actor_name: actorName,
         actor_role: actorRole,
-        notes: `Reversal before editing Purchase Bill ${invoice.purchase_no}`,
+        notes: `Reversal before editing Purchase Bill ${invoice.purchase_no} (${isDef ? 'Defective' : 'Good'})`,
       });
     } else if (oi.item_type === 'finished_product' && oi.model_id) {
       const fs = getFinishedStock(oi.model_id);
-      fs.good_qty = Math.max(0, fs.good_qty - oi.qty);
+      if (isDef) fs.defective_qty = Math.max(0, (fs.defective_qty || 0) - oi.qty);
+      else fs.good_qty = Math.max(0, fs.good_qty - oi.qty);
       recordWarehouseTransfer({
         posting_date: billDate,
         item_type: 'finished_product',
         model_id: oi.model_id,
         batch_id: oi.batch_id,
-        from_warehouse: 'owner_good',
-        from_condition: 'good',
+        from_warehouse: fromWh,
+        from_condition: oiCond,
         to_warehouse: 'vendor_external',
-        to_condition: 'good',
+        to_condition: oiCond,
         qty: oi.qty,
         valuation_rate: oi.rate,
         voucher_type: 'purchase_invoice_edit_reversal',
@@ -4018,7 +4051,7 @@ export function updatePurchaseInvoice(
         voucher_no: invoice.purchase_no,
         actor_name: actorName,
         actor_role: actorRole,
-        notes: `Reversal before editing Purchase Bill ${invoice.purchase_no}`,
+        notes: `Reversal before editing Purchase Bill ${invoice.purchase_no} (${isDef ? 'Defective' : 'Good'})`,
       });
       if (oi.batch_id && !reusableBatchIds.has(oi.batch_id)) {
         db.serials = db.serials.filter((s) => s.batch_id !== oi.batch_id);
@@ -4049,18 +4082,22 @@ export function updatePurchaseInvoice(
 
   prepared.forEach((line, idx) => {
     let batchId: number | null = newLinesReuseBatch.get(idx) ?? null;
+    const isDef = line.stock_condition === 'defective';
+    const targetWh = isDef ? 'owner_defective' : 'owner_good';
+    const targetCond = isDef ? 'defective' : 'good';
     if (line.item_type === 'part' && line.part_id) {
       const wh = getWarehouseStock(line.part_id);
-      wh.good_qty += line.qty;
+      if (isDef) wh.defective_qty += line.qty;
+      else wh.good_qty += line.qty;
       recordWarehouseTransfer({
         posting_date: billDate,
         item_type: 'part',
         part_id: line.part_id,
         model_id: line.model_id,
         from_warehouse: 'vendor_external',
-        from_condition: 'good',
-        to_warehouse: 'owner_good',
-        to_condition: 'good',
+        from_condition: targetCond,
+        to_warehouse: targetWh,
+        to_condition: targetCond,
         qty: line.qty,
         valuation_rate: line.rate,
         voucher_type: 'purchase_invoice_edit_repost',
@@ -4068,28 +4105,29 @@ export function updatePurchaseInvoice(
         voucher_no: invoice.purchase_no,
         actor_name: actorName,
         actor_role: actorRole,
-        notes: `Repost after editing Purchase Bill ${invoice.purchase_no}`,
+        notes: `Repost after editing Purchase Bill ${invoice.purchase_no} (${isDef ? 'Defective' : 'Good'})`,
       });
       db.warehousePurchases.push({
         id: nextId('warehouse_purchases'),
         part_id: line.part_id,
-        qty_good: line.qty,
-        qty_defective: 0,
+        qty_good: isDef ? 0 : line.qty,
+        qty_defective: isDef ? line.qty : 0,
         entered_by: `${actorName} (${invoice.purchase_no})`,
         created_at: nowIso(),
       });
     } else if (line.item_type === 'finished_product' && line.model_id) {
       const fs = getFinishedStock(line.model_id);
-      fs.good_qty += line.qty;
+      if (isDef) fs.defective_qty = (fs.defective_qty || 0) + line.qty;
+      else fs.good_qty += line.qty;
       recordWarehouseTransfer({
         posting_date: billDate,
         item_type: 'finished_product',
         model_id: line.model_id,
         batch_id: batchId,
         from_warehouse: 'vendor_external',
-        from_condition: 'good',
-        to_warehouse: 'owner_good',
-        to_condition: 'good',
+        from_condition: targetCond,
+        to_warehouse: targetWh,
+        to_condition: targetCond,
         qty: line.qty,
         valuation_rate: line.rate,
         voucher_type: 'purchase_invoice_edit_repost',
@@ -4097,7 +4135,7 @@ export function updatePurchaseInvoice(
         voucher_no: invoice.purchase_no,
         actor_name: actorName,
         actor_role: actorRole,
-        notes: `Repost after editing Purchase Bill ${invoice.purchase_no}`,
+        notes: `Repost after editing Purchase Bill ${invoice.purchase_no} (${isDef ? 'Defective' : 'Good'})`,
       });
       if (line.generate_serial_batch && !batchId) {
         const gen = generateSerialBatchAtomic(
@@ -4113,6 +4151,7 @@ export function updatePurchaseInvoice(
         for (const s of db.serials) {
           if (s.batch_id === gen.batch.id) {
             s.purchase_invoice_id = invoice.id;
+            if (isDef) s.inspection_status = 'rejected';
           }
         }
         generatedBatches.push({ batch_no: gen.batch.batch_no, serial_count: gen.serials.length });
@@ -4134,6 +4173,7 @@ export function updatePurchaseInvoice(
       gst_amount: line.gst_amount,
       line_total: line.line_total,
       batch_id: batchId,
+      stock_condition: line.stock_condition,
     });
   });
 
@@ -4212,6 +4252,7 @@ export interface SalesLineInput {
   batch_id?: number | null;
   serial_nos?: string[] | null;
   credit_centre_stock?: boolean;
+  stock_condition?: 'good' | 'defective';
 }
 
 export function createSalesInvoice(
@@ -4265,7 +4306,8 @@ export function createSalesInvoice(
     params.gst_type === 'igst' || params.gst_type === 'none' ? params.gst_type : 'cgst_sgst';
   const invoiceDate = cleanDateStr(params.invoice_date) || todayIso();
 
-  const partDemand = new Map<number, number>();
+  const partDemand = new Map<string, number>();
+  const modelDefDemand = new Map<number, number>();
   const claimedSerialIds = new Set<number>();
 
   const prepared: Array<{
@@ -4283,6 +4325,7 @@ export function createSalesInvoice(
     batch_id: number | null;
     attachedSerials: Serial[];
     credit_centre_stock: boolean;
+    stock_condition: 'good' | 'defective';
   }> = [];
 
   for (let i = 0; i < params.items.length; i++) {
@@ -4290,6 +4333,8 @@ export function createSalesInvoice(
     const rowNo = i + 1;
     const itemType: 'part' | 'finished_product' =
       raw.item_type === 'finished_product' ? 'finished_product' : 'part';
+    const stockCondition = normStockCondition(raw.stock_condition, 'good');
+    const isDef = stockCondition === 'defective';
     const qty = Number(raw.qty);
     const rate = Number(raw.rate);
     const gstPercent = gstType === 'none' ? 0 : raw.gst_percent != null ? Number(raw.gst_percent) : 18;
@@ -4315,18 +4360,32 @@ export function createSalesInvoice(
       const mId = raw.model_id ?? part.model_id;
       model = mId ? db.models.find((m) => m.id === Number(mId)) || null : null;
 
-      const totalNeed = (partDemand.get(part.id) || 0) + qty;
+      const demandKey = `${part.id}|${stockCondition}`;
+      const totalNeed = (partDemand.get(demandKey) || 0) + qty;
       const wh = getWarehouseStock(part.id);
-      if (wh.good_qty < totalNeed) {
+      const avail = isDef ? wh.defective_qty : wh.good_qty;
+      if (avail < totalNeed) {
         throw new HttpError(
           409,
-          `Line ${rowNo}: Insufficient Warehouse Good stock for "${part.name}" (${wh.good_qty} available, ${totalNeed} requested)`
+          `Line ${rowNo}: Insufficient Warehouse ${isDef ? 'Defective' : 'Good'} stock for "${part.name}" (${avail} available, ${totalNeed} requested)`
         );
       }
-      partDemand.set(part.id, totalNeed);
+      partDemand.set(demandKey, totalNeed);
     } else {
       model = db.models.find((m) => m.id === Number(raw.model_id)) || null;
       if (!model) throw new HttpError(404, `Line ${rowNo}: Selected model not found`);
+      if (isDef) {
+        const totalNeed = (modelDefDemand.get(model.id) || 0) + qty;
+        const fs = getFinishedStock(model.id);
+        const avail = fs.defective_qty || 0;
+        if (avail < totalNeed) {
+          throw new HttpError(
+            409,
+            `Line ${rowNo}: Insufficient Warehouse Defective stock for "${model.name}" (${avail} available, ${totalNeed} requested)`
+          );
+        }
+        modelDefDemand.set(model.id, totalNeed);
+      }
 
       const explicitSerials = Array.isArray(raw.serial_nos)
         ? raw.serial_nos.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean)
@@ -4404,6 +4463,7 @@ export function createSalesInvoice(
       attachedSerials,
       credit_centre_stock:
         buyerType === 'centre' && itemType === 'part' && raw.credit_centre_stock !== false,
+      stock_condition: stockCondition,
     });
   }
 
@@ -4450,23 +4510,31 @@ export function createSalesInvoice(
   db.salesInvoices.push(invoice);
 
   for (const line of prepared) {
+    const isDef = line.stock_condition === 'defective';
+    const fromWh = isDef ? 'owner_defective' : 'owner_good';
+    const cond = isDef ? 'defective' : 'good';
     if (line.item_type === 'part' && line.part_id) {
       const wh = getWarehouseStock(line.part_id);
-      wh.good_qty -= line.qty;
+      if (isDef) wh.defective_qty -= line.qty;
+      else wh.good_qty -= line.qty;
       if (line.credit_centre_stock && centre) {
         const cs = getCentreStock(centre.id, line.part_id);
-        cs.good_qty += line.qty;
-        cs.good_received += line.qty;
+        if (isDef) {
+          cs.defective_qty += line.qty;
+        } else {
+          cs.good_qty += line.qty;
+          cs.good_received += line.qty;
+        }
         recordWarehouseTransfer({
           posting_date: invoiceDate,
           item_type: 'part',
           part_id: line.part_id,
           model_id: line.model_id,
-          from_warehouse: 'owner_good',
-          from_condition: 'good',
-          to_warehouse: 'centre_good',
+          from_warehouse: fromWh,
+          from_condition: cond,
+          to_warehouse: isDef ? 'centre_defective' : 'centre_good',
           to_centre_id: centre.id,
-          to_condition: 'good',
+          to_condition: cond,
           qty: line.qty,
           valuation_rate: line.rate,
           voucher_type: 'sales_invoice',
@@ -4474,7 +4542,7 @@ export function createSalesInvoice(
           voucher_no: invoice.invoice_no,
           actor_name: actorName,
           actor_role: actorRole,
-          notes: `Sales Invoice ${invoice.invoice_no} to ${centre.name}`,
+          notes: `Sales Invoice ${invoice.invoice_no} (${isDef ? 'Defective' : 'Good'}) to ${centre.name}`,
         });
       } else {
         recordWarehouseTransfer({
@@ -4482,10 +4550,10 @@ export function createSalesInvoice(
           item_type: 'part',
           part_id: line.part_id,
           model_id: line.model_id,
-          from_warehouse: 'owner_good',
-          from_condition: 'good',
+          from_warehouse: fromWh,
+          from_condition: cond,
           to_warehouse: 'customer_sold',
-          to_condition: 'good',
+          to_condition: cond,
           qty: line.qty,
           valuation_rate: line.rate,
           voucher_type: 'sales_invoice',
@@ -4493,13 +4561,14 @@ export function createSalesInvoice(
           voucher_no: invoice.invoice_no,
           actor_name: actorName,
           actor_role: actorRole,
-          notes: `Sales Invoice ${invoice.invoice_no} to ${buyerName}`,
+          notes: `Sales Invoice ${invoice.invoice_no} (${isDef ? 'Defective' : 'Good'}) to ${buyerName}`,
         });
       }
     } else if (line.item_type === 'finished_product' && line.model_id) {
       const fs = getFinishedStock(line.model_id);
       fs.sold_qty += line.qty;
-      fs.good_qty = Math.max(0, fs.good_qty - line.qty);
+      if (isDef) fs.defective_qty = Math.max(0, (fs.defective_qty || 0) - line.qty);
+      else fs.good_qty = Math.max(0, fs.good_qty - line.qty);
       for (const s of line.attachedSerials) {
         s.sales_invoice_id = invoice.id;
         if (dealer) s.dealer_id = dealer.id;
@@ -4509,10 +4578,10 @@ export function createSalesInvoice(
         item_type: 'finished_product',
         model_id: line.model_id,
         batch_id: line.batch_id,
-        from_warehouse: 'owner_good',
-        from_condition: 'good',
+        from_warehouse: fromWh,
+        from_condition: cond,
         to_warehouse: 'customer_sold',
-        to_condition: 'good',
+        to_condition: cond,
         qty: line.qty,
         valuation_rate: line.rate,
         voucher_type: 'sales_invoice',
@@ -4520,7 +4589,7 @@ export function createSalesInvoice(
         voucher_no: invoice.invoice_no,
         actor_name: actorName,
         actor_role: actorRole,
-        notes: `Sales Invoice ${invoice.invoice_no} to ${buyerName}`,
+        notes: `Sales Invoice ${invoice.invoice_no} (${isDef ? 'Defective' : 'Good'}) to ${buyerName}`,
       });
     }
 
@@ -4541,6 +4610,7 @@ export function createSalesInvoice(
       batch_id: line.batch_id,
       serial_nos: line.attachedSerials.map((s) => s.serial_no),
       credit_centre_stock: line.credit_centre_stock,
+      stock_condition: line.stock_condition,
     });
   }
 
@@ -4622,19 +4692,25 @@ export function updateSalesInvoice(
   const oldSerials = db.serials.filter((s) => s.sales_invoice_id === invoice.id);
   const oldSerialIds = new Set(oldSerials.map((s) => s.id));
 
-  const oldPartQty = new Map<number, number>();
-  const oldCentreCreditedQty = new Map<number, number>();
+  const oldPartQty = new Map<string, number>();
+  const oldModelDefQty = new Map<number, number>();
+  const oldCentreCreditedQty = new Map<string, number>();
   for (const oi of oldItems) {
+    const oiCond = normStockCondition(oi.stock_condition, 'good');
     if (oi.item_type === 'part' && oi.part_id) {
-      oldPartQty.set(oi.part_id, (oldPartQty.get(oi.part_id) || 0) + oi.qty);
+      const k = `${oi.part_id}|${oiCond}`;
+      oldPartQty.set(k, (oldPartQty.get(k) || 0) + oi.qty);
       if (invoice.buyer_type === 'centre' && invoice.centre_id && oi.credit_centre_stock) {
-        oldCentreCreditedQty.set(oi.part_id, (oldCentreCreditedQty.get(oi.part_id) || 0) + oi.qty);
+        oldCentreCreditedQty.set(k, (oldCentreCreditedQty.get(k) || 0) + oi.qty);
       }
+    } else if (oi.item_type === 'finished_product' && oi.model_id && oiCond === 'defective') {
+      oldModelDefQty.set(oi.model_id, (oldModelDefQty.get(oi.model_id) || 0) + oi.qty);
     }
   }
 
-  const partDemand = new Map<number, number>();
-  const newCentreCreditedQty = new Map<number, number>();
+  const partDemand = new Map<string, number>();
+  const modelDefDemand = new Map<number, number>();
+  const newCentreCreditedQty = new Map<string, number>();
   const claimedSerialIds = new Set<number>();
 
   const prepared: Array<{
@@ -4652,6 +4728,7 @@ export function updateSalesInvoice(
     batch_id: number | null;
     attachedSerials: Serial[];
     credit_centre_stock: boolean;
+    stock_condition: 'good' | 'defective';
   }> = [];
 
   for (let i = 0; i < params.items.length; i++) {
@@ -4659,6 +4736,8 @@ export function updateSalesInvoice(
     const rowNo = i + 1;
     const itemType: 'part' | 'finished_product' =
       raw.item_type === 'finished_product' ? 'finished_product' : 'part';
+    const stockCondition = normStockCondition(raw.stock_condition, 'good');
+    const isDef = stockCondition === 'defective';
     const qty = Number(raw.qty);
     const rate = Number(raw.rate);
     const gstPercent =
@@ -4691,22 +4770,36 @@ export function updateSalesInvoice(
       const mId = raw.model_id ?? part.model_id;
       model = mId ? db.models.find((m) => m.id === Number(mId)) || null : null;
 
-      const totalNeed = (partDemand.get(part.id) || 0) + qty;
+      const key = `${part.id}|${stockCondition}`;
+      const totalNeed = (partDemand.get(key) || 0) + qty;
       const wh = getWarehouseStock(part.id);
-      const availAfterRevert = wh.good_qty + (oldPartQty.get(part.id) || 0);
+      const curAvail = isDef ? wh.defective_qty : wh.good_qty;
+      const availAfterRevert = curAvail + (oldPartQty.get(key) || 0);
       if (availAfterRevert < totalNeed) {
         throw new HttpError(
           409,
-          `Line ${rowNo}: Insufficient Warehouse Good stock for "${part.name}" (${availAfterRevert} available after reverting this invoice, ${totalNeed} requested)`
+          `Line ${rowNo}: Insufficient Warehouse ${isDef ? 'Defective' : 'Good'} stock for "${part.name}" (${availAfterRevert} available after reverting this invoice, ${totalNeed} requested)`
         );
       }
-      partDemand.set(part.id, totalNeed);
+      partDemand.set(key, totalNeed);
       if (creditCentre) {
-        newCentreCreditedQty.set(part.id, (newCentreCreditedQty.get(part.id) || 0) + qty);
+        newCentreCreditedQty.set(key, (newCentreCreditedQty.get(key) || 0) + qty);
       }
     } else {
       model = db.models.find((m) => m.id === Number(raw.model_id)) || null;
       if (!model) throw new HttpError(404, `Line ${rowNo}: Selected model not found`);
+      if (isDef) {
+        const totalNeed = (modelDefDemand.get(model.id) || 0) + qty;
+        const fs = getFinishedStock(model.id);
+        const availAfterRevert = (fs.defective_qty || 0) + (oldModelDefQty.get(model.id) || 0);
+        if (availAfterRevert < totalNeed) {
+          throw new HttpError(
+            409,
+            `Line ${rowNo}: Insufficient Warehouse Defective stock for "${model.name}" (${availAfterRevert} available after reverting this invoice, ${totalNeed} requested)`
+          );
+        }
+        modelDefDemand.set(model.id, totalNeed);
+      }
 
       const explicitSerials = Array.isArray(raw.serial_nos)
         ? raw.serial_nos.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean)
@@ -4803,6 +4896,7 @@ export function updateSalesInvoice(
       batch_id: batchId,
       attachedSerials,
       credit_centre_stock: creditCentre,
+      stock_condition: stockCondition,
     });
   }
 
@@ -4819,15 +4913,19 @@ export function updateSalesInvoice(
   // Ensure credited Service Centre stock doesn't drop below zero
   if (invoice.buyer_type === 'centre' && invoice.centre_id) {
     const oldCentreObj = db.centres.find((c) => c.id === invoice.centre_id);
-    for (const [partId, oldCred] of oldCentreCreditedQty.entries()) {
+    for (const [key, oldCred] of oldCentreCreditedQty.entries()) {
+      const [pidStr, cond] = key.split('|');
+      const partId = Number(pidStr);
+      const isDef = cond === 'defective';
       const sameCentre = buyerType === 'centre' && centre && centre.id === invoice.centre_id;
-      const newCred = sameCentre ? newCentreCreditedQty.get(partId) || 0 : 0;
+      const newCred = sameCentre ? newCentreCreditedQty.get(key) || 0 : 0;
       const cs = getCentreStock(invoice.centre_id, partId);
-      if (cs.good_qty - oldCred + newCred < 0) {
+      const curBal = isDef ? cs.defective_qty : cs.good_qty;
+      if (curBal - oldCred + newCred < 0) {
         const partName = db.parts.find((p) => p.id === partId)?.name || `Part #${partId}`;
         throw new HttpError(
           409,
-          `Cannot reduce or remove "${partName}" from ${oldCentreObj?.name || 'Service Centre'}: some credited stock has already been used.`
+          `Cannot reduce or remove "${partName}" (${isDef ? 'Defective' : 'Good'}) from ${oldCentreObj?.name || 'Service Centre'}: some credited stock has already been used.`
         );
       }
     }
@@ -4849,23 +4947,31 @@ export function updateSalesInvoice(
 
   // Commit reversals cleanly (with append-only reversal SLEs)
   for (const oi of oldItems) {
+    const oiCond = normStockCondition(oi.stock_condition, 'good');
+    const isDef = oiCond === 'defective';
+    const toWh = isDef ? 'owner_defective' : 'owner_good';
     if (oi.item_type === 'part' && oi.part_id) {
       const wh = getWarehouseStock(oi.part_id);
-      wh.good_qty += oi.qty;
+      if (isDef) wh.defective_qty += oi.qty;
+      else wh.good_qty += oi.qty;
       if (invoice.buyer_type === 'centre' && invoice.centre_id && oi.credit_centre_stock) {
         const cs = getCentreStock(invoice.centre_id, oi.part_id);
-        cs.good_qty = Math.max(0, cs.good_qty - oi.qty);
-        cs.good_received = Math.max(0, cs.good_received - oi.qty);
+        if (isDef) {
+          cs.defective_qty = Math.max(0, cs.defective_qty - oi.qty);
+        } else {
+          cs.good_qty = Math.max(0, cs.good_qty - oi.qty);
+          cs.good_received = Math.max(0, cs.good_received - oi.qty);
+        }
         recordWarehouseTransfer({
           posting_date: invoiceDate,
           item_type: 'part',
           part_id: oi.part_id,
           model_id: oi.model_id,
-          from_warehouse: 'centre_good',
+          from_warehouse: isDef ? 'centre_defective' : 'centre_good',
           from_centre_id: invoice.centre_id,
-          from_condition: 'good',
-          to_warehouse: 'owner_good',
-          to_condition: 'good',
+          from_condition: oiCond,
+          to_warehouse: toWh,
+          to_condition: oiCond,
           qty: oi.qty,
           valuation_rate: oi.rate,
           voucher_type: 'sales_invoice_edit_reversal',
@@ -4881,9 +4987,9 @@ export function updateSalesInvoice(
           part_id: oi.part_id,
           model_id: oi.model_id,
           from_warehouse: 'customer_sold',
-          from_condition: 'good',
-          to_warehouse: 'owner_good',
-          to_condition: 'good',
+          from_condition: oiCond,
+          to_warehouse: toWh,
+          to_condition: oiCond,
           qty: oi.qty,
           valuation_rate: oi.rate,
           voucher_type: 'sales_invoice_edit_reversal',
@@ -4896,16 +5002,17 @@ export function updateSalesInvoice(
     } else if (oi.item_type === 'finished_product' && oi.model_id) {
       const fs = getFinishedStock(oi.model_id);
       fs.sold_qty = Math.max(0, fs.sold_qty - oi.qty);
-      fs.good_qty += oi.qty;
+      if (isDef) fs.defective_qty = (fs.defective_qty || 0) + oi.qty;
+      else fs.good_qty += oi.qty;
       recordWarehouseTransfer({
         posting_date: invoiceDate,
         item_type: 'finished_product',
         model_id: oi.model_id,
         batch_id: oi.batch_id,
         from_warehouse: 'customer_sold',
-        from_condition: 'good',
-        to_warehouse: 'owner_good',
-        to_condition: 'good',
+        from_condition: oiCond,
+        to_warehouse: toWh,
+        to_condition: oiCond,
         qty: oi.qty,
         valuation_rate: oi.rate,
         voucher_type: 'sales_invoice_edit_reversal',
@@ -4953,23 +5060,31 @@ export function updateSalesInvoice(
   invoice.notes = params.notes ? String(params.notes).trim() : null;
 
   for (const line of prepared) {
+    const isDef = line.stock_condition === 'defective';
+    const fromWh = isDef ? 'owner_defective' : 'owner_good';
+    const cond = isDef ? 'defective' : 'good';
     if (line.item_type === 'part' && line.part_id) {
       const wh = getWarehouseStock(line.part_id);
-      wh.good_qty -= line.qty;
+      if (isDef) wh.defective_qty -= line.qty;
+      else wh.good_qty -= line.qty;
       if (line.credit_centre_stock && centre) {
         const cs = getCentreStock(centre.id, line.part_id);
-        cs.good_qty += line.qty;
-        cs.good_received += line.qty;
+        if (isDef) {
+          cs.defective_qty += line.qty;
+        } else {
+          cs.good_qty += line.qty;
+          cs.good_received += line.qty;
+        }
         recordWarehouseTransfer({
           posting_date: invoiceDate,
           item_type: 'part',
           part_id: line.part_id,
           model_id: line.model_id,
-          from_warehouse: 'owner_good',
-          from_condition: 'good',
-          to_warehouse: 'centre_good',
+          from_warehouse: fromWh,
+          from_condition: cond,
+          to_warehouse: isDef ? 'centre_defective' : 'centre_good',
           to_centre_id: centre.id,
-          to_condition: 'good',
+          to_condition: cond,
           qty: line.qty,
           valuation_rate: line.rate,
           voucher_type: 'sales_invoice_edit_repost',
@@ -4984,10 +5099,10 @@ export function updateSalesInvoice(
           item_type: 'part',
           part_id: line.part_id,
           model_id: line.model_id,
-          from_warehouse: 'owner_good',
-          from_condition: 'good',
+          from_warehouse: fromWh,
+          from_condition: cond,
           to_warehouse: 'customer_sold',
-          to_condition: 'good',
+          to_condition: cond,
           qty: line.qty,
           valuation_rate: line.rate,
           voucher_type: 'sales_invoice_edit_repost',
@@ -5000,7 +5115,8 @@ export function updateSalesInvoice(
     } else if (line.item_type === 'finished_product' && line.model_id) {
       const fs = getFinishedStock(line.model_id);
       fs.sold_qty += line.qty;
-      fs.good_qty = Math.max(0, fs.good_qty - line.qty);
+      if (isDef) fs.defective_qty = Math.max(0, (fs.defective_qty || 0) - line.qty);
+      else fs.good_qty = Math.max(0, fs.good_qty - line.qty);
       for (const s of line.attachedSerials) {
         s.sales_invoice_id = invoice.id;
         if (dealer) s.dealer_id = dealer.id;
@@ -5010,10 +5126,10 @@ export function updateSalesInvoice(
         item_type: 'finished_product',
         model_id: line.model_id,
         batch_id: line.batch_id,
-        from_warehouse: 'owner_good',
-        from_condition: 'good',
+        from_warehouse: fromWh,
+        from_condition: cond,
         to_warehouse: 'customer_sold',
-        to_condition: 'good',
+        to_condition: cond,
         qty: line.qty,
         valuation_rate: line.rate,
         voucher_type: 'sales_invoice_edit_repost',
@@ -5041,6 +5157,7 @@ export function updateSalesInvoice(
       batch_id: line.batch_id,
       serial_nos: line.attachedSerials.map((s) => s.serial_no),
       credit_centre_stock: line.credit_centre_stock,
+      stock_condition: line.stock_condition,
     });
   }
 

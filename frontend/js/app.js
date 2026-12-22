@@ -651,6 +651,7 @@
       links.push({ h: '#/app/warranties', t: 'Warranties' });
       links.push({ h: '#/app/replacements', t: 'Replacements' });
       links.push({ sec: 'Inventory & Serials' });
+      links.push({ h: '#/app/stock-panel', t: 'Stock Panel' });
       links.push({ h: '#/app/inventory', t: 'Inventory & Serials' });
       links.push({ h: '#/app/stock-ledger', t: 'Stock Ledger & Reconcile' });
       links.push({ sec: 'Network & Billing' });
@@ -3888,7 +3889,7 @@
         panel =
           '<div class="toolbar">' +
           '<button type="button" class="btn small" id="cs-req">+ Request Good Stock</button>' +
-          '<button type="button" class="btn small amber" id="cs-ret-owner">Return Damaged to Owner</button>' +
+          '<button type="button" class="btn small amber" id="cs-ret-owner">Return Stock to Owner</button>' +
           '</div>' +
           '<div class="table-wrap"><table><thead><tr><th>Model</th><th>Spare Part</th><th>Good Received</th><th>Good On Hand</th><th>Issued to Tech</th><th>Damaged &rarr; Owner</th><th>Returned to Owner</th><th>Actions</th></tr></thead><tbody>' +
           cs.map(function (s) {
@@ -3946,15 +3947,48 @@
       };
 
       function openReturnOwnerDialog(defaultPartId, maxDef) {
-        var m = openModal('Return Defective Spare Part to Owner',
-          '<div class="field"><label>Spare Part *</label><select id="ro-p">' + parts.map(function (p) { return '<option value="' + p.id + '"' + (defaultPartId && Number(defaultPartId) === Number(p.id) ? ' selected' : '') + '>' + esc((p.model_name ? p.model_name + ' — ' : '') + p.name) + '</option>'; }).join('') + '</select></div>' +
-          '<div class="field"><label>Defective Qty to Return *</label><input id="ro-q" type="number" min="1" value="' + (maxDef || 1) + '"></div>' +
+        var csByPart = {};
+        (cs || []).forEach(function (row) { csByPart[Number(row.part_id)] = row; });
+        var m = openModal('Return Spare Part to Owner',
+          '<div class="field"><label for="ro-p">Spare Part *</label><select id="ro-p">' + parts.map(function (p) {
+            var st = csByPart[Number(p.id)];
+            var qtyTxt = st ? (' (Good: ' + (st.good_qty || 0) + ' | Def: ' + (st.defective_qty || 0) + ')') : '';
+            return '<option value="' + p.id + '"' + (defaultPartId && Number(defaultPartId) === Number(p.id) ? ' selected' : '') + '>' + esc((p.model_name ? p.model_name + ' — ' : '') + p.name + qtyTxt) + '</option>';
+          }).join('') + '</select></div>' +
+          '<div class="field"><label for="ro-cond">Stock Condition *</label><select id="ro-cond">' +
+          '<option value="defective" selected>Defective / Damaged Stock</option>' +
+          '<option value="good">Good / Unused Stock (Return Challan)</option>' +
+          '</select></div>' +
+          '<div class="field"><label for="ro-q">Quantity to Return *</label><input id="ro-q" type="number" min="1" value="' + (maxDef || 1) + '"></div>' +
+          '<div class="small muted mb" id="ro-hint">Defective returns sync directly into Owner Defective warehouse stock.</div>' +
           '<div class="modal-actions"><button type="button" class="btn amber" id="ro-go">Return Defective to Owner</button></div>'
         );
-        m.querySelector('#ro-go').onclick = async function () {
+        var condEl = m.querySelector('#ro-cond');
+        var hintEl = m.querySelector('#ro-hint');
+        var goBtn = m.querySelector('#ro-go');
+        condEl.onchange = function () {
+          if (condEl.value === 'good') {
+            hintEl.textContent = 'Good / unused returns create a Return Challan (in-transit) for Owner approval into Good warehouse stock.';
+            goBtn.className = 'btn';
+            goBtn.textContent = 'Create Good Stock Return Challan';
+          } else {
+            hintEl.textContent = 'Defective returns sync directly into Owner Defective warehouse stock.';
+            goBtn.className = 'btn amber';
+            goBtn.textContent = 'Return Defective to Owner';
+          }
+        };
+        goBtn.onclick = async function () {
+          var partId = Number(m.querySelector('#ro-p').value);
+          var qty = Number(m.querySelector('#ro-q').value);
           try {
-            await Api.post('/api/v1/centre/parts/return-owner', { part_id: Number(m.querySelector('#ro-p').value), qty: Number(m.querySelector('#ro-q').value) });
-            toast('Defective part returned and synced with Owner', 'success'); closeModal(); load();
+            if (condEl.value === 'good') {
+              await Api.post('/api/v1/centre/stock/return', { part_id: partId, qty_good: qty, qty_defective: 0 });
+              toast('Good stock return challan sent to Owner for receipt', 'success');
+            } else {
+              await Api.post('/api/v1/centre/parts/return-owner', { part_id: partId, qty: qty });
+              toast('Defective part returned and synced with Owner', 'success');
+            }
+            closeModal(); load();
           } catch (e) { toast(e.message, 'error'); }
         };
       }
@@ -5542,6 +5576,7 @@
         ? existingBill.items.map(function (it) {
             return {
               item_type: it.item_type || (it.part_id ? 'part' : 'finished_product'),
+              stock_condition: it.stock_condition === 'defective' ? 'defective' : 'good',
               product_id: inferProductId(it),
               range_id: inferRangeId(it),
               model_id: it.model_id ? Number(it.model_id) : (firstModel ? firstModel.id : null),
@@ -5555,6 +5590,7 @@
           })
         : [{
             item_type: firstPart ? 'part' : 'finished_product',
+            stock_condition: 'good',
             product_id: firstProd ? firstProd.id : null,
             range_id: firstRange ? firstRange.id : null,
             model_id: firstModel ? firstModel.id : null,
@@ -5675,18 +5711,22 @@
             '<div class="field"><label>Model</label><select data-lf="model_id" data-idx="' + idx + '">' +
             (rModels.length ? rModels.map(function (mod) { return '<option value="' + mod.id + '"' + (Number(ln.model_id) === mod.id ? ' selected' : '') + '>' + esc(mod.name + ' (' + mod.code + ')') + '</option>'; }).join('') : '<option value="">No models</option>') +
             '</select></div>' +
+            '<div class="field"><label>Stock Condition *</label><select data-lf="stock_condition" data-idx="' + idx + '">' +
+            '<option value="good"' + (ln.stock_condition !== 'defective' ? ' selected' : '') + '>Good Stock</option>' +
+            '<option value="defective"' + (ln.stock_condition === 'defective' ? ' selected' : '') + '>Defective Stock</option>' +
+            '</select></div>' +
             (ln.item_type === 'part'
-              ? '<div class="field span-6"><label>Spare Part (Adds to Warehouse Good Stock)</label><select data-lf="part_id" data-idx="' + idx + '">' +
-                (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + ' (WH Good: ' + pt.warehouse_good + ')') + '</option>'; }).join('') : '<option value="">No spare parts on this model</option>') +
+              ? '<div class="field span-9"><label>Spare Part (Adds to WH ' + (ln.stock_condition === 'defective' ? 'Defective' : 'Good') + ' Stock)</label><select data-lf="part_id" data-idx="' + idx + '">' +
+                (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + ' (Good: ' + pt.warehouse_good + ' | Def: ' + (pt.warehouse_defective || 0) + ')') + '</option>'; }).join('') : '<option value="">No spare parts on this model</option>') +
                 '</select></div>'
-              : '<div class="field span-6"><label>Finished Units (' + esc(selModelObj ? ('Current On Hand: ' + (selModelObj.finished_good_qty || 0)) : '') + ')</label>' +
-                '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+              : '<div class="field span-9"><label>Finished Units (' + esc(selModelObj ? ('Good: ' + (selModelObj.finished_good_qty || 0) + ' | Def: ' + (selModelObj.finished_defective_qty || 0)) : '') + ')</label>' +
+                '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;min-height:38px">' +
                 '<label class="checkbox-row" style="font-size:12.5px"><input type="checkbox" data-lf="generate_serial_batch" data-idx="' + idx + '"' + (ln.generate_serial_batch ? ' checked' : '') + '> <span>Auto-Generate Serial Batch</span></label>' +
                 (ln.generate_serial_batch ? '<input type="date" data-lf="mfg_date" data-idx="' + idx + '" value="' + esc(ln.mfg_date || new Date().toISOString().slice(0, 10)) + '" style="width:auto;padding:5px 8px">' : '') +
                 '</div></div>') +
-            '<div class="field span-2"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
-            '<div class="field span-2"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
-            '<div class="field span-2"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + (gstType === 'none' ? 0 : ln.gst_percent) + '"' + (gstType === 'none' ? ' disabled' : '') + '></div>' +
+            '<div class="field span-4"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
+            '<div class="field span-4"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
+            '<div class="field span-4"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + (gstType === 'none' ? 0 : ln.gst_percent) + '"' + (gstType === 'none' ? ' disabled' : '') + '></div>' +
             '</div></div>';
         }).join('');
 
@@ -5723,6 +5763,7 @@
       m.querySelector('#npb-add-line').onclick = function () {
         lines.push({
           item_type: 'part',
+          stock_condition: 'good',
           product_id: firstProd ? firstProd.id : null,
           range_id: firstRange ? firstRange.id : null,
           model_id: firstModel ? firstModel.id : null,
@@ -5765,6 +5806,7 @@
           items: lines.map(function (ln) {
             return {
               item_type: ln.item_type,
+              stock_condition: ln.stock_condition === 'defective' ? 'defective' : 'good',
               product_id: ln.product_id,
               range_id: ln.range_id,
               model_id: ln.model_id,
@@ -5816,7 +5858,7 @@
           ? (esc(it.part_name || 'Spare Part') + '<div class="sub">' + esc([it.product_name, it.range_name, it.model_name].filter(Boolean).join(' › ')) + '</div>')
           : (esc(it.model_name || it.model_code || 'Finished Unit') + '<div class="sub">' + esc([it.product_name, it.range_name].filter(Boolean).join(' › ')) + (it.batch_no ? ' · ' + badge('Batch ' + it.batch_no, 'green') : '') + '</div>');
         return '<tr><td class="tnum">' + (idx + 1) + '</td>' +
-          '<td>' + badge(it.item_type === 'part' ? 'Spare Part' : 'Finished Unit', it.item_type === 'part' ? 'grey' : 'navy') + '</td>' +
+          '<td>' + badge(it.item_type === 'part' ? 'Spare Part' : 'Finished Unit', it.item_type === 'part' ? 'grey' : 'navy') + '<div class="sub">' + stockConditionBadge(it.stock_condition || 'good') + '</div></td>' +
           '<td>' + title + '</td>' +
           '<td class="tnum">' + it.qty + '</td>' +
           '<td class="tnum">' + fmtRs(it.rate) + '</td>' +
@@ -5933,6 +5975,7 @@
         ? existingInvoice.items.map(function (it) {
             return {
               item_type: it.item_type || (it.part_id ? 'part' : 'finished_product'),
+              stock_condition: it.stock_condition === 'defective' ? 'defective' : 'good',
               product_id: inferProductId(it),
               range_id: inferRangeId(it),
               model_id: it.model_id ? Number(it.model_id) : (firstModel ? firstModel.id : null),
@@ -5946,6 +5989,7 @@
           })
         : [{
             item_type: 'finished_product',
+            stock_condition: 'good',
             product_id: firstProd ? firstProd.id : null,
             range_id: firstRange ? firstRange.id : null,
             model_id: firstModel ? firstModel.id : null,
@@ -6112,25 +6156,29 @@
             '<div class="field"><label>Range</label><select data-lf="range_id" data-idx="' + idx + '">' +
             (pRanges.length ? pRanges.map(function (r) { return '<option value="' + r.id + '"' + (Number(ln.range_id) === r.id ? ' selected' : '') + '>' + esc(r.name + ' (' + r.code + ')') + '</option>'; }).join('') : '<option value="">No ranges</option>') +
             '</select></div>' +
-            '<div class="field"><label>Model' + (selModelObj && ln.item_type === 'finished_product' ? (' (On Hand: ' + (selModelObj.finished_good_qty || 0) + ')') : '') + '</label><select data-lf="model_id" data-idx="' + idx + '">' +
+            '<div class="field"><label>Model' + (selModelObj && ln.item_type === 'finished_product' ? (' (G: ' + (selModelObj.finished_good_qty || 0) + ' | D: ' + (selModelObj.finished_defective_qty || 0) + ')') : '') + '</label><select data-lf="model_id" data-idx="' + idx + '">' +
             (rModels.length ? rModels.map(function (mod) { return '<option value="' + mod.id + '"' + (Number(ln.model_id) === mod.id ? ' selected' : '') + '>' + esc(mod.name + ' (' + mod.code + ')') + '</option>'; }).join('') : '<option value="">No models</option>') +
             '</select></div>' +
+            '<div class="field"><label>Stock Condition *</label><select data-lf="stock_condition" data-idx="' + idx + '">' +
+            '<option value="good"' + (ln.stock_condition !== 'defective' ? ' selected' : '') + '>Good Stock</option>' +
+            '<option value="defective"' + (ln.stock_condition === 'defective' ? ' selected' : '') + '>Defective Stock</option>' +
+            '</select></div>' +
             (ln.item_type === 'part'
-              ? '<div class="field span-6"><label>Spare Part (Deducts Warehouse Good)</label><select data-lf="part_id" data-idx="' + idx + '">' +
-                (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + ' (Warehouse Good: ' + pt.warehouse_good + ')') + '</option>'; }).join('') : '<option value="">No spare parts on this model</option>') +
+              ? '<div class="field span-9"><label>Spare Part (Deducts WH ' + (ln.stock_condition === 'defective' ? 'Defective' : 'Good') + ')</label><select data-lf="part_id" data-idx="' + idx + '">' +
+                (mParts.length ? mParts.map(function (pt) { return '<option value="' + pt.id + '"' + (Number(ln.part_id) === pt.id ? ' selected' : '') + '>' + esc(pt.name + ' (Good: ' + pt.warehouse_good + ' | Def: ' + (pt.warehouse_defective || 0) + ')') + '</option>'; }).join('') : '<option value="">No spare parts on this model</option>') +
                 '</select>' +
-                (bt === 'centre' ? '<label class="checkbox-row" style="margin-top:6px;font-size:12.5px"><input type="checkbox" data-lf="credit_centre_stock" data-idx="' + idx + '"' + (ln.credit_centre_stock !== false ? ' checked' : '') + '> <span>Credit purchased parts to Service Centre Good Stock</span></label>' : '') +
+                (bt === 'centre' ? '<label class="checkbox-row" style="margin-top:6px;font-size:12.5px"><input type="checkbox" data-lf="credit_centre_stock" data-idx="' + idx + '"' + (ln.credit_centre_stock !== false ? ' checked' : '') + '> <span>Credit to Service Centre ' + (ln.stock_condition === 'defective' ? 'Defective' : 'Good') + ' Stock</span></label>' : '') +
                 '</div>'
-              : '<div class="field span-6"><label>Attach Serial Batch (' + (bt === 'dealer' ? 'Dealer Dispatch Trace' : 'Optional') + ')</label><select data-lf="batch_id" data-idx="' + idx + '">' +
+              : '<div class="field span-9"><label>Attach Serial Batch (' + (bt === 'dealer' ? 'Dealer Dispatch Trace' : 'Optional') + ')</label><select data-lf="batch_id" data-idx="' + idx + '">' +
                 '<option value="">No Batch Attached (Count Only)</option>' +
                 availBatches.map(function (b) {
                   var lbl = b.batch_no + ' — ' + b.available_count + ' avail' + (b.available_range ? ' (' + b.available_range + ')' : '');
                   return '<option value="' + b.id + '"' + (Number(ln.batch_id) === b.id ? ' selected' : '') + '>' + esc(lbl) + '</option>';
                 }).join('') +
                 '</select></div>') +
-            '<div class="field span-2"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
-            '<div class="field span-2"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
-            '<div class="field span-2"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + (gstType === 'none' ? 0 : ln.gst_percent) + '"' + (gstType === 'none' ? ' disabled' : '') + '></div>' +
+            '<div class="field span-4"><label>Qty *</label><input type="number" min="1" step="1" data-lf="qty" data-idx="' + idx + '" value="' + ln.qty + '"></div>' +
+            '<div class="field span-4"><label>Rate (Rs.) *</label><input type="number" min="0" step="0.01" data-lf="rate" data-idx="' + idx + '" value="' + ln.rate + '"></div>' +
+            '<div class="field span-4"><label>GST %</label><input type="number" min="0" max="40" step="0.5" data-lf="gst_percent" data-idx="' + idx + '" value="' + (gstType === 'none' ? 0 : ln.gst_percent) + '"' + (gstType === 'none' ? ' disabled' : '') + '></div>' +
             '</div></div>';
         }).join('');
 
@@ -6180,6 +6228,7 @@
       m.querySelector('#nsi-add-line').onclick = function () {
         lines.push({
           item_type: btEl.value === 'centre' ? 'part' : 'finished_product',
+          stock_condition: 'good',
           product_id: firstProd ? firstProd.id : null,
           range_id: firstRange ? firstRange.id : null,
           model_id: firstModel ? firstModel.id : null,
@@ -6235,6 +6284,7 @@
           items: lines.map(function (ln) {
             return {
               item_type: ln.item_type,
+              stock_condition: ln.stock_condition === 'defective' ? 'defective' : 'good',
               product_id: ln.product_id,
               range_id: ln.range_id,
               model_id: ln.model_id,
@@ -6280,11 +6330,12 @@
           var previewSerials = serials.length <= 5 ? serials.join(', ') : (serials.slice(0, 3).join(', ') + ' … ' + serials[serials.length - 1] + ' (' + serials.length + ' units)');
           serialLine = '<div class="sub">' + (it.batch_no ? badge('Batch ' + it.batch_no, 'green') + ' ' : '') + (previewSerials ? '<span class="mono">' + esc(previewSerials) + '</span>' : '') + '</div>';
         }
+        var itemCond = it.stock_condition === 'defective' ? 'defective' : 'good';
         var title = it.item_type === 'part'
-          ? (esc(it.part_name || 'Spare Part') + '<div class="sub">' + esc([it.product_name, it.range_name, it.model_name].filter(Boolean).join(' › ')) + (it.credit_centre_stock ? ' · Credited to Centre Good Stock' : '') + '</div>')
+          ? (esc(it.part_name || 'Spare Part') + '<div class="sub">' + esc([it.product_name, it.range_name, it.model_name].filter(Boolean).join(' › ')) + (it.credit_centre_stock ? (' · Credited to Centre ' + (itemCond === 'defective' ? 'Defective' : 'Good') + ' Stock') : '') + '</div>')
           : (esc(it.model_name || it.model_code || 'Finished Unit') + '<div class="sub">' + esc([it.product_name, it.range_name].filter(Boolean).join(' › ')) + '</div>' + serialLine);
         return '<tr><td class="tnum">' + (idx + 1) + '</td>' +
-          '<td>' + badge(it.item_type === 'part' ? 'Spare Part' : 'Finished Unit', it.item_type === 'part' ? 'grey' : 'navy') + '</td>' +
+          '<td>' + badge(it.item_type === 'part' ? 'Spare Part' : 'Finished Unit', it.item_type === 'part' ? 'grey' : 'navy') + '<div class="sub">' + stockConditionBadge(itemCond) + '</div></td>' +
           '<td>' + title + '</td>' +
           '<td class="tnum">' + it.qty + '</td>' +
           '<td class="tnum">' + fmtRs(it.rate) + '</td>' +
@@ -7322,13 +7373,17 @@
             '</div>' +
             (bills.length ? '<div class="table-wrap"><table><thead><tr><th>Purchase No</th><th>Vendor &amp; Supplier Bill</th><th>Items Summary</th><th>GST &amp; Grand Total</th><th>Paid / Payable</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
               bills.map(function (b) {
-                var itemSummary = (b.items || []).slice(0, 2).map(function (it) {
+                var bItems = b.items || [];
+                var hasDefB = bItems.some(function (it) { return it.stock_condition === 'defective'; });
+                var hasGoodB = bItems.some(function (it) { return it.stock_condition !== 'defective'; });
+                var condTagB = hasDefB ? (' ' + badge(hasGoodB ? 'Mixed G/D' : 'Defective', 'amber')) : '';
+                var itemSummary = bItems.slice(0, 2).map(function (it) {
                   return (it.part_name || it.model_name || it.model_code || 'Item') + ' × ' + it.qty + (it.batch_no ? ' [' + it.batch_no + ']' : '');
-                }).join(', ') + ((b.items || []).length > 2 ? (' +' + (b.items.length - 2) + ' more') : '');
+                }).join(', ') + (bItems.length > 2 ? (' +' + (bItems.length - 2) + ' more') : '');
                 return '<tr>' +
                   '<td><b class="mono">' + esc(b.purchase_no) + '</b><div class="sub">' + esc(b.bill_date) + '</div></td>' +
                   '<td><b>' + esc(b.vendor_name) + '</b><div class="sub">' + esc(b.supplier_bill_no ? ('Bill ' + b.supplier_bill_no) : (b.vendor_city || '—')) + '</div></td>' +
-                  '<td><div>' + esc(itemSummary || '—') + '</div><div class="sub">' + (b.total_qty || 0) + ' total units</div></td>' +
+                  '<td><div>' + esc(itemSummary || '—') + condTagB + '</div><div class="sub">' + (b.total_qty || 0) + ' total units</div></td>' +
                   '<td class="tnum"><b>' + fmtRs(b.grand_total) + '</b><div class="sub">' + esc(gstBreakdownText(b)) + '</div></td>' +
                   '<td class="tnum"><div style="color:var(--green)">' + (b.debit_notes_applied > 0 ? ('Cash: ' + fmtRs(b.cash_paid != null ? b.cash_paid : b.paid_amount)) : ('Paid: ' + fmtRs(b.paid_amount))) + '</div>' + (b.debit_notes_applied > 0 ? ('<div class="sub">DN: ' + fmtRs(b.debit_notes_applied) + '</div>') : '') + '<div class="sub">Due: <b>' + fmtRs(b.balance_due) + '</b></div></td>' +
                   '<td>' + payBadge(b.payment_status) + '</td>' +
@@ -7584,13 +7639,17 @@
             '</div>' +
             (invoices.length ? '<div class="table-wrap"><table><thead><tr><th>Invoice No &amp; Date</th><th>Buyer</th><th>Items &amp; Attached Batches</th><th>GST &amp; Grand Total</th><th>Collected / Due</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
               invoices.map(function (inv) {
-                var itemSummary = (inv.items || []).slice(0, 2).map(function (it) {
+                var sItems = inv.items || [];
+                var hasDefS = sItems.some(function (it) { return it.stock_condition === 'defective'; });
+                var hasGoodS = sItems.some(function (it) { return it.stock_condition !== 'defective'; });
+                var condTagS = hasDefS ? (' ' + badge(hasGoodS ? 'Mixed G/D' : 'Defective', 'amber')) : '';
+                var itemSummary = sItems.slice(0, 2).map(function (it) {
                   return (it.part_name || it.model_name || it.model_code || 'Item') + ' × ' + it.qty + (it.batch_no ? ' [' + it.batch_no + ']' : '');
-                }).join(', ') + ((inv.items || []).length > 2 ? (' +' + (inv.items.length - 2) + ' more') : '');
+                }).join(', ') + (sItems.length > 2 ? (' +' + (sItems.length - 2) + ' more') : '');
                 return '<tr>' +
                   '<td><b class="mono">' + esc(inv.invoice_no) + '</b><div class="sub">' + esc(inv.invoice_date) + '</div></td>' +
                   '<td><b>' + esc(inv.buyer_name) + '</b><div class="sub">' + badge(inv.buyer_type === 'centre' ? 'Service Centre' : inv.buyer_type === 'dealer' ? 'Dealer' : 'Direct', 'grey') + ' ' + esc(inv.buyer_mobile || '') + '</div></td>' +
-                  '<td><div>' + esc(itemSummary || '—') + '</div><div class="sub">' + (inv.total_qty || 0) + ' qty' + (inv.attached_serials_count ? ' · ' + inv.attached_serials_count + ' serials attached' : '') + '</div></td>' +
+                  '<td><div>' + esc(itemSummary || '—') + condTagS + '</div><div class="sub">' + (inv.total_qty || 0) + ' qty' + (inv.attached_serials_count ? ' · ' + inv.attached_serials_count + ' serials attached' : '') + '</div></td>' +
                   '<td class="tnum"><b>' + fmtRs(inv.grand_total) + '</b><div class="sub">' + esc(gstBreakdownText(inv)) + '</div></td>' +
                   '<td class="tnum"><div style="color:var(--green)">Received: ' + fmtRs(inv.paid_amount) + '</div><div class="sub">Due: <b>' + fmtRs(inv.balance_due) + '</b></div></td>' +
                   '<td>' + payBadge(inv.payment_status) + '</td>' +
@@ -7998,7 +8057,7 @@
     }
 
     var r = u.role;
-    var ownerOnly = ['#/app/dashboard', '#/app/inventory', '#/app/products', '#/app/serials', '#/app/warranties', '#/app/purchases', '#/app/sales', '#/app/centres', '#/app/users', '#/app/reports', '#/app/backups', '#/app/activity', '#/app/settings'];
+    var ownerOnly = ['#/app/dashboard', '#/app/stock-panel', '#/app/inventory', '#/app/products', '#/app/serials', '#/app/warranties', '#/app/purchases', '#/app/sales', '#/app/centres', '#/app/users', '#/app/reports', '#/app/backups', '#/app/activity', '#/app/settings'];
     if (ownerOnly.indexOf(path) !== -1 && r !== 'owner') {
       location.hash = roleHome(r);
       return;
@@ -8010,6 +8069,7 @@
 
     if (path === '#/app/dashboard') return renderOwnerDashboard();
     if (path === '#/app/complaints') return renderComplaints(params);
+    if (path === '#/app/stock-panel') return renderStockPanel();
     if (path === '#/app/inventory' || (r === 'owner' && (path === '#/app/products' || path === '#/app/serials' || path === '#/app/stock'))) {
       return renderInventoryUnified();
     }
@@ -8030,6 +8090,307 @@
     if (path === '#/app/centre-dashboard') return renderCentreDashboard();
     if (path === '#/app/centre-techs') return renderCentreTechs();
     return renderHome();
+  }
+
+  // ---------- Unified Owner Stock Panel ----------
+  function stockDocTypeLabel(t) {
+    var map = {
+      purchase_bill: 'Purchase Bill',
+      sales_invoice: 'Sales Invoice',
+      debit_note: 'Debit Note (Vendor)',
+      credit_note: 'Credit Note (Return)',
+      centre_dispatch_challan: 'Sent to Centre',
+      centre_return_challan: 'Return from Centre',
+      job_usage: 'Fitted on Job',
+      warehouse_entry: 'Warehouse Entry',
+      oem_claim: 'OEM Claim'
+    };
+    return map[t] || String(t || '').replace(/_/g, ' ');
+  }
+
+  async function openStockItemHistoryModal(itemType, itemId, onReloadPanel) {
+    try {
+      var data = await Api.get('/api/v1/erp/stock-panel/item/' + encodeURIComponent(itemType) + '/' + encodeURIComponent(itemId));
+      var it = data.item;
+      var locs = data.locations || {};
+      var centres = locs.centres || [];
+      var techs = locs.technicians || [];
+      var inTransit = locs.in_transit_challans || [];
+      var docs = data.documents || [];
+      var ledger = data.ledger || [];
+      var activeTab = it.item_type === 'part' ? 'locations' : 'documents';
+
+      var kpis = '<div class="stat-grid sp-kpi-grid-5" style="margin-bottom:14px">' +
+        '<div class="stat"><div class="label">Warehouse Good</div><div class="value" style="color:var(--green)">' + it.wh_good + '</div><div class="hint">' + esc(it.unit) + ' ready to sell/dispatch</div></div>' +
+        '<div class="stat"><div class="label">Warehouse Defective</div><div class="value" style="color:' + (it.wh_defective > 0 ? 'var(--orange)' : 'var(--navy)') + '">' + it.wh_defective + '</div><div class="hint">Defective at HQ</div></div>' +
+        (it.item_type === 'part'
+          ? '<div class="stat"><div class="label">At Centres (G / D)</div><div class="value" style="color:var(--navy)">' + it.centres_good + ' <span style="font-size:14px;color:var(--orange)">/ ' + it.centres_defective + '</span></div><div class="hint">Total sent: ' + it.dispatched_to_centres_qty + ' · Ret: ' + it.returned_from_centres_qty + '</div></div>' +
+            '<div class="stat"><div class="label">With Techs (G / D)</div><div class="value" style="color:var(--navy)">' + it.techs_good + ' <span style="font-size:14px;color:var(--orange)">/ ' + it.techs_defective + '</span></div><div class="hint">Used on jobs: ' + it.used_on_jobs_qty + '</div></div>'
+          : '<div class="stat"><div class="label">Purchased (G / D)</div><div class="value" style="color:var(--navy)">' + it.purchased_good + ' <span style="font-size:14px;color:var(--orange)">/ ' + it.purchased_defective + '</span></div><div class="hint">From Purchase Bills</div></div>' +
+            '<div class="stat"><div class="label">Sold (G / D)</div><div class="value" style="color:var(--green)">' + it.sold_good + ' <span style="font-size:14px;color:var(--orange)">/ ' + it.sold_defective + '</span></div><div class="hint">From Sales Invoices</div></div>') +
+        '<div class="stat"><div class="label">In-Transit / Claims</div><div class="value">' + it.in_transit_qty + '</div><div class="hint">Est. Value: ' + fmtRs(it.estimated_value) + '</div></div>' +
+        '</div>';
+
+      var m = openModal(
+        (it.item_type === 'part' ? 'Spare Part Stock & History — ' : 'Finished Product Stock & History — ') + it.name,
+        '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">' +
+        '<div>' + badge(it.item_type === 'part' ? 'Spare Part' : 'Finished Product', it.item_type === 'part' ? 'grey' : 'navy') +
+        ' <span class="mono strong">' + esc(it.code) + '</span>' +
+        ' <span class="small muted">· ' + esc([it.product_name, it.range_name, it.item_type === 'part' ? it.model_name : ''].filter(Boolean).join(' › ')) + '</span></div>' +
+        '<div class="small muted">Latest Good Rate: <b>' + fmtRs(it.unit_rate) + '</b></div>' +
+        '</div>' +
+        kpis +
+        '<div class="tabs" id="sih-tabs">' +
+        (it.item_type === 'part' ? '<button type="button" class="' + (activeTab === 'locations' ? 'active' : '') + '" data-siht="locations">By Centre &amp; Technician (' + centres.length + ')</button>' : '') +
+        '<button type="button" class="' + (activeTab === 'documents' ? 'active' : '') + '" data-siht="documents">Movement &amp; Document History (' + docs.length + ')</button>' +
+        '<button type="button" class="' + (activeTab === 'ledger' ? 'active' : '') + '" data-siht="ledger">Stock Ledger (' + ledger.length + ')</button>' +
+        '</div>' +
+        '<div id="sih-body"></div>' +
+        '<div class="modal-actions">' +
+        '<button type="button" class="btn secondary" id="sih-close">Close</button>' +
+        '</div>',
+        true
+      );
+
+      var bodyEl = m.querySelector('#sih-body');
+      m.querySelector('#sih-close').onclick = closeModal;
+
+      function renderTab() {
+        m.querySelectorAll('[data-siht]').forEach(function (b) {
+          b.className = b.dataset.siht === activeTab ? 'active' : '';
+        });
+
+        if (activeTab === 'locations') {
+          var cRows = centres.map(function (c) {
+            return '<tr>' +
+              '<td><b>' + esc(c.centre_name) + '</b><div class="sub">' + esc(c.city || '—') + '</div></td>' +
+              '<td class="tnum">' + c.sent_qty + (c.sent_defective_qty > 0 ? '<div class="sub">G: ' + c.sent_good_qty + ' · D: ' + c.sent_defective_qty + '</div>' : '') + '</td>' +
+              '<td class="tnum" style="color:var(--green);font-weight:700">' + c.good_qty + '</td>' +
+              '<td class="tnum" style="color:' + (c.defective_qty > 0 ? 'var(--orange);font-weight:700' : 'inherit') + '">' + c.defective_qty + '</td>' +
+              '<td class="tnum">' + c.used_on_jobs_qty + '</td>' +
+              '<td class="tnum">' + (c.returned_good_qty + c.returned_defective_qty) + '<div class="sub">G: ' + c.returned_good_qty + ' · D: ' + c.returned_defective_qty + '</div></td>' +
+              '</tr>';
+          }).join('');
+          var tRows = techs.map(function (t) {
+            return '<tr>' +
+              '<td><b>' + esc(t.technician_name) + '</b></td>' +
+              '<td>' + esc(t.centre_name) + '</td>' +
+              '<td class="tnum" style="color:var(--green);font-weight:700">' + t.good_qty + '</td>' +
+              '<td class="tnum" style="color:' + (t.defective_qty > 0 ? 'var(--orange);font-weight:700' : 'inherit') + '">' + t.defective_qty + '</td>' +
+              '<td class="tnum">' + t.good_received + '</td>' +
+              '<td class="tnum">' + t.defective_handed_back + '</td>' +
+              '</tr>';
+          }).join('');
+          var itHtml = inTransit.length
+            ? '<h4 style="margin-top:14px">In-Transit Challans</h4><div class="table-wrap"><table><thead><tr><th>Challan</th><th>Type</th><th>Centre</th><th>Good</th><th>Defective</th><th>Status</th></tr></thead><tbody>' +
+              inTransit.map(function (c) {
+                return '<tr><td class="mono strong">' + esc(c.challan_no) + '</td><td>' + badge(c.type === 'return' ? 'Return' : 'Dispatch', c.type === 'return' ? 'amber' : 'blue') + '</td><td>' + esc(c.centre_name) + '</td><td class="tnum">' + c.qty_good + '</td><td class="tnum">' + c.qty_defective + '</td><td>' + badge(c.status, 'grey') + '</td></tr>';
+              }).join('') + '</tbody></table></div>'
+            : '';
+
+          bodyEl.innerHTML =
+            '<div class="small muted mb">Shows every Service Centre, total quantity ever sent to it (Challans + Centre Sales Invoices), current Good &amp; Defective stock held, fitted on jobs, and returned.</div>' +
+            '<h4 style="margin-top:4px">Service Centres Breakdown</h4>' +
+            (centres.length ? '<div class="table-wrap mb"><table><thead><tr><th>Service Centre</th><th>Total Sent</th><th>Good On Hand</th><th>Defective On Hand</th><th>Used on Jobs</th><th>Returned to HQ</th></tr></thead><tbody>' + cRows + '</tbody></table></div>' : '<div class="empty">No service centres configured.</div>') +
+            '<h4 style="margin-top:12px">Technician Stock Holdings</h4>' +
+            (techs.length ? '<div class="table-wrap"><table><thead><tr><th>Technician</th><th>Centre</th><th>Good On Hand</th><th>Defective On Hand</th><th>Total Received</th><th>Def. Handed Back</th></tr></thead><tbody>' + tRows + '</tbody></table></div>' : '<div class="small muted">No technician currently holds this spare part.</div>') +
+            itHtml;
+        } else if (activeTab === 'documents') {
+          var docRows = docs.map(function (d) {
+            var condBadge = d.stock_condition === 'mixed' ? badge('Mixed G/D', 'blue') : stockConditionBadge(d.stock_condition);
+            var canOpen = (d.doc_type === 'purchase_bill' || d.doc_type === 'sales_invoice' || d.doc_type === 'debit_note' || d.doc_type === 'credit_note') && d.doc_id;
+            var docLink = canOpen
+              ? '<button type="button" class="btn ghost small" style="padding:2px 6px;font-family:monospace" data-open-doc="' + esc(d.doc_type) + '" data-doc-id="' + d.doc_id + '">' + esc(d.doc_no) + '</button>'
+              : '<span class="mono strong">' + esc(d.doc_no) + '</span>';
+            var dirColor = d.direction === 'in' ? 'var(--green)' : (d.direction === 'out' ? 'var(--orange)' : 'var(--navy)');
+            var dirSign = d.direction === 'in' ? '+' : (d.direction === 'out' ? '−' : '⇄ ');
+            return '<tr>' +
+              '<td style="white-space:nowrap">' + esc(d.date) + '</td>' +
+              '<td style="white-space:nowrap">' + badge(stockDocTypeLabel(d.doc_type), d.direction === 'in' ? 'green' : (d.direction === 'transfer' ? 'blue' : 'grey')) + '</td>' +
+              '<td style="white-space:nowrap">' + docLink + '</td>' +
+              '<td>' + esc(d.party) + (d.notes ? '<div class="sub">' + esc(d.notes) + '</div>' : '') + '</td>' +
+              '<td style="white-space:nowrap">' + condBadge + '</td>' +
+              '<td class="tnum" style="white-space:nowrap;color:' + dirColor + ';font-weight:700">' + dirSign + d.qty + '</td>' +
+              '<td class="tnum" style="white-space:nowrap">' + (d.amount != null ? fmtRs(d.amount) : '—') + '</td>' +
+              '<td style="white-space:nowrap">' + badge(d.status, 'grey') + '</td>' +
+              '</tr>';
+          }).join('');
+          bodyEl.innerHTML =
+            '<div class="small muted mb">Complete trail across Purchase Bills, Sales Invoices, Centre Transfers/Returns, Debit Notes, Credit Notes, Job Usages, Warehouse Entries, and OEM Claims.</div>' +
+            (docs.length ? '<div class="table-wrap"><table class="sp-doc-table"><thead><tr><th>Date</th><th>Document</th><th>Voucher No</th><th>Party / Location</th><th>Condition</th><th>Qty</th><th>Amount</th><th>Status</th></tr></thead><tbody>' + docRows + '</tbody></table></div>' : '<div class="empty">No document history recorded yet for this item.</div>');
+
+          bodyEl.querySelectorAll('[data-open-doc]').forEach(function (btn) {
+            btn.onclick = function () {
+              var dt = btn.dataset.openDoc;
+              var did = Number(btn.dataset.docId);
+              if (dt === 'purchase_bill') openPurchaseDetailModal(did, onReloadPanel);
+              else if (dt === 'sales_invoice') openSalesDetailModal(did, { readOnly: false, onUpdated: onReloadPanel });
+              else if (dt === 'debit_note') openDebitNoteDetailModal(did, onReloadPanel);
+              else if (dt === 'credit_note') openCreditNoteDetailModal(did, onReloadPanel);
+            };
+          });
+        } else {
+          var lRows = ledger.map(function (e) {
+            var qColor = e.qty_change > 0 ? 'var(--green)' : 'var(--orange)';
+            return '<tr>' +
+              '<td>' + esc(e.posting_date) + '</td>' +
+              '<td class="mono">' + esc(e.warehouse) + (e.centre_name ? '<div class="sub">' + esc(e.centre_name) + '</div>' : (e.technician_name ? '<div class="sub">' + esc(e.technician_name) + '</div>' : '')) + '</td>' +
+              '<td>' + stockConditionBadge(e.stock_condition) + '</td>' +
+              '<td class="tnum" style="color:' + qColor + ';font-weight:700">' + (e.qty_change > 0 ? '+' : '') + e.qty_change + '</td>' +
+              '<td class="tnum">' + fmtRs(e.valuation_rate || 0) + '</td>' +
+              '<td><b>' + esc(String(e.voucher_type || '').replace(/_/g, ' ')) + '</b><div class="sub mono">' + esc(e.voucher_no || '') + '</div></td>' +
+              '<td>' + esc(e.notes || '—') + '</td>' +
+              '</tr>';
+          }).join('');
+          bodyEl.innerHTML = ledger.length
+            ? '<div class="table-wrap"><table><thead><tr><th>Date</th><th>Warehouse / Bucket</th><th>Condition</th><th>Qty Change</th><th>Rate</th><th>Voucher</th><th>Notes</th></tr></thead><tbody>' + lRows + '</tbody></table></div>'
+            : '<div class="empty">No stock ledger entries recorded for this item yet.</div>';
+        }
+      }
+
+      m.querySelectorAll('[data-siht]').forEach(function (b) {
+        b.onclick = function () { activeTab = b.dataset.siht; renderTab(); };
+      });
+      renderTab();
+    } catch (e) { toast(e.message || 'Unable to load item stock history', 'error'); }
+  }
+
+  function renderStockPanel() {
+    var fSearch = '';
+    var fType = 'all';
+    var fProduct = '';
+    var fFilter = 'all';
+    var productsCache = [];
+
+    renderStaffShell(
+      '#/app/stock-panel',
+      'Stock Panel — Availability & History',
+      '<div class="loading"><div class="spinner"></div>Loading unified stock availability…</div>',
+      '<button type="button" class="btn secondary small" id="sp-goto-pur">+ Purchase Bill</button>' +
+      '<button type="button" class="btn small" id="sp-goto-sal">+ Sales Invoice</button>'
+    );
+    var body = document.getElementById('main-body');
+
+    var gotoPur = document.getElementById('sp-goto-pur');
+    if (gotoPur) gotoPur.onclick = function () { openPurchaseFormModal(null, null, function () { load(); }); };
+    var gotoSal = document.getElementById('sp-goto-sal');
+    if (gotoSal) gotoSal.onclick = function () { openSalesFormModal(null, function () { load(); }); };
+
+    async function load() {
+      try {
+        var q = {};
+        if (fType && fType !== 'all') q.item_type = fType;
+        if (fProduct) q.product_id = fProduct;
+        if (fFilter && fFilter !== 'all') q.filter = fFilter;
+        if (fSearch) q.search = fSearch;
+
+        var [data, prodRes] = await Promise.all([
+          Api.get('/api/v1/erp/stock-panel', q),
+          productsCache.length ? Promise.resolve({ items: productsCache }) : Api.get('/api/v1/products').catch(function () { return { items: [] }; })
+        ]);
+        if (!productsCache.length) {
+          productsCache = Api.itemsOf(prodRes).items || [];
+        }
+        var sum = data.summary || {};
+        var items = data.items || [];
+
+        var guide = renderFlowGuide('How Stock Availability Stays Synchronized', 'Every Purchase Bill, Sales Invoice, Centre Dispatch/Return, Debit Note, and Credit Note updates Good and Defective buckets live.', [
+          ['Good vs Defective', 'Choose Good or Defective stock on every Purchase Bill, Sales Invoice, Debit Note, Credit Note, or Return.'],
+          ['Click Any Item', 'Click a Spare Part or Finished Model row to inspect exact quantities sent to each Service Centre and full voucher history.'],
+          ['Real-Time Valuation', 'Totals combine Owner Warehouse, all Service Centres, Technicians, and In-Transit Challans/OEM Claims.']
+        ]);
+
+        var defValHint = sum.defective_valuation_mode === 'full' ? 'Includes defective stock' : (sum.defective_valuation_mode === 'scrap' ? 'Defective valued at scrap rate' : 'Excludes defective stock');
+        var kpis = '<div class="stat-grid sp-kpi-grid-3">' +
+          '<div class="stat"><div class="label">Total SKUs</div><div class="value">' + (sum.total_skus || 0) + '</div><div class="hint">' + (sum.spare_parts_count || 0) + ' parts · ' + (sum.finished_models_count || 0) + ' models</div></div>' +
+          '<div class="stat"><div class="label">Warehouse Good</div><div class="value" style="color:var(--green)">' + (sum.wh_good_total || 0) + '</div><div class="hint">Ready to sell / dispatch</div></div>' +
+          '<div class="stat"><div class="label">Warehouse Defective</div><div class="value" style="color:' + ((sum.wh_defective_total || 0) > 0 ? 'var(--orange)' : 'var(--navy)') + '">' + (sum.wh_defective_total || 0) + '</div><div class="hint">Pending repair / OEM claim</div></div>' +
+          '<div class="stat"><div class="label">At Centres (G / D)</div><div class="value" style="color:var(--navy)">' + (sum.centres_good_total || 0) + ' <span style="font-size:14px;color:var(--orange)">/ ' + (sum.centres_defective_total || 0) + '</span></div><div class="hint">With Technicians: ' + (sum.techs_good_total || 0) + ' G / ' + (sum.techs_defective_total || 0) + ' D</div></div>' +
+          '<div class="stat"><div class="label">In-Transit &amp; Claims</div><div class="value">' + (sum.in_transit_total || 0) + '</div><div class="hint">' + (sum.low_stock_count || 0) + ' low stock alerts</div></div>' +
+          '<div class="stat"><div class="label">Est. Stock Value</div><div class="value" style="color:var(--navy)">' + fmtRs(sum.estimated_value_total || 0) + '</div><div class="hint">' + defValHint + '</div></div>' +
+          '</div>';
+
+        var rowsHtml = items.map(function (r) {
+          var sub = [r.product_name, r.range_name, r.item_type === 'part' ? r.model_name : ''].filter(Boolean).join(' › ');
+          var alertBadges = '';
+          if (r.is_low_stock) alertBadges += ' ' + badge('Low', 'red');
+          if (r.total_defective > 0) alertBadges += ' ' + badge(r.total_defective + ' Def', 'amber');
+          var serialInfo = r.serial_summary ? ('<div class="sub">Serials: ' + r.serial_summary.available + ' avail / ' + r.serial_summary.sold + ' sold</div>') : '';
+          return '<tr style="cursor:pointer" data-sp-row="' + esc(r.item_type) + '" data-sp-id="' + r.item_id + '">' +
+            '<td><b class="mono">' + esc(r.code) + '</b><div>' + badge(r.item_type === 'part' ? 'Spare Part' : 'Finished', r.item_type === 'part' ? 'grey' : 'navy') + '</div></td>' +
+            '<td><b>' + esc(r.name) + '</b>' + alertBadges + '<div class="sub">' + esc(sub || '—') + '</div>' + serialInfo + '</td>' +
+            '<td class="tnum" style="color:var(--green);font-weight:700">' + r.wh_good + '</td>' +
+            '<td class="tnum" style="color:' + (r.wh_defective > 0 ? 'var(--orange);font-weight:700' : 'var(--muted)') + '">' + r.wh_defective + '</td>' +
+            '<td class="tnum">' + (r.item_type === 'part' ? ('<b>' + r.centres_good + '</b> <span class="muted">/</span> <span style="color:' + (r.centres_defective > 0 ? 'var(--orange);font-weight:700' : 'var(--muted)') + '">' + r.centres_defective + '</span>') : '—') + '</td>' +
+            '<td class="tnum">' + (r.item_type === 'part' ? (r.techs_good + ' <span class="muted">/</span> ' + r.techs_defective) : '—') + '</td>' +
+            '<td class="tnum">' + (r.in_transit_qty || 0) + '</td>' +
+            '<td class="tnum strong">' + r.total_qty + '<div class="sub">G:' + r.total_good + ' D:' + r.total_defective + '</div></td>' +
+            '<td class="tnum">' + fmtRs(r.estimated_value) + '<div class="sub">' + (r.unit_rate > 0 ? ('@ ' + fmtRs(r.unit_rate)) : 'No bill rate') + '</div></td>' +
+            '<td><button type="button" class="btn secondary small" data-sp-open="' + esc(r.item_type) + '" data-sp-id="' + r.item_id + '">History</button></td>' +
+            '</tr>';
+        }).join('');
+
+        body.innerHTML = guide + kpis +
+          '<div class="card">' +
+          '<div class="toolbar">' +
+          '<div class="field" style="flex:1.5"><label for="sp-q">Search Item / Code / Model</label><input id="sp-q" value="' + esc(fSearch) + '" placeholder="e.g. Capacitor, Motor, CAP-25, Aero"></div>' +
+          '<div class="field"><label for="sp-type">Item Type</label><select id="sp-type">' +
+          '<option value="all"' + (fType === 'all' ? ' selected' : '') + '>All Items</option>' +
+          '<option value="part"' + (fType === 'part' ? ' selected' : '') + '>Spare Parts Only</option>' +
+          '<option value="finished_product"' + (fType === 'finished_product' ? ' selected' : '') + '>Finished Products Only</option>' +
+          '</select></div>' +
+          '<div class="field"><label for="sp-prod">Product</label><select id="sp-prod"><option value="">All Products</option>' +
+          productsCache.map(function (p) { return '<option value="' + p.id + '"' + (String(fProduct) === String(p.id) ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
+          '</select></div>' +
+          '<div class="field"><label for="sp-flt">Quick Filter</label><select id="sp-flt">' +
+          '<option value="all"' + (fFilter === 'all' ? ' selected' : '') + '>All Availability</option>' +
+          '<option value="low_stock"' + (fFilter === 'low_stock' ? ' selected' : '') + '>Low Stock (≤ ' + (sum.low_stock_threshold || 5) + ')</option>' +
+          '<option value="has_defective"' + (fFilter === 'has_defective' ? ' selected' : '') + '>Has Defective Stock</option>' +
+          '<option value="at_centres"' + (fFilter === 'at_centres' ? ' selected' : '') + '>Held at Centres</option>' +
+          '</select></div>' +
+          '<button type="button" class="btn small" id="sp-apply">Filter</button>' +
+          '<button type="button" class="btn ghost small" id="sp-reset">Reset</button>' +
+          '</div>' +
+          (items.length
+            ? '<div class="table-wrap"><table><thead><tr><th>Code &amp; Type</th><th>Item Name &amp; Hierarchy</th><th>WH Good</th><th>WH Def.</th><th>Centres (G / D)</th><th>Techs (G / D)</th><th>In-Transit</th><th>Total Stock</th><th>Est. Value</th><th>Details</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>'
+            : '<div class="empty">No items match your current filter.</div>') +
+          '</div>';
+
+        var applyFn = function () {
+          fSearch = body.querySelector('#sp-q').value.trim();
+          fType = body.querySelector('#sp-type').value;
+          fProduct = body.querySelector('#sp-prod').value;
+          fFilter = body.querySelector('#sp-flt').value;
+          load();
+        };
+        body.querySelector('#sp-apply').onclick = applyFn;
+        body.querySelector('#sp-q').onkeydown = function (ev) { if (ev.key === 'Enter') applyFn(); };
+        body.querySelector('#sp-type').onchange = applyFn;
+        body.querySelector('#sp-prod').onchange = applyFn;
+        body.querySelector('#sp-flt').onchange = applyFn;
+        body.querySelector('#sp-reset').onclick = function () {
+          fSearch = ''; fType = 'all'; fProduct = ''; fFilter = 'all'; load();
+        };
+
+        body.querySelectorAll('[data-sp-row]').forEach(function (tr) {
+          tr.onclick = function (ev) {
+            if (ev.target && ev.target.closest('button')) return;
+            openStockItemHistoryModal(tr.dataset.spRow, Number(tr.dataset.spId), load);
+          };
+        });
+        body.querySelectorAll('[data-sp-open]').forEach(function (btn) {
+          btn.onclick = function (ev) {
+            ev.stopPropagation();
+            openStockItemHistoryModal(btn.dataset.spOpen, Number(btn.dataset.spId), load);
+          };
+        });
+      } catch (e) {
+        body.innerHTML = '<div class="empty">' + esc(e.message || 'Unable to load Stock Panel') + '</div>';
+      }
+    }
+
+    load();
+    startPanelAutoRefresh('#/app/stock-panel', load, 5000);
   }
 
   // ---------- Stock Ledger, Reconciliation, OEM Claims & Batch QC ----------

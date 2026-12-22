@@ -134,7 +134,8 @@ export const EXPECTED_SUPABASE_TABLES: TableSchemaExpectation[] = [
   },
   {
     table: 'purchase_items',
-    requiredColumns: ['id', 'purchase_id', 'item_type', 'model_id', 'part_id', 'qty', 'rate', 'line_total'],
+    requiredColumns: ['id', 'purchase_id', 'item_type', 'model_id', 'part_id', 'qty', 'rate', 'line_total', 'stock_condition'],
+    criticalRecentColumns: ['stock_condition'],
   },
   { table: 'purchase_payments', requiredColumns: ['id', 'purchase_id', 'amount', 'mode', 'paid_at'] },
   {
@@ -143,8 +144,8 @@ export const EXPECTED_SUPABASE_TABLES: TableSchemaExpectation[] = [
   },
   {
     table: 'sales_items',
-    requiredColumns: ['id', 'sales_id', 'item_type', 'model_id', 'part_id', 'qty', 'rate', 'line_total', 'credit_centre_stock'],
-    criticalRecentColumns: ['credit_centre_stock'],
+    requiredColumns: ['id', 'sales_id', 'item_type', 'model_id', 'part_id', 'qty', 'rate', 'line_total', 'credit_centre_stock', 'stock_condition'],
+    criticalRecentColumns: ['credit_centre_stock', 'stock_condition'],
   },
   { table: 'sales_payments', requiredColumns: ['id', 'sales_id', 'amount', 'mode', 'paid_at'] },
   {

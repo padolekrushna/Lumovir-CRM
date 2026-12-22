@@ -510,7 +510,8 @@ create table if not exists purchase_items (
   taxable_amount numeric(12, 2) not null default 0,
   gst_amount numeric(12, 2) not null default 0,
   line_total numeric(12, 2) not null default 0,
-  batch_id bigint references serial_batches(id) on delete set null
+  batch_id bigint references serial_batches(id) on delete set null,
+  stock_condition text not null default 'good' check (stock_condition in ('good', 'defective'))
 );
 
 create table if not exists purchase_payments (
@@ -563,7 +564,8 @@ create table if not exists sales_items (
   line_total numeric(12, 2) not null default 0,
   batch_id bigint references serial_batches(id) on delete set null,
   serial_nos jsonb not null default '[]'::jsonb,
-  credit_centre_stock boolean not null default false
+  credit_centre_stock boolean not null default false,
+  stock_condition text not null default 'good' check (stock_condition in ('good', 'defective'))
 );
 
 create table if not exists sales_payments (
@@ -764,6 +766,16 @@ create table if not exists supplier_claims (
   outcomes jsonb not null default '[]'::jsonb,
   created_at timestamptz not null default now()
 );
+
+-- Additive Good / Defective condition support on Purchase Bills & Sales Invoices
+alter table if exists purchase_items
+  add column if not exists stock_condition text not null default 'good'
+  check (stock_condition in ('good', 'defective'));
+
+alter table if exists sales_items
+  add column if not exists stock_condition text not null default 'good'
+  check (stock_condition in ('good', 'defective'));
+
 
 
 

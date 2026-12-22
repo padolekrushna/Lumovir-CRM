@@ -930,6 +930,7 @@ export function buildSnapshotPayload(includePinDirectory: boolean) {
         gst_amount: it.gst_amount,
         line_total: it.line_total,
         batch_id: it.batch_id ?? null,
+        stock_condition: it.stock_condition === 'defective' ? 'defective' : 'good',
       })),
     },
     {
@@ -989,6 +990,7 @@ export function buildSnapshotPayload(includePinDirectory: boolean) {
         batch_id: it.batch_id ?? null,
         serial_nos: it.serial_nos || [],
         credit_centre_stock: Boolean(it.credit_centre_stock),
+        stock_condition: it.stock_condition === 'defective' ? 'defective' : 'good',
       })),
     },
     {
@@ -2075,6 +2077,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     gst_amount: cleanNum(r.gst_amount, 0),
     line_total: cleanNum(r.line_total, 0),
     batch_id: r.batch_id != null ? Number(r.batch_id) : null,
+    stock_condition: r.stock_condition === 'defective' ? 'defective' : 'good',
   }));
 
   db.purchasePayments = purchasePayments.map((r) => ({
@@ -2128,6 +2131,7 @@ async function hydrateFromSupabase(client: SupabaseClient): Promise<void> {
     batch_id: r.batch_id != null ? Number(r.batch_id) : null,
     serial_nos: Array.isArray(r.serial_nos) ? r.serial_nos.map(String) : [],
     credit_centre_stock: Boolean(r.credit_centre_stock),
+    stock_condition: r.stock_condition === 'defective' ? 'defective' : 'good',
   }));
 
   db.salesPayments = salesPayments.map((r) => ({

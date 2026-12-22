@@ -3,6 +3,8 @@ import { requireRole, type AuthRequest } from '../auth.js';
 import { db } from '../store.js';
 import {
   backfillOpeningStockLedger,
+  buildStockItemDetail,
+  buildStockPanelOverview,
   buildStockReconciliationReport,
   createSupplierClaim,
   enrichSupplierClaim,
@@ -15,6 +17,34 @@ export const erpRouter = Router();
 
 const ownerOnly = requireRole('owner');
 const ownerOrCentre = requireRole('owner', 'centre_admin');
+
+erpRouter.get('/stock-panel', ownerOnly, (req, res) => {
+  const result = buildStockPanelOverview({
+    item_type: req.query.item_type ? String(req.query.item_type) : 'all',
+    product_id: req.query.product_id ? Number(req.query.product_id) : null,
+    search: req.query.search ? String(req.query.search) : null,
+    filter: req.query.filter ? String(req.query.filter) : 'all',
+  });
+  res.json(result);
+});
+
+erpRouter.get('/stock-panel/item/:type/:id', ownerOnly, (req, res, next) => {
+  try {
+    const rawType = String(req.params.type || '').trim();
+    if (rawType !== 'part' && rawType !== 'finished_product') {
+      res.status(400).json({ detail: 'Invalid item type; expected part or finished_product' });
+      return;
+    }
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ detail: 'Invalid item id' });
+      return;
+    }
+    res.json(buildStockItemDetail(rawType, id));
+  } catch (err) {
+    next(err);
+  }
+});
 
 erpRouter.get('/stock-ledger', ownerOrCentre, (req: AuthRequest, res) => {
   const isCentre = req.user!.role === 'centre_admin';

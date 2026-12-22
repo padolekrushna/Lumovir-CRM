@@ -42,9 +42,10 @@ export function getPartValuationRate(
   condition: StockConditionCode = 'good'
 ): number {
   if (!partId) return 0;
-  const latestPurchase = [...db.purchaseItems]
+  const partPurchases = db.purchaseItems
     .filter((pi) => pi.item_type === 'part' && pi.part_id === partId && pi.rate > 0)
-    .sort((a, b) => b.id - a.id)[0];
+    .sort((a, b) => b.id - a.id);
+  const latestPurchase = partPurchases.find((pi) => pi.stock_condition !== 'defective') || partPurchases[0];
   const basePrice = round2(Number(latestPurchase?.rate || 0));
   if (condition === 'good' || condition === 'in_transit') return basePrice;
   if (condition === 'scrap') return 0;
@@ -62,9 +63,10 @@ export function getModelValuationRate(
   condition: StockConditionCode = 'good'
 ): number {
   if (!modelId) return 0;
-  const latestPurchase = [...db.purchaseItems]
+  const modelPurchases = db.purchaseItems
     .filter((pi) => pi.item_type === 'finished_product' && pi.model_id === modelId && pi.rate > 0)
-    .sort((a, b) => b.id - a.id)[0];
+    .sort((a, b) => b.id - a.id);
+  const latestPurchase = modelPurchases.find((pi) => pi.stock_condition !== 'defective') || modelPurchases[0];
   const baseRate = round2(Number(latestPurchase?.rate || 0));
   if (condition === 'good' || condition === 'in_transit') return baseRate;
   if (condition === 'scrap') return 0;
@@ -1104,3 +1106,733 @@ export function getAgedDefectiveCustodyReport(scopedCentreId?: number | null) {
     items: rows.sort((a, b) => b.oldest_age_days - a.oldest_age_days),
   };
 }
+
+export interface StockPanelFilters {
+  item_type?: 'all' | 'part' | 'finished_product' | string;
+  product_id?: number | null;
+  search?: string | null;
+  filter?: 'all' | 'low_stock' | 'has_defective' | 'at_centres' | string;
+}
+
+export function buildStockPanelOverview(filters: StockPanelFilters = {}) {
+  const lowThreshold = Math.max(1, Number(db.settings.get('low_stock_threshold')?.value || 5));
+
+  const latestTs = (dates: Array<string | null | undefined>): string | null => {
+    let best: string | null = null;
+    for (const d of dates) {
+      if (!d) continue;
+      if (!best || d > best) best = d;
+    }
+    return best;
+  };
+
+  const partRows = db.parts.map((part) => {
+    const model = part.model_id ? db.models.find((m) => m.id === part.model_id) || null : null;
+    const range = model?.range_id ? db.ranges.find((r) => r.id === model.range_id) || null : null;
+    const product = model?.product_id ? db.products.find((p) => p.id === model.product_id) || null : null;
+
+    const wh = getWarehouseStock(part.id);
+    const cRows = db.centreStock.filter((cs) => cs.part_id === part.id);
+    const tRows = db.techStock.filter((ts) => ts.part_id === part.id);
+
+    const centresGood = cRows.reduce((s, r) => s + Number(r.good_qty || 0), 0);
+    const centresDef = cRows.reduce((s, r) => s + Number(r.defective_qty || 0), 0);
+    const techsGood = tRows.reduce((s, r) => s + Number(r.good_qty || 0), 0);
+    const techsDef = tRows.reduce((s, r) => s + Number(r.defective_qty || 0), 0);
+
+    const partChallans = db.challans.filter((c) => c.part_id === part.id && c.status !== 'cancelled');
+    const inTransitChallansQty = partChallans
+      .filter((c) => (c.type === 'transfer' && c.status === 'dispatched') || (c.type === 'return' && c.status === 'created'))
+      .reduce((s, c) => s + Number(c.qty_good || 0) + Number(c.qty_defective || 0), 0);
+    const pendingClaimsQty = db.supplierClaims
+      .filter((cl) => cl.item_type === 'part' && cl.part_id === part.id)
+      .reduce(
+        (s, cl) =>
+          s +
+          Math.max(
+            0,
+            cl.qty_sent -
+              (cl.qty_replaced + cl.qty_repaired + cl.qty_credited + cl.qty_rejected + cl.qty_scrapped)
+          ),
+        0
+      );
+    const inTransitQty = inTransitChallansQty + pendingClaimsQty;
+
+    const pItems = db.purchaseItems.filter((pi) => pi.item_type === 'part' && pi.part_id === part.id);
+    const purchasedGood = pItems
+      .filter((pi) => pi.stock_condition !== 'defective')
+      .reduce((s, pi) => s + Number(pi.qty || 0), 0);
+    const purchasedDef = pItems
+      .filter((pi) => pi.stock_condition === 'defective')
+      .reduce((s, pi) => s + Number(pi.qty || 0), 0);
+
+    const sItems = db.salesItems.filter((si) => si.item_type === 'part' && si.part_id === part.id);
+    const soldGood = sItems
+      .filter((si) => si.stock_condition !== 'defective')
+      .reduce((s, si) => s + Number(si.qty || 0), 0);
+    const soldDef = sItems
+      .filter((si) => si.stock_condition === 'defective')
+      .reduce((s, si) => s + Number(si.qty || 0), 0);
+
+    const challanSentQty = partChallans
+      .filter((c) => c.type === 'transfer')
+      .reduce((s, c) => s + Number(c.qty_good || 0) + Number(c.qty_defective || 0), 0);
+    const invoiceCentreSentQty = sItems
+      .filter((si) => {
+        if (!si.credit_centre_stock) return false;
+        const inv = db.salesInvoices.find((i) => i.id === si.sales_id);
+        return inv?.buyer_type === 'centre';
+      })
+      .reduce((s, si) => s + Number(si.qty || 0), 0);
+    const dispatchedToCentresQty = challanSentQty + invoiceCentreSentQty;
+
+    const returnedGoodFromCentres = partChallans
+      .filter((c) => c.type === 'return')
+      .reduce((s, c) => s + Number(c.qty_good || 0), 0);
+    const returnedDefFromCentres = cRows.reduce((s, r) => s + Number(r.defective_returned_owner || 0), 0);
+    const returnedFromCentresQty = returnedGoodFromCentres + returnedDefFromCentres;
+
+    const usedOnJobsQty = db.partUsages
+      .filter((u) => u.part_id === part.id)
+      .reduce((s, u) => s + Number(u.qty || 0), 0);
+
+    const dnQty = db.debitNoteItems
+      .filter((di) => {
+        if (di.item_type !== 'part' || di.part_id !== part.id) return false;
+        const dn = db.debitNotes.find((d) => d.id === di.debit_note_id);
+        return dn && dn.status !== 'cancelled' && dn.update_stock !== false;
+      })
+      .reduce((s, di) => s + Number(di.qty || 0), 0);
+
+    const cnQty = db.creditNoteItems
+      .filter((ci) => {
+        if (ci.item_type !== 'part' || ci.part_id !== part.id) return false;
+        const cn = db.creditNotes.find((c) => c.id === ci.credit_note_id);
+        return cn && (cn.status === 'issued' || cn.status === 'applied') && cn.update_stock !== false;
+      })
+      .reduce((s, ci) => s + Number(ci.qty || 0), 0);
+
+    const unitRate = getPartValuationRate(part.id, 'good');
+    const defRate = getPartValuationRate(part.id, 'defective');
+    const totalGood = wh.good_qty + centresGood + techsGood;
+    const totalDef = wh.defective_qty + centresDef + techsDef;
+    const totalQty = totalGood + totalDef + inTransitQty;
+    const estimatedValue = round2(totalGood * unitRate + totalDef * defRate);
+
+    const lastMoved = latestTs([
+      ...db.stockLedger.filter((e) => e.item_type === 'part' && e.part_id === part.id).map((e) => e.created_at),
+      ...partChallans.map((c) => c.created_at),
+      ...db.partUsages.filter((u) => u.part_id === part.id).map((u) => u.created_at),
+    ]);
+
+    return {
+      item_type: 'part' as const,
+      item_id: part.id,
+      code: part.code || `PART-${part.id}`,
+      name: part.name,
+      category: part.category || 'Spare Part',
+      unit: part.unit || 'pcs',
+      product_id: product?.id ?? null,
+      product_name: product?.name || 'Universal / Common',
+      range_id: range?.id ?? null,
+      range_name: range?.name || null,
+      model_id: model?.id ?? null,
+      model_name: model?.name || null,
+      model_code: model?.code || null,
+      wh_good: wh.good_qty,
+      wh_defective: wh.defective_qty,
+      centres_good: centresGood,
+      centres_defective: centresDef,
+      techs_good: techsGood,
+      techs_defective: techsDef,
+      in_transit_qty: inTransitQty,
+      total_good: totalGood,
+      total_defective: totalDef,
+      total_qty: totalQty,
+      unit_rate: unitRate,
+      defective_unit_rate: defRate,
+      estimated_value: estimatedValue,
+      purchased_good: purchasedGood,
+      purchased_defective: purchasedDef,
+      sold_good: soldGood,
+      sold_defective: soldDef,
+      dispatched_to_centres_qty: dispatchedToCentresQty,
+      returned_from_centres_qty: returnedFromCentresQty,
+      used_on_jobs_qty: usedOnJobsQty,
+      debit_note_qty: dnQty,
+      credit_note_qty: cnQty,
+      is_low_stock: wh.good_qty <= lowThreshold,
+      last_movement_at: lastMoved,
+      serial_summary: null as null | {
+        total: number;
+        available: number;
+        sold: number;
+        registered: number;
+        rejected: number;
+      },
+    };
+  });
+
+  const modelRows = db.models.map((model) => {
+    const product = db.products.find((p) => p.id === model.product_id) || null;
+    const range = model.range_id ? db.ranges.find((r) => r.id === model.range_id) || null : null;
+    const fs = getFinishedStock(model.id);
+    const whGood = fs.good_qty || 0;
+    const whDef = fs.defective_qty || 0;
+
+    const modelSerials = db.serials.filter((s) => s.model_id === model.id && s.status !== 'cancelled');
+    const serialSummary = {
+      total: modelSerials.length,
+      available: modelSerials.filter(
+        (s) => s.status === 'active' && !s.sales_invoice_id && !s.dealer_id && s.inspection_status !== 'rejected' && s.inspection_status !== 'quarantine'
+      ).length,
+      sold: modelSerials.filter((s) => Boolean(s.sales_invoice_id || s.dealer_id)).length,
+      registered: modelSerials.filter((s) => s.status === 'registered').length,
+      rejected: modelSerials.filter((s) => s.inspection_status === 'rejected' || s.inspection_status === 'quarantine').length,
+    };
+
+    const pendingClaimsQty = db.supplierClaims
+      .filter((cl) => cl.item_type === 'finished_product' && cl.model_id === model.id)
+      .reduce(
+        (s, cl) =>
+          s +
+          Math.max(
+            0,
+            cl.qty_sent -
+              (cl.qty_replaced + cl.qty_repaired + cl.qty_credited + cl.qty_rejected + cl.qty_scrapped)
+          ),
+        0
+      );
+
+    const pItems = db.purchaseItems.filter((pi) => pi.item_type === 'finished_product' && pi.model_id === model.id);
+    const purchasedGood = pItems
+      .filter((pi) => pi.stock_condition !== 'defective')
+      .reduce((s, pi) => s + Number(pi.qty || 0), 0);
+    const purchasedDef = pItems
+      .filter((pi) => pi.stock_condition === 'defective')
+      .reduce((s, pi) => s + Number(pi.qty || 0), 0);
+
+    const sItems = db.salesItems.filter((si) => si.item_type === 'finished_product' && si.model_id === model.id);
+    const soldGood = sItems
+      .filter((si) => si.stock_condition !== 'defective')
+      .reduce((s, si) => s + Number(si.qty || 0), 0);
+    const soldDef = sItems
+      .filter((si) => si.stock_condition === 'defective')
+      .reduce((s, si) => s + Number(si.qty || 0), 0);
+
+    const dnQty = db.debitNoteItems
+      .filter((di) => {
+        if (di.item_type !== 'finished_product' || di.model_id !== model.id) return false;
+        const dn = db.debitNotes.find((d) => d.id === di.debit_note_id);
+        return dn && dn.status !== 'cancelled' && dn.update_stock !== false;
+      })
+      .reduce((s, di) => s + Number(di.qty || 0), 0);
+
+    const cnQty = db.creditNoteItems
+      .filter((ci) => {
+        if (ci.item_type !== 'finished_product' || ci.model_id !== model.id) return false;
+        const cn = db.creditNotes.find((c) => c.id === ci.credit_note_id);
+        return cn && (cn.status === 'issued' || cn.status === 'applied') && cn.update_stock !== false;
+      })
+      .reduce((s, ci) => s + Number(ci.qty || 0), 0);
+
+    const unitRate = getModelValuationRate(model.id, 'good');
+    const defRate = getModelValuationRate(model.id, 'defective');
+    const totalQty = whGood + whDef + pendingClaimsQty;
+    const estimatedValue = round2(whGood * unitRate + whDef * defRate);
+
+    const lastMoved = latestTs(
+      db.stockLedger.filter((e) => e.item_type === 'finished_product' && e.model_id === model.id).map((e) => e.created_at)
+    );
+
+    return {
+      item_type: 'finished_product' as const,
+      item_id: model.id,
+      code: model.code,
+      name: model.name,
+      category: 'Finished Product',
+      unit: 'unit',
+      product_id: product?.id ?? null,
+      product_name: product?.name || 'Product',
+      range_id: range?.id ?? null,
+      range_name: range?.name || null,
+      model_id: model.id,
+      model_name: model.name,
+      model_code: model.code,
+      wh_good: whGood,
+      wh_defective: whDef,
+      centres_good: 0,
+      centres_defective: 0,
+      techs_good: 0,
+      techs_defective: 0,
+      in_transit_qty: pendingClaimsQty,
+      total_good: whGood,
+      total_defective: whDef,
+      total_qty: totalQty,
+      unit_rate: unitRate,
+      defective_unit_rate: defRate,
+      estimated_value: estimatedValue,
+      purchased_good: purchasedGood,
+      purchased_defective: purchasedDef,
+      sold_good: soldGood,
+      sold_defective: soldDef,
+      dispatched_to_centres_qty: 0,
+      returned_from_centres_qty: 0,
+      used_on_jobs_qty: 0,
+      debit_note_qty: dnQty,
+      credit_note_qty: cnQty,
+      is_low_stock: whGood <= lowThreshold,
+      last_movement_at: lastMoved,
+      serial_summary: serialSummary,
+    };
+  });
+
+  const allItems = [...partRows, ...modelRows];
+
+  const summary = {
+    total_skus: allItems.length,
+    spare_parts_count: partRows.length,
+    finished_models_count: modelRows.length,
+    wh_good_total: allItems.reduce((s, r) => s + r.wh_good, 0),
+    wh_defective_total: allItems.reduce((s, r) => s + r.wh_defective, 0),
+    centres_good_total: allItems.reduce((s, r) => s + r.centres_good, 0),
+    centres_defective_total: allItems.reduce((s, r) => s + r.centres_defective, 0),
+    techs_good_total: allItems.reduce((s, r) => s + r.techs_good, 0),
+    techs_defective_total: allItems.reduce((s, r) => s + r.techs_defective, 0),
+    in_transit_total: allItems.reduce((s, r) => s + r.in_transit_qty, 0),
+    low_stock_count: allItems.filter((r) => r.is_low_stock).length,
+    has_defective_count: allItems.filter((r) => r.total_defective > 0).length,
+    estimated_value_total: round2(allItems.reduce((s, r) => s + r.estimated_value, 0)),
+    low_stock_threshold: lowThreshold,
+    defective_valuation_mode: getDefectiveValuationMode(),
+  };
+
+  let filtered = allItems;
+  if (filters.item_type === 'part' || filters.item_type === 'finished_product') {
+    filtered = filtered.filter((r) => r.item_type === filters.item_type);
+  }
+  if (filters.product_id && Number.isFinite(Number(filters.product_id))) {
+    filtered = filtered.filter((r) => r.product_id === Number(filters.product_id));
+  }
+  if (filters.filter === 'low_stock') {
+    filtered = filtered.filter((r) => r.is_low_stock);
+  } else if (filters.filter === 'has_defective') {
+    filtered = filtered.filter((r) => r.total_defective > 0);
+  } else if (filters.filter === 'at_centres') {
+    filtered = filtered.filter((r) => r.centres_good + r.centres_defective > 0);
+  }
+  const q = String(filters.search || '').trim().toLowerCase();
+  if (q) {
+    filtered = filtered.filter((r) =>
+      [r.code, r.name, r.category, r.product_name, r.range_name, r.model_name, r.model_code]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q))
+    );
+  }
+
+  return {
+    generated_at: nowIso(),
+    summary,
+    total_items: filtered.length,
+    items: filtered,
+  };
+}
+
+export function buildStockItemDetail(itemType: 'part' | 'finished_product', itemId: number) {
+  const overview = buildStockPanelOverview({ item_type: itemType });
+  const item = overview.items.find((r) => r.item_type === itemType && r.item_id === Number(itemId));
+  if (!item) {
+    throw new HttpError(404, `${itemType === 'part' ? 'Spare part' : 'Product model'} not found`);
+  }
+
+  const documents: Array<{
+    doc_type: string;
+    doc_id: number | null;
+    doc_no: string;
+    date: string;
+    party: string;
+    direction: 'in' | 'out' | 'transfer' | 'adjustment';
+    stock_condition: 'good' | 'defective' | 'mixed';
+    qty: number;
+    rate: number | null;
+    amount: number | null;
+    status: string;
+    notes: string | null;
+    created_at: string;
+  }> = [];
+
+  // 1. Purchase Bills
+  for (const pi of db.purchaseItems) {
+    const match =
+      itemType === 'part'
+        ? pi.item_type === 'part' && pi.part_id === item.item_id
+        : pi.item_type === 'finished_product' && pi.model_id === item.item_id;
+    if (!match) continue;
+    const bill = db.purchaseInvoices.find((b) => b.id === pi.purchase_id);
+    if (!bill) continue;
+    const vendor = db.vendors.find((v) => v.id === bill.vendor_id);
+    documents.push({
+      doc_type: 'purchase_bill',
+      doc_id: bill.id,
+      doc_no: bill.purchase_no,
+      date: bill.bill_date,
+      party: vendor?.name || `Vendor #${bill.vendor_id}`,
+      direction: 'in',
+      stock_condition: pi.stock_condition === 'defective' ? 'defective' : 'good',
+      qty: pi.qty,
+      rate: pi.rate,
+      amount: pi.line_total,
+      status: bill.payment_status,
+      notes: bill.supplier_bill_no ? `Ref: ${bill.supplier_bill_no}` : bill.notes,
+      created_at: bill.created_at,
+    });
+  }
+
+  // 2. Sales Invoices
+  for (const si of db.salesItems) {
+    const match =
+      itemType === 'part'
+        ? si.item_type === 'part' && si.part_id === item.item_id
+        : si.item_type === 'finished_product' && si.model_id === item.item_id;
+    if (!match) continue;
+    const inv = db.salesInvoices.find((i) => i.id === si.sales_id);
+    if (!inv) continue;
+    documents.push({
+      doc_type: 'sales_invoice',
+      doc_id: inv.id,
+      doc_no: inv.invoice_no,
+      date: inv.invoice_date,
+      party: inv.buyer_name,
+      direction: inv.buyer_type === 'centre' && si.credit_centre_stock ? 'transfer' : 'out',
+      stock_condition: si.stock_condition === 'defective' ? 'defective' : 'good',
+      qty: si.qty,
+      rate: si.rate,
+      amount: si.line_total,
+      status: inv.payment_status,
+      notes:
+        inv.buyer_type === 'centre' && si.credit_centre_stock
+          ? 'Credited directly to Service Centre stock'
+          : inv.notes,
+      created_at: inv.created_at,
+    });
+  }
+
+  // 3. Debit Notes (returns/adjustments to Vendors)
+  for (const di of db.debitNoteItems) {
+    const match =
+      itemType === 'part'
+        ? di.item_type === 'part' && di.part_id === item.item_id
+        : di.item_type === 'finished_product' && di.model_id === item.item_id;
+    if (!match) continue;
+    const dn = db.debitNotes.find((d) => d.id === di.debit_note_id);
+    if (!dn) continue;
+    const vendor = db.vendors.find((v) => v.id === dn.vendor_id);
+    const cond = (di.stock_condition || dn.stock_condition) === 'good' ? 'good' : 'defective';
+    documents.push({
+      doc_type: 'debit_note',
+      doc_id: dn.id,
+      doc_no: dn.dn_no,
+      date: dn.dn_date,
+      party: vendor?.name || `Vendor #${dn.vendor_id}`,
+      direction: 'out',
+      stock_condition: cond,
+      qty: di.qty,
+      rate: di.rate,
+      amount: di.line_total,
+      status: dn.update_stock === false ? `${dn.status} (financial only)` : dn.status,
+      notes: dn.reason,
+      created_at: dn.created_at,
+    });
+  }
+
+  // 4. Credit Notes (returns from Centres / Dealers)
+  for (const ci of db.creditNoteItems) {
+    const match =
+      itemType === 'part'
+        ? ci.item_type === 'part' && ci.part_id === item.item_id
+        : ci.item_type === 'finished_product' && ci.model_id === item.item_id;
+    if (!match) continue;
+    const cn = db.creditNotes.find((c) => c.id === ci.credit_note_id);
+    if (!cn) continue;
+    const party =
+      cn.recipient_type === 'centre'
+        ? db.centres.find((c) => c.id === cn.recipient_id)?.name || `Centre #${cn.recipient_id}`
+        : db.dealers.find((d) => d.id === cn.recipient_id)?.name || `Dealer #${cn.recipient_id}`;
+    const cond = (ci.stock_condition || cn.stock_condition) === 'good' ? 'good' : 'defective';
+    documents.push({
+      doc_type: 'credit_note',
+      doc_id: cn.id,
+      doc_no: cn.cn_no,
+      date: cn.cn_date,
+      party,
+      direction: 'in',
+      stock_condition: cond,
+      qty: ci.qty,
+      rate: ci.rate,
+      amount: ci.line_total,
+      status: cn.update_stock === false ? `${cn.status} (financial only)` : cn.status,
+      notes: cn.reason,
+      created_at: cn.created_at,
+    });
+  }
+
+  // 5. OEM / Supplier Claims
+  for (const cl of db.supplierClaims) {
+    const match =
+      itemType === 'part'
+        ? cl.item_type === 'part' && cl.part_id === item.item_id
+        : cl.item_type === 'finished_product' && cl.model_id === item.item_id;
+    if (!match) continue;
+    const vendor = db.vendors.find((v) => v.id === cl.vendor_id);
+    documents.push({
+      doc_type: 'oem_claim',
+      doc_id: cl.id,
+      doc_no: cl.claim_no,
+      date: cl.dispatch_date,
+      party: vendor?.name || `Vendor #${cl.vendor_id}`,
+      direction: 'out',
+      stock_condition: 'defective',
+      qty: cl.qty_sent,
+      rate: null,
+      amount: null,
+      status: cl.status,
+      notes: cl.notes,
+      created_at: cl.created_at,
+    });
+  }
+
+  // Centre & Tech breakdown (for spare parts)
+  const centres =
+    itemType === 'part'
+      ? db.centres.map((centre) => {
+          const cs = db.centreStock.find((r) => r.centre_id === centre.id && r.part_id === item.item_id);
+          const cChallans = db.challans.filter(
+            (c) => c.centre_id === centre.id && c.part_id === item.item_id && c.status !== 'cancelled'
+          );
+          const challanSentGood = cChallans
+            .filter((c) => c.type === 'transfer')
+            .reduce((s, c) => s + Number(c.qty_good || 0), 0);
+          const challanSentDef = cChallans
+            .filter((c) => c.type === 'transfer')
+            .reduce((s, c) => s + Number(c.qty_defective || 0), 0);
+          const invSentGood = db.salesItems
+            .filter((si) => {
+              if (si.item_type !== 'part' || si.part_id !== item.item_id || !si.credit_centre_stock || si.stock_condition === 'defective') {
+                return false;
+              }
+              const inv = db.salesInvoices.find((i) => i.id === si.sales_id);
+              return inv?.buyer_type === 'centre' && inv.centre_id === centre.id;
+            })
+            .reduce((s, si) => s + Number(si.qty || 0), 0);
+          const invSentDef = db.salesItems
+            .filter((si) => {
+              if (si.item_type !== 'part' || si.part_id !== item.item_id || !si.credit_centre_stock || si.stock_condition !== 'defective') {
+                return false;
+              }
+              const inv = db.salesInvoices.find((i) => i.id === si.sales_id);
+              return inv?.buyer_type === 'centre' && inv.centre_id === centre.id;
+            })
+            .reduce((s, si) => s + Number(si.qty || 0), 0);
+          const retGood = cChallans
+            .filter((c) => c.type === 'return')
+            .reduce((s, c) => s + Number(c.qty_good || 0), 0);
+          const retDef = cs?.defective_returned_owner || 0;
+          const techIdsInCentre = new Set(
+            db.staffUsers.filter((u) => u.centre_id === centre.id).map((u) => u.id)
+          );
+          const usedOnJobs = db.partUsages
+            .filter((u) => {
+              if (u.part_id !== item.item_id) return false;
+              if (u.technician_id && techIdsInCentre.has(u.technician_id)) return true;
+              const comp = db.complaints.find((cmp) => cmp.id === u.complaint_id);
+              return comp?.centre_id === centre.id;
+            })
+            .reduce((s, u) => s + Number(u.qty || 0), 0);
+
+          return {
+            centre_id: centre.id,
+            centre_name: centre.name,
+            city: centre.city,
+            good_qty: cs?.good_qty || 0,
+            defective_qty: cs?.defective_qty || 0,
+            sent_good_qty: challanSentGood + invSentGood,
+            sent_defective_qty: challanSentDef + invSentDef,
+            sent_qty: challanSentGood + challanSentDef + invSentGood + invSentDef,
+            returned_good_qty: retGood,
+            returned_defective_qty: retDef,
+            issued_to_tech_qty: cs?.good_issued_tech || 0,
+            used_on_jobs_qty: usedOnJobs,
+          };
+        })
+      : [];
+
+  const technicians =
+    itemType === 'part'
+      ? db.techStock
+          .filter((ts) => ts.part_id === item.item_id && (ts.good_qty > 0 || (ts.defective_qty || 0) > 0 || ts.good_received > 0))
+          .map((ts) => {
+            const tech = db.staffUsers.find((u) => u.id === ts.technician_id);
+            const centre = db.centres.find((c) => c.id === (tech?.centre_id ?? ts.centre_id));
+            return {
+              technician_id: ts.technician_id,
+              technician_name: tech?.name || `Tech #${ts.technician_id}`,
+              centre_id: centre?.id ?? ts.centre_id,
+              centre_name: centre?.name || `Centre #${ts.centre_id}`,
+              good_qty: ts.good_qty,
+              defective_qty: ts.defective_qty || 0,
+              good_received: ts.good_received,
+              defective_handed_back: ts.defective_handed_back,
+            };
+          })
+      : [];
+
+  const inTransitChallans =
+    itemType === 'part'
+      ? db.challans
+          .filter(
+            (c) =>
+              c.part_id === item.item_id &&
+              ((c.type === 'transfer' && c.status === 'dispatched') || (c.type === 'return' && c.status === 'created'))
+          )
+          .map((c) => {
+            const centre = db.centres.find((ct) => ct.id === c.centre_id);
+            return {
+              id: c.id,
+              challan_no: c.challan_no,
+              type: c.type,
+              centre_name: centre?.name || `Centre #${c.centre_id}`,
+              qty_good: c.qty_good,
+              qty_defective: c.qty_defective,
+              status: c.status,
+              created_at: c.created_at,
+            };
+          })
+      : [];
+
+  // 6. Challans (for parts)
+  if (itemType === 'part') {
+    for (const c of db.challans) {
+      if (c.part_id !== item.item_id) continue;
+      const centre = db.centres.find((ct) => ct.id === c.centre_id);
+      const cond: 'good' | 'defective' | 'mixed' =
+        c.qty_good > 0 && c.qty_defective > 0
+          ? 'mixed'
+          : c.qty_defective > 0
+            ? 'defective'
+            : 'good';
+      documents.push({
+        doc_type: c.type === 'return' ? 'centre_return_challan' : 'centre_dispatch_challan',
+        doc_id: c.id,
+        doc_no: c.challan_no,
+        date: String(c.created_at || '').slice(0, 10),
+        party: centre?.name || `Centre #${c.centre_id}`,
+        direction: 'transfer',
+        stock_condition: cond,
+        qty: Number(c.qty_good || 0) + Number(c.qty_defective || 0),
+        rate: null,
+        amount: null,
+        status: c.status,
+        notes:
+          cond === 'mixed'
+            ? `Good: ${c.qty_good}, Defective: ${c.qty_defective}`
+            : c.type === 'return'
+              ? `Return from ${centre?.name || 'Centre'}`
+              : `Sent to ${centre?.name || 'Centre'}`,
+        created_at: c.created_at,
+      });
+    }
+
+    // 7. Job / Complaint usages
+    for (const u of db.partUsages) {
+      if (u.part_id !== item.item_id) continue;
+      const comp = db.complaints.find((cmp) => cmp.id === u.complaint_id);
+      const cust = comp ? db.customers.find((cu) => cu.id === comp.customer_id) : null;
+      const centre = comp ? db.centres.find((ct) => ct.id === comp.centre_id) : null;
+      documents.push({
+        doc_type: 'job_usage',
+        doc_id: comp?.id ?? null,
+        doc_no: comp?.complaint_no || `CMP-${u.complaint_id}`,
+        date: String(u.created_at || '').slice(0, 10),
+        party: `${u.used_by || 'Technician'}${centre ? ' · ' + centre.name : ''}`,
+        direction: 'out',
+        stock_condition: 'good',
+        qty: u.qty,
+        rate: null,
+        amount: null,
+        status: u.defective_submitted_to_centre
+          ? 'defective returned'
+          : u.defective_collected
+            ? 'defective collected'
+            : 'fitted',
+        notes: cust?.name ? `Customer: ${cust.name}` : null,
+        created_at: u.created_at,
+      });
+    }
+  }
+
+  // 8. Warehouse manual adjustments (non-purchase-bill warehousePurchases)
+  if (itemType === 'part') {
+    for (const wp of db.warehousePurchases) {
+      if (wp.part_id !== item.item_id) continue;
+      if (wp.entered_by && /\(PUR-\d{4}-\d+\)/.test(wp.entered_by)) continue;
+      const cond: 'good' | 'defective' | 'mixed' =
+        wp.qty_good > 0 && wp.qty_defective > 0
+          ? 'mixed'
+          : wp.qty_defective > 0
+            ? 'defective'
+            : 'good';
+      documents.push({
+        doc_type: 'warehouse_entry',
+        doc_id: wp.id,
+        doc_no: `WH-${wp.id}`,
+        date: String(wp.created_at || '').slice(0, 10),
+        party: wp.entered_by || 'Owner',
+        direction: 'in',
+        stock_condition: cond,
+        qty: Number(wp.qty_good || 0) + Number(wp.qty_defective || 0),
+        rate: null,
+        amount: null,
+        status: 'recorded',
+        notes: cond === 'mixed' ? `Good: ${wp.qty_good}, Defective: ${wp.qty_defective}` : 'Direct warehouse stock entry',
+        created_at: wp.created_at,
+      });
+    }
+  }
+
+  documents.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+
+  const ledger = db.stockLedger
+    .filter((e) =>
+      itemType === 'part'
+        ? e.item_type === 'part' && e.part_id === item.item_id
+        : e.item_type === 'finished_product' && e.model_id === item.item_id
+    )
+    .sort((a, b) => b.id - a.id)
+    .slice(0, 200)
+    .map((e) => {
+      const centre = e.centre_id ? db.centres.find((c) => c.id === e.centre_id) : null;
+      const tech = e.technician_id ? db.staffUsers.find((u) => u.id === e.technician_id) : null;
+      return {
+        ...e,
+        centre_name: centre?.name || null,
+        technician_name: tech?.name || null,
+      };
+    });
+
+  return {
+    generated_at: nowIso(),
+    item,
+    locations: {
+      warehouse: {
+        good_qty: item.wh_good,
+        defective_qty: item.wh_defective,
+      },
+      centres,
+      technicians,
+      in_transit_challans: inTransitChallans,
+    },
+    documents,
+    ledger,
+  };
+}
+

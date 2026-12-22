@@ -530,6 +530,7 @@ export interface PurchaseItem {
   gst_amount: number;
   line_total: number;
   batch_id: number | null;
+  stock_condition?: 'good' | 'defective';
 }
 
 export interface PurchasePayment {
@@ -583,6 +584,7 @@ export interface SalesItem {
   batch_id: number | null;
   serial_nos: string[];
   credit_centre_stock: boolean;
+  stock_condition?: 'good' | 'defective';
 }
 
 export interface SalesPayment {

@@ -42,7 +42,7 @@ import {
   verifyBackupSnapshot,
   verifyHappyCodeAndClose,
 } from '../logic.js';
-import { recordWarehouseTransfer } from '../erpLedger.js';
+import { recordStockLedger, recordWarehouseTransfer } from '../erpLedger.js';
 import { scheduleSupabaseSync } from '../db/supabaseSync.js';
 import { getEmailProviderStatus } from '../emailOtp.js';
 import { resolveManyIndianPincodes } from '../pincodeService.js';
@@ -768,6 +768,8 @@ ownerRouter.put('/inventory/parts/:pid', ownerOnly, (req: AuthRequest, res) => {
     part.unit = String(b.unit).trim() || 'pcs';
   }
   const wh = getWarehouseStock(part.id);
+  const prevGood = wh.good_qty;
+  const prevDef = wh.defective_qty;
   if ('warehouse_good' in b && b.warehouse_good !== undefined && b.warehouse_good !== '') {
     const g = Number(b.warehouse_good);
     if (!Number.isInteger(g) || g < 0) {
@@ -783,6 +785,38 @@ ownerRouter.put('/inventory/parts/:pid', ownerOnly, (req: AuthRequest, res) => {
       return;
     }
     wh.defective_qty = d;
+  }
+  if (wh.good_qty !== prevGood) {
+    recordStockLedger({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      warehouse: 'owner_good',
+      stock_condition: 'good',
+      qty_change: wh.good_qty - prevGood,
+      voucher_type: 'manual_warehouse_adjustment',
+      voucher_id: part.id,
+      voucher_no: part.code,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+      notes: `Manual warehouse good count update (${prevGood} -> ${wh.good_qty})`,
+    });
+  }
+  if (wh.defective_qty !== prevDef) {
+    recordStockLedger({
+      item_type: 'part',
+      part_id: part.id,
+      model_id: part.model_id ?? null,
+      warehouse: 'owner_defective',
+      stock_condition: 'defective',
+      qty_change: wh.defective_qty - prevDef,
+      voucher_type: 'manual_warehouse_adjustment',
+      voucher_id: part.id,
+      voucher_no: part.code,
+      actor_name: req.user!.name,
+      actor_role: req.user!.role,
+      notes: `Manual warehouse defective count update (${prevDef} -> ${wh.defective_qty})`,
+    });
   }
   logActivity(req.user!.name, req.user!.role, `Spare part updated: ${part.code} — ${part.name}`, 'part', part.id);
   res.json({

@@ -261,6 +261,7 @@ export async function salesInvoicePdfBuffer(inv: {
     line_total: number;
     batch_no?: string | null;
     serial_nos?: string[];
+    stock_condition?: string | null;
   }>;
   payments: Array<{
     paid_at: string;
@@ -332,19 +333,27 @@ export async function salesInvoicePdfBuffer(inv: {
       doc.font('Helvetica-Bold').text(it.line_total.toFixed(2), 486, y, { width: 65, align: 'right' });
       y += 16;
 
-      if (it.batch_no || (it.serial_nos && it.serial_nos.length > 0)) {
-        const sList = it.serial_nos || [];
+      const metaParts: string[] = [];
+      if (it.stock_condition) {
+        metaParts.push(`Condition: ${String(it.stock_condition).toLowerCase() === 'defective' ? 'Defective' : 'Good'}`);
+      }
+      if (it.batch_no) {
+        metaParts.push(`Batch: ${it.batch_no}`);
+      }
+      if (it.serial_nos && it.serial_nos.length > 0) {
+        const sList = it.serial_nos;
         const sText =
-          sList.length > 0
-            ? sList.length <= 4
-              ? sList.join(', ')
-              : `${sList[0]} … ${sList[sList.length - 1]} (${sList.length} serials)`
-            : '';
+          sList.length <= 4
+            ? sList.join(', ')
+            : `${sList[0]} … ${sList[sList.length - 1]} (${sList.length} serials)`;
+        metaParts.push(`Serials: ${sText}`);
+      }
+      if (metaParts.length > 0) {
         doc
-          .fillColor('#475569')
+          .fillColor(String(it.stock_condition).toLowerCase() === 'defective' ? '#B91C1C' : '#475569')
           .font('Helvetica')
           .fontSize(7.8)
-          .text(`Batch: ${it.batch_no || '—'}${sText ? ' · Serials: ' + sText : ''}`, 66, y, { width: 470 });
+          .text(metaParts.join(' · '), 66, y, { width: 470 });
         y += 14;
       }
       doc.moveTo(40, y).lineTo(w - 40, y).strokeColor('#E2E8F0').stroke();
@@ -444,6 +453,7 @@ export async function purchaseBillPdfBuffer(bill: {
     gst_amount: number;
     line_total: number;
     batch_no?: string | null;
+    stock_condition?: string | null;
   }>;
   payments: Array<{
     paid_at: string;
