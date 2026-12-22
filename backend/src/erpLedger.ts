@@ -1110,8 +1110,16 @@ export function getAgedDefectiveCustodyReport(scopedCentreId?: number | null) {
 export interface StockPanelFilters {
   item_type?: 'all' | 'part' | 'finished_product' | string;
   product_id?: number | null;
+  range_id?: number | null;
+  model_id?: number | null;
   search?: string | null;
   filter?: 'all' | 'low_stock' | 'has_defective' | 'at_centres' | string;
+}
+
+export interface StockItemHistoryFilters {
+  from_date?: string | null;
+  to_date?: string | null;
+  centre_id?: number | null;
 }
 
 export function buildStockPanelOverview(filters: StockPanelFilters = {}) {
@@ -1236,6 +1244,7 @@ export function buildStockPanelOverview(filters: StockPanelFilters = {}) {
       product_name: product?.name || 'Universal / Common',
       range_id: range?.id ?? null,
       range_name: range?.name || null,
+      range_code: range?.code || null,
       model_id: model?.id ?? null,
       model_name: model?.name || null,
       model_code: model?.code || null,
@@ -1356,6 +1365,7 @@ export function buildStockPanelOverview(filters: StockPanelFilters = {}) {
       product_name: product?.name || 'Product',
       range_id: range?.id ?? null,
       range_name: range?.name || null,
+      range_code: range?.code || null,
       model_id: model.id,
       model_name: model.name,
       model_code: model.code,
@@ -1414,6 +1424,12 @@ export function buildStockPanelOverview(filters: StockPanelFilters = {}) {
   if (filters.product_id && Number.isFinite(Number(filters.product_id))) {
     filtered = filtered.filter((r) => r.product_id === Number(filters.product_id));
   }
+  if (filters.range_id && Number.isFinite(Number(filters.range_id))) {
+    filtered = filtered.filter((r) => r.range_id === Number(filters.range_id));
+  }
+  if (filters.model_id && Number.isFinite(Number(filters.model_id))) {
+    filtered = filtered.filter((r) => r.model_id === Number(filters.model_id));
+  }
   if (filters.filter === 'low_stock') {
     filtered = filtered.filter((r) => r.is_low_stock);
   } else if (filters.filter === 'has_defective') {
@@ -1423,11 +1439,25 @@ export function buildStockPanelOverview(filters: StockPanelFilters = {}) {
   }
   const q = String(filters.search || '').trim().toLowerCase();
   if (q) {
-    filtered = filtered.filter((r) =>
-      [r.code, r.name, r.category, r.product_name, r.range_name, r.model_name, r.model_code]
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const norm = (s: string) => s.toLowerCase().replace(/[-_]+/g, ' ');
+    filtered = filtered.filter((r) => {
+      const hayRaw = [
+        r.code,
+        r.name,
+        r.category,
+        r.product_name,
+        r.range_name,
+        (r as any).range_code,
+        r.model_name,
+        r.model_code,
+      ]
         .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(q))
-    );
+        .join(' ');
+      const hayLower = hayRaw.toLowerCase();
+      const hayNorm = norm(hayRaw);
+      return tokens.every((tok) => hayLower.includes(tok) || hayNorm.includes(norm(tok)));
+    });
   }
 
   return {
@@ -1438,7 +1468,11 @@ export function buildStockPanelOverview(filters: StockPanelFilters = {}) {
   };
 }
 
-export function buildStockItemDetail(itemType: 'part' | 'finished_product', itemId: number) {
+export function buildStockItemDetail(
+  itemType: 'part' | 'finished_product',
+  itemId: number,
+  filters: StockItemHistoryFilters = {}
+) {
   const overview = buildStockPanelOverview({ item_type: itemType });
   const item = overview.items.find((r) => r.item_type === itemType && r.item_id === Number(itemId));
   if (!item) {
@@ -1451,6 +1485,8 @@ export function buildStockItemDetail(itemType: 'part' | 'finished_product', item
     doc_no: string;
     date: string;
     party: string;
+    centre_id: number | null;
+    centre_name: string | null;
     direction: 'in' | 'out' | 'transfer' | 'adjustment';
     stock_condition: 'good' | 'defective' | 'mixed';
     qty: number;
@@ -1477,6 +1513,8 @@ export function buildStockItemDetail(itemType: 'part' | 'finished_product', item
       doc_no: bill.purchase_no,
       date: bill.bill_date,
       party: vendor?.name || `Vendor #${bill.vendor_id}`,
+      centre_id: null,
+      centre_name: null,
       direction: 'in',
       stock_condition: pi.stock_condition === 'defective' ? 'defective' : 'good',
       qty: pi.qty,
@@ -1497,12 +1535,17 @@ export function buildStockItemDetail(itemType: 'part' | 'finished_product', item
     if (!match) continue;
     const inv = db.salesInvoices.find((i) => i.id === si.sales_id);
     if (!inv) continue;
+    const invCentre = inv.buyer_type === 'centre' && inv.centre_id
+      ? db.centres.find((c) => c.id === inv.centre_id) || null
+      : null;
     documents.push({
       doc_type: 'sales_invoice',
       doc_id: inv.id,
       doc_no: inv.invoice_no,
       date: inv.invoice_date,
       party: inv.buyer_name,
+      centre_id: invCentre?.id ?? null,
+      centre_name: invCentre?.name ?? null,
       direction: inv.buyer_type === 'centre' && si.credit_centre_stock ? 'transfer' : 'out',
       stock_condition: si.stock_condition === 'defective' ? 'defective' : 'good',
       qty: si.qty,
@@ -1534,6 +1577,8 @@ export function buildStockItemDetail(itemType: 'part' | 'finished_product', item
       doc_no: dn.dn_no,
       date: dn.dn_date,
       party: vendor?.name || `Vendor #${dn.vendor_id}`,
+      centre_id: null,
+      centre_name: null,
       direction: 'out',
       stock_condition: cond,
       qty: di.qty,
@@ -1559,12 +1604,17 @@ export function buildStockItemDetail(itemType: 'part' | 'finished_product', item
         ? db.centres.find((c) => c.id === cn.recipient_id)?.name || `Centre #${cn.recipient_id}`
         : db.dealers.find((d) => d.id === cn.recipient_id)?.name || `Dealer #${cn.recipient_id}`;
     const cond = (ci.stock_condition || cn.stock_condition) === 'good' ? 'good' : 'defective';
+    const cnCentre = cn.recipient_type === 'centre'
+      ? db.centres.find((c) => c.id === cn.recipient_id) || null
+      : null;
     documents.push({
       doc_type: 'credit_note',
       doc_id: cn.id,
       doc_no: cn.cn_no,
       date: cn.cn_date,
       party,
+      centre_id: cnCentre?.id ?? null,
+      centre_name: cnCentre?.name ?? null,
       direction: 'in',
       stock_condition: cond,
       qty: ci.qty,
@@ -1590,6 +1640,8 @@ export function buildStockItemDetail(itemType: 'part' | 'finished_product', item
       doc_no: cl.claim_no,
       date: cl.dispatch_date,
       party: vendor?.name || `Vendor #${cl.vendor_id}`,
+      centre_id: null,
+      centre_name: null,
       direction: 'out',
       stock_condition: 'defective',
       qty: cl.qty_sent,
@@ -1726,6 +1778,8 @@ export function buildStockItemDetail(itemType: 'part' | 'finished_product', item
         doc_no: c.challan_no,
         date: String(c.created_at || '').slice(0, 10),
         party: centre?.name || `Centre #${c.centre_id}`,
+        centre_id: centre?.id ?? c.centre_id ?? null,
+        centre_name: centre?.name ?? null,
         direction: 'transfer',
         stock_condition: cond,
         qty: Number(c.qty_good || 0) + Number(c.qty_defective || 0),
@@ -1754,6 +1808,8 @@ export function buildStockItemDetail(itemType: 'part' | 'finished_product', item
         doc_no: comp?.complaint_no || `CMP-${u.complaint_id}`,
         date: String(u.created_at || '').slice(0, 10),
         party: `${u.used_by || 'Technician'}${centre ? ' · ' + centre.name : ''}`,
+        centre_id: centre?.id ?? comp?.centre_id ?? null,
+        centre_name: centre?.name ?? null,
         direction: 'out',
         stock_condition: 'good',
         qty: u.qty,
@@ -1787,6 +1843,8 @@ export function buildStockItemDetail(itemType: 'part' | 'finished_product', item
         doc_no: `WH-${wp.id}`,
         date: String(wp.created_at || '').slice(0, 10),
         party: wp.entered_by || 'Owner',
+        centre_id: null,
+        centre_name: null,
         direction: 'in',
         stock_condition: cond,
         qty: Number(wp.qty_good || 0) + Number(wp.qty_defective || 0),
@@ -1801,12 +1859,32 @@ export function buildStockItemDetail(itemType: 'part' | 'finished_product', item
 
   documents.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
 
+  const fromDate = String(filters.from_date || '').trim().slice(0, 10);
+  const toDate = String(filters.to_date || '').trim().slice(0, 10);
+  const centreIdFilter =
+    filters.centre_id && Number.isFinite(Number(filters.centre_id)) ? Number(filters.centre_id) : null;
+
+  const filteredDocuments = documents.filter((d) => {
+    const docDate = String(d.date || d.created_at || '').slice(0, 10);
+    if (fromDate && docDate < fromDate) return false;
+    if (toDate && docDate > toDate) return false;
+    if (centreIdFilter && Number(d.centre_id) !== centreIdFilter) return false;
+    return true;
+  });
+
   const ledger = db.stockLedger
-    .filter((e) =>
-      itemType === 'part'
-        ? e.item_type === 'part' && e.part_id === item.item_id
-        : e.item_type === 'finished_product' && e.model_id === item.item_id
-    )
+    .filter((e) => {
+      const matchItem =
+        itemType === 'part'
+          ? e.item_type === 'part' && e.part_id === item.item_id
+          : e.item_type === 'finished_product' && e.model_id === item.item_id;
+      if (!matchItem) return false;
+      const pDate = String(e.posting_date || e.created_at || '').slice(0, 10);
+      if (fromDate && pDate < fromDate) return false;
+      if (toDate && pDate > toDate) return false;
+      if (centreIdFilter && Number(e.centre_id) !== centreIdFilter) return false;
+      return true;
+    })
     .sort((a, b) => b.id - a.id)
     .slice(0, 200)
     .map((e) => {
@@ -1822,6 +1900,12 @@ export function buildStockItemDetail(itemType: 'part' | 'finished_product', item
   return {
     generated_at: nowIso(),
     item,
+    centres_list: db.centres.map((c) => ({ id: c.id, name: c.name, city: c.city })),
+    filters_applied: {
+      from_date: fromDate || null,
+      to_date: toDate || null,
+      centre_id: centreIdFilter,
+    },
     locations: {
       warehouse: {
         good_qty: item.wh_good,
@@ -1831,7 +1915,7 @@ export function buildStockItemDetail(itemType: 'part' | 'finished_product', item
       technicians,
       in_transit_challans: inTransitChallans,
     },
-    documents,
+    documents: filteredDocuments,
     ledger,
   };
 }

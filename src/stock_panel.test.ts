@@ -279,8 +279,63 @@ test('Unified Stock Panel API enforces Owner RBAC, matches live DB snapshots, an
     );
     assert.ok(detail.body.ledger.length > 0, 'Item history should include stock ledger entries');
 
+    // Cascading Product -> Range -> Model filters
+    const modelObj = db.models.find((m) => m.id === (part.model_id || model.id)) || model;
+    const byRange = await apiJson(baseUrl, `/api/v1/erp/stock-panel?range_id=${modelObj.range_id}`, { headers: ownerAuth });
+    assert.equal(byRange.status, 200);
+    assert.ok(byRange.body.items.length > 0, 'Range filter should return matching models/parts');
+    assert.ok(byRange.body.items.every((r: { range_id: number | null }) => r.range_id === modelObj.range_id));
+
+    const byModel = await apiJson(baseUrl, `/api/v1/erp/stock-panel?model_id=${modelObj.id}`, { headers: ownerAuth });
+    assert.equal(byModel.status, 200);
+    assert.ok(byModel.body.items.length > 0, 'Model filter should return model and its sub-parts');
+    assert.ok(byModel.body.items.every((r: { model_id: number | null }) => r.model_id === modelObj.id));
+
+    // Tokenized & hyphen-normalized search
+    const normalizedQuery = part.code.replace(/[-_]+/g, ' ').toLowerCase();
+    const bySearch = await apiJson(baseUrl, `/api/v1/erp/stock-panel?search=${encodeURIComponent(normalizedQuery)}`, { headers: ownerAuth });
+    assert.equal(bySearch.status, 200);
+    assert.ok(bySearch.body.items.some((r: { item_type: string; item_id: number }) => r.item_type === 'part' && r.item_id === part.id));
+
+    // History Date & Centre filters
+    const centre1 = db.centres[0];
+    const detailAll = await apiJson(baseUrl, `/api/v1/erp/stock-panel/item/part/${part.id}`, { headers: ownerAuth });
+    assert.equal(detailAll.status, 200);
+    assert.equal(detailAll.body.centres_list.length, db.centres.length);
+
+    const detailByCentre = await apiJson(
+      baseUrl,
+      `/api/v1/erp/stock-panel/item/part/${part.id}?centre_id=${centre1.id}`,
+      { headers: ownerAuth }
+    );
+    assert.equal(detailByCentre.status, 200);
+    assert.ok(
+      detailByCentre.body.documents.every((d: { centre_id: number | null }) => d.centre_id === centre1.id),
+      'Centre filter must exclude HQ-only documents and other centres'
+    );
+    assert.ok(
+      !detailByCentre.body.documents.some((d: { doc_type: string }) => d.doc_type === 'purchase_bill'),
+      'HQ-only purchase bill should not appear when filtering for a specific centre'
+    );
+
+    const detailByDate = await apiJson(
+      baseUrl,
+      `/api/v1/erp/stock-panel/item/part/${part.id}?from_date=2026-12-21&to_date=2026-12-21`,
+      { headers: ownerAuth }
+    );
+    assert.equal(detailByDate.status, 200);
+    assert.ok(
+      detailByDate.body.documents.some((d: { doc_type: string; qty: number }) => d.doc_type === 'purchase_bill' && d.qty === 2),
+      'Date filter must keep matching 2026-12-21 purchase bill'
+    );
+    assert.ok(
+      detailByDate.body.documents.every((d: { date: string }) => String(d.date).slice(0, 10) === '2026-12-21'),
+      'Date filter must exclude entries outside from_date/to_date'
+    );
+
     // Invalid item type guard
     const badType = await apiJson(baseUrl, '/api/v1/erp/stock-panel/item/invalid/1', { headers: ownerAuth });
     assert.equal(badType.status, 400);
   });
 });
+

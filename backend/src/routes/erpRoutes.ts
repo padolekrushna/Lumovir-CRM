@@ -22,6 +22,8 @@ erpRouter.get('/stock-panel', ownerOnly, (req, res) => {
   const result = buildStockPanelOverview({
     item_type: req.query.item_type ? String(req.query.item_type) : 'all',
     product_id: req.query.product_id ? Number(req.query.product_id) : null,
+    range_id: req.query.range_id ? Number(req.query.range_id) : null,
+    model_id: req.query.model_id ? Number(req.query.model_id) : null,
     search: req.query.search ? String(req.query.search) : null,
     filter: req.query.filter ? String(req.query.filter) : 'all',
   });
@@ -40,7 +42,13 @@ erpRouter.get('/stock-panel/item/:type/:id', ownerOnly, (req, res, next) => {
       res.status(400).json({ detail: 'Invalid item id' });
       return;
     }
-    res.json(buildStockItemDetail(rawType, id));
+    res.json(
+      buildStockItemDetail(rawType, id, {
+        from_date: req.query.from_date ? String(req.query.from_date) : null,
+        to_date: req.query.to_date ? String(req.query.to_date) : null,
+        centre_id: req.query.centre_id ? Number(req.query.centre_id) : null,
+      })
+    );
   } catch (err) {
     next(err);
   }
