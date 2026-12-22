@@ -130,7 +130,7 @@ Owner "Unassigned" flow.
   them as real transactions.
 - Schema uses TIMESTAMPTZ; the app normalises naive datetimes at comparison sites
   (`as_naive()` in `backend/app/utils.py`) — keep that pattern if you add datetime logic.
-- All demo passwords are `Demo@1234` (bcrypt hash in `seed.sql`). Change before production.
+- All demo passwords are `Demo@1234` (bcrypt hash in `seed.sql`). Change before production....
 
 ## Exclusions (deliberately NOT built — per SRD)
 
