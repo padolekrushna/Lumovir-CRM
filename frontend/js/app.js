@@ -904,6 +904,149 @@
     };
   }
 
+  function buildMobileOtpHtml(prefix) {
+    return '<div id="' + prefix + '-otp-wrap" style="margin:6px 0 12px;padding:10px 12px;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px">' +
+      '<input type="hidden" id="' + prefix + '-otp-token" name="mobile_otp_token" value="">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
+      '<span class="small" style="font-weight:600;color:#0F172A">Mobile Verification (SMS OTP)</span>' +
+      '<span id="' + prefix + '-otp-badge"></span>' +
+      '</div>' +
+      '<div id="' + prefix + '-otp-controls" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">' +
+      '<button type="button" class="btn secondary small" id="' + prefix + '-otp-send">Send OTP</button>' +
+      '<input id="' + prefix + '-otp-code" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit OTP" style="display:none;width:170px;letter-spacing:1px;font-family:monospace;padding:7px 10px">' +
+      '<button type="button" class="btn small" id="' + prefix + '-otp-verify" style="display:none">Verify OTP</button>' +
+      '</div>' +
+      '<div id="' + prefix + '-otp-msg" class="small" style="margin-top:6px;color:#475569">Checking SMS OTP service status…</div>' +
+      '</div>';
+  }
+
+  function bindPublicMobileOtp(prefix, mobileInputId, purpose) {
+    var wrap = document.getElementById(prefix + '-otp-wrap');
+    var mobEl = document.getElementById(mobileInputId);
+    var tokenEl = document.getElementById(prefix + '-otp-token');
+    var badgeEl = document.getElementById(prefix + '-otp-badge');
+    var controlsEl = document.getElementById(prefix + '-otp-controls');
+    var sendBtn = document.getElementById(prefix + '-otp-send');
+    var codeEl = document.getElementById(prefix + '-otp-code');
+    var verifyBtn = document.getElementById(prefix + '-otp-verify');
+    var msgEl = document.getElementById(prefix + '-otp-msg');
+    var state = { required: false, verifiedMobile: '', timer: null, cooldown: 0 };
+
+    function setMsg(text, kind) {
+      if (!msgEl) return;
+      msgEl.style.color = kind === 'error' ? '#B91C1C' : (kind === 'success' ? '#166534' : '#475569');
+      msgEl.textContent = text || '';
+    }
+
+    function resetVerification(msg) {
+      if (tokenEl) tokenEl.value = '';
+      state.verifiedMobile = '';
+      if (badgeEl) badgeEl.innerHTML = state.required ? badge('Required', 'amber') : '';
+      if (controlsEl) controlsEl.style.display = 'flex';
+      if (msg !== undefined) setMsg(msg, '');
+    }
+
+    function startCooldown(sec) {
+      clearInterval(state.timer);
+      state.cooldown = sec;
+      if (sendBtn) {
+        sendBtn.disabled = true;
+        sendBtn.textContent = 'Resend (' + state.cooldown + 's)';
+      }
+      state.timer = setInterval(function () {
+        state.cooldown -= 1;
+        if (state.cooldown <= 0) {
+          clearInterval(state.timer);
+          if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = 'Resend OTP'; }
+        } else if (sendBtn) {
+          sendBtn.textContent = 'Resend (' + state.cooldown + 's)';
+        }
+      }, 1000);
+    }
+
+    if (mobEl) {
+      mobEl.addEventListener('input', function () {
+        var digits = String(mobEl.value || '').replace(/\D+/g, '').slice(-10);
+        if (state.verifiedMobile && digits !== state.verifiedMobile) {
+          resetVerification('Mobile changed — please verify the new number.');
+        }
+      });
+    }
+
+    if (sendBtn) {
+      sendBtn.onclick = async function () {
+        var mobile = mobEl ? mobEl.value.trim() : '';
+        if (!mobile) { setMsg('Enter your 10-digit mobile number first.', 'error'); return; }
+        sendBtn.disabled = true;
+        sendBtn.textContent = 'Sending…';
+        setMsg('', '');
+        try {
+          var r = await Api.post('/api/v1/public/otp/send', { mobile: mobile, purpose: purpose });
+          if (codeEl) { codeEl.style.display = ''; codeEl.value = ''; codeEl.focus(); }
+          if (verifyBtn) verifyBtn.style.display = '';
+          setMsg(r.message || '6-digit OTP sent via SMS (valid for 5 minutes).', 'success');
+          startCooldown(r.cooldown_seconds || 60);
+        } catch (err) {
+          sendBtn.disabled = false;
+          sendBtn.textContent = 'Send OTP';
+          setMsg(err.message || 'Could not send OTP.', 'error');
+        }
+      };
+    }
+
+    if (verifyBtn) {
+      verifyBtn.onclick = async function () {
+        var mobile = mobEl ? mobEl.value.trim() : '';
+        var otp = codeEl ? codeEl.value.trim() : '';
+        if (!/^\d{6}$/.test(otp)) { setMsg('Enter the 6-digit OTP code.', 'error'); return; }
+        verifyBtn.disabled = true;
+        verifyBtn.textContent = 'Verifying…';
+        try {
+          var r = await Api.post('/api/v1/public/otp/verify', { mobile: mobile, purpose: purpose, otp: otp });
+          if (tokenEl) tokenEl.value = r.token || '';
+          state.verifiedMobile = r.mobile || String(mobile).replace(/\D+/g, '').slice(-10);
+          clearInterval(state.timer);
+          if (badgeEl) badgeEl.innerHTML = badge('Verified', 'green');
+          if (controlsEl) controlsEl.style.display = 'none';
+          setMsg('Mobile number verified successfully.', 'success');
+        } catch (err) {
+          setMsg(err.message || 'Incorrect OTP.', 'error');
+        } finally {
+          verifyBtn.disabled = false;
+          verifyBtn.textContent = 'Verify OTP';
+        }
+      };
+    }
+
+    Api.get('/api/v1/public/otp/status').then(function (st) {
+      if (st && st.otp_required) {
+        state.required = true;
+        if (badgeEl && !state.verifiedMobile) badgeEl.innerHTML = badge('Required', 'amber');
+        if (!state.verifiedMobile) setMsg('Enter your 10-digit mobile number above and click Send OTP.', '');
+      } else {
+        state.required = false;
+        if (badgeEl) badgeEl.innerHTML = badge('Pending Key Setup', 'grey');
+        setMsg('SMS OTP is shown here, and becomes mandatory automatically once FAST2SMS_API_KEY is added in Render Environment Variables.', '');
+      }
+    }).catch(function () {
+      if (badgeEl) badgeEl.innerHTML = badge('Unavailable', 'grey');
+      setMsg('Could not check OTP server status. Redeploy the backend server to enable SMS OTP.', 'error');
+    });
+
+    return {
+      isBlocked: function () {
+        if (!state.required) return false;
+        var hasTok = Boolean(tokenEl && tokenEl.value);
+        if (!hasTok) {
+          if (wrap) { wrap.style.display = 'block'; wrap.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+          setMsg('Please click Send OTP and verify your mobile number before submitting.', 'error');
+          return true;
+        }
+        return false;
+      }
+    };
+  }
+
   // ---------- 2. WARRANTY REGISTRATION ----------
   async function renderWarrantyForm(params) {
     params = params || {};
@@ -933,6 +1076,7 @@
       '<fieldset><legend>3. Customer Contact &amp; Address</legend>' +
       '<div class="form-row"><div class="field"><label for="w-name">Full Name *</label><input id="w-name" name="customer_name" type="text" required><div class="field-error"></div></div>' +
       '<div class="field"><label for="w-mob">Mobile Number *</label><input id="w-mob" name="mobile" type="tel" required placeholder="9876500010"><div class="field-error"></div></div></div>' +
+      buildMobileOtpHtml('w') +
       '<div class="form-row"><div class="field"><label for="w-pin">PIN Code (6-digit) *</label><input id="w-pin" name="pin_code" type="text" required placeholder="414001" maxlength="6"><div class="field-error"></div></div>' +
       '<div id="w-pin-note" class="small muted" style="align-self:center"></div></div>' +
       '<div class="form-row"><div class="field"><label for="w-city">City / Village *</label><input id="w-city" name="city" type="text" required><div class="field-error"></div></div>' +
@@ -1047,12 +1191,15 @@
     wPinEl.addEventListener('change', function () { clearTimeout(wPinTimer); lookupWarrantyPin(this.value.trim()); });
     wPinEl.addEventListener('blur', function () { clearTimeout(wPinTimer); lookupWarrantyPin(this.value.trim()); });
 
+    var wOtpGuard = bindPublicMobileOtp('w', 'w-mob', 'warranty');
+
     var form = document.getElementById('w-form');
     form.onsubmit = async function (ev) {
       ev.preventDefault();
       if (form.dataset.submitted === '1') return;
       var msg = document.getElementById('w-msg');
       if (!validateForm(form)) { showAlert(msg, 'Please fill all required fields and attach compulsory proof photos.', 'error'); return; }
+      if (wOtpGuard.isBlocked()) { showAlert(msg, 'Please verify your mobile number with SMS OTP before submitting.', 'error'); return; }
       var btn = document.getElementById('w-submit');
       btn.disabled = true; btn.textContent = 'Registering…';
       try {
@@ -1131,6 +1278,7 @@
       '<fieldset><legend>3. Service Visit Location &amp; Address</legend>' +
       '<div class="form-row"><div class="field"><label for="c-name">Customer Name *</label><input id="c-name" name="customer_name" type="text" required><div class="field-error"></div></div>' +
       '<div class="field"><label for="c-mob">Registered Mobile *</label><input id="c-mob" name="mobile" type="tel" required><div class="field-error"></div></div></div>' +
+      buildMobileOtpHtml('c') +
       '<div class="form-row"><div class="field"><label for="c-pin">PIN Code (6-digit) *</label><input id="c-pin" name="pin_code" type="text" required placeholder="414001" maxlength="6"><div class="field-error"></div></div>' +
       '<div id="c-pin-preview" class="small" style="align-self:center"></div></div>' +
       '<div class="form-row"><div class="field"><label for="c-city">City / Village *</label><input id="c-city" name="city" type="text" required><div class="field-error"></div></div>' +
@@ -1333,12 +1481,15 @@
     document.getElementById('c-check').onclick = function () { checkComplaintSerial(false); };
     if (params.serial) checkComplaintSerial(true);
 
+    var cOtpGuard = bindPublicMobileOtp('c', 'c-mob', 'complaint');
+
     var form = document.getElementById('c-form');
     form.onsubmit = async function (ev) {
       ev.preventDefault();
       if (form.dataset.submitted === '1') return;
       var msg = document.getElementById('c-msg');
       if (!validateForm(form)) { showAlert(msg, 'Complete all required fields and attach any required proof photos.', 'error'); return; }
+      if (cOtpGuard.isBlocked()) { showAlert(msg, 'Please verify your mobile number with SMS OTP before submitting.', 'error'); return; }
       var btn = document.getElementById('c-submit');
       btn.disabled = true; btn.textContent = 'Submitting…';
       try {
@@ -5071,7 +5222,11 @@
   async function renderSettings() {
     renderStaffShell('#/app/settings', 'Settings & Notification Log', '<div class="loading"><div class="spinner"></div>Loading configuration…</div>');
     var body = document.getElementById('main-body');
-    var [s, nRes] = await Promise.all([Api.get('/api/v1/settings'), Api.get('/api/v1/notifications')]);
+    var [s, nRes, fStat] = await Promise.all([
+      Api.get('/api/v1/settings'),
+      Api.get('/api/v1/notifications'),
+      Api.get('/api/v1/notifications/status').catch(function () { return { configured: false, otp_required: false }; })
+    ]);
     var notifs = Api.itemsOf(nRes).items;
     body.innerHTML =
       renderFlowGuide('How Settings & Customer Messages Sync', 'Updating phone/email/office address immediately updates the public portal footer and customer messages.', [
@@ -5093,10 +5248,26 @@
       '<dt>Staff Authentication</dt><dd>Role + User ID/Email + Encrypted Password (<a href="#/app/users">Manage Staff</a>)</dd>' +
       '<dt>Centre Rating Weights</dt><dd class="tnum">Feedback 40% · On-Time Repair 25% · Backlog 20% · Damaged Return 15%</dd>' +
       '</dl></div></div>' +
+      '<div class="card mb"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">' +
+      '<h3 style="margin:0">Fast2SMS WhatsApp &amp; DLT SMS</h3>' +
+      (fStat && fStat.configured ? badge('Live · API Key Active', 'green') : badge('Key Not Set on Server', 'amber')) +
+      '</div>' +
+      '<p class="small muted">' + (fStat && fStat.configured
+        ? 'Sender ID: <b>' + esc(fStat.sender_id || 'LUMOVR') + '</b> · WhatsApp Phone ID: <span class="mono">' + esc(fStat.phone_number_id || '—') + '</span> · Mobile OTP on public forms: <b>' + (fStat.otp_required ? 'Required' : 'Optional') + '</b>.'
+        : 'Add <b>FAST2SMS_API_KEY</b> in your Render backend Environment variables and redeploy to activate live WhatsApp/SMS delivery and required OTP verification.') + '</p>' +
+      '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:8px">' +
+      '<div class="field" style="margin-bottom:0;min-width:190px"><label for="f2s-test-mob">Test Mobile (10-digit)</label><input id="f2s-test-mob" type="tel" maxlength="10" placeholder="9876543210"></div>' +
+      '<button type="button" class="btn secondary small" id="f2s-test-wa">Send Test WhatsApp</button>' +
+      '<button type="button" class="btn secondary small" id="f2s-test-sms">Send Test SMS</button>' +
+      '</div>' +
+      '<div id="f2s-test-msg" class="small" style="margin-top:8px"></div></div>' +
       '<div class="card"><h3>Outbound Notification Audit Log</h3>' +
       '<p class="small muted">Automated customer complaint status &amp; 6-digit Happy Code dispatches queued/logged across SMS &amp; WhatsApp channels.</p>' +
-      '<div class="table-wrap"><table><thead><tr><th>Channel</th><th>Mobile</th><th>Event</th><th>Message</th></tr></thead><tbody>' +
-      notifs.slice(0, 12).map(function (n) { return '<tr><td class="small strong">' + esc(n.channel) + '</td><td class="mono">' + esc(n.recipient_mobile) + '</td><td>' + esc(n.event) + '</td><td class="small">' + esc(n.message) + '</td></tr>'; }).join('') +
+      '<div class="table-wrap"><table><thead><tr><th>Channel</th><th>Mobile</th><th>Event</th><th>Status</th><th>Message</th></tr></thead><tbody>' +
+      notifs.slice(0, 20).map(function (n) {
+        var stColor = (n.status === 'sent' || n.status === 'delivered' || n.status === 'read') ? 'green' : (n.status === 'failed' ? 'red' : 'grey');
+        return '<tr><td class="small strong">' + esc(n.channel) + '</td><td class="mono">' + esc(n.recipient_mobile) + '</td><td>' + esc(n.event) + '</td><td>' + badge(n.status || 'logged', stColor) + '</td><td class="small">' + esc(n.message) + '</td></tr>';
+      }).join('') +
       '</tbody></table></div></div>';
     body.querySelector('#s-save').onclick = async function () {
       var mobVal = body.querySelector('#s-mob').value;
@@ -5106,6 +5277,28 @@
       STATE.contact = Object.assign({}, STATE.contact, { care_mobile: mobVal, email: emVal, office_address: adVal });
       toast('Settings saved', 'success');
     };
+    async function runFast2SmsTest(channel) {
+      var mob = body.querySelector('#f2s-test-mob').value.trim();
+      var out = body.querySelector('#f2s-test-msg');
+      if (!/^\d{10}$/.test(mob)) {
+        out.style.color = '#B91C1C';
+        out.textContent = 'Enter a valid 10-digit Indian mobile number.';
+        return;
+      }
+      out.style.color = '#475569';
+      out.textContent = 'Sending test ' + channel.toUpperCase() + '…';
+      try {
+        var r = await Api.post('/api/v1/notifications/test', { channel: channel, mobile: mob });
+        out.style.color = '#166534';
+        out.textContent = 'Test ' + channel.toUpperCase() + ' sent! Request ID: ' + (r.result && r.result.requestId ? r.result.requestId : 'ok');
+        toast('Test ' + channel.toUpperCase() + ' sent', 'success');
+      } catch (err) {
+        out.style.color = '#B91C1C';
+        out.textContent = err.message || 'Test send failed.';
+      }
+    }
+    body.querySelector('#f2s-test-wa').onclick = function () { runFast2SmsTest('whatsapp'); };
+    body.querySelector('#f2s-test-sms').onclick = function () { runFast2SmsTest('sms'); };
   }
 
   // ---------- 19. CENTRE ADMIN DASHBOARD & TECHNICIANS ----------

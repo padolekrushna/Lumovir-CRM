@@ -41,6 +41,12 @@ import {
 } from '../logic.js';
 import { recordWarehouseTransfer } from '../erpLedger.js';
 import {
+  sendComplaintClosedAlert,
+  sendServiceCompletedHappyCodeSms,
+  sendServiceInProgressAlert,
+  sendTechnicianAssignedAlert,
+} from '../fast2sms.js';
+import {
   db,
   enrichComplaint,
   logActivity,
@@ -606,7 +612,18 @@ centreRouter.post('/complaints/:cid/assign-technician', centreOnly, (req: AuthRe
     actor_name: req.user!.name,
     created_at: nowIso(),
   });
-  notifyCustomer(c, 'Technician Assigned', `Technician ${tech.name} assigned to ${c.complaint_no}.`);
+  const custMob = c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
+  if (custMob) {
+    sendTechnicianAssignedAlert({
+      mobile: custMob,
+      complaintId: c.id,
+      complaintNo: c.complaint_no,
+      techName: tech.name,
+      techMobile: tech.mobile,
+    });
+  } else {
+    notifyCustomer(c, 'Technician Assigned', `Technician ${tech.name} assigned to ${c.complaint_no}.`);
+  }
   logActivity(req.user!.name, req.user!.role, `Assigned ${tech.name} to ${c.complaint_no}`, 'complaint', c.id);
   res.json(enrichComplaint(c));
 });
@@ -644,6 +661,14 @@ centreRouter.post('/complaints/:cid/start', centreOnly, (req: AuthRequest, res) 
     actor_name: req.user!.name,
     created_at: nowIso(),
   });
+  const custMobStart = c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
+  if (custMobStart) {
+    sendServiceInProgressAlert({
+      mobile: custMobStart,
+      complaintId: c.id,
+      complaintNo: c.complaint_no,
+    });
+  }
   logActivity(req.user!.name, req.user!.role, `Marked ${c.complaint_no} In Progress`, 'complaint', c.id);
   res.json(enrichComplaint(c));
 });
@@ -965,11 +990,20 @@ centreRouter.post('/complaints/:cid/happy-code/override', centreOnly, (req: Auth
     created_at: nowIso(),
   });
   const payment = createPaymentOnClosure(c);
-  notifyCustomer(
-    c,
-    'Closed',
-    `Your complaint ${c.complaint_no} is closed. Thank you for choosing LUMOVIR.`
-  );
+  const custMobClose = c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
+  if (custMobClose) {
+    sendComplaintClosedAlert({
+      mobile: custMobClose,
+      complaintId: c.id,
+      complaintNo: c.complaint_no,
+    });
+  } else {
+    notifyCustomer(
+      c,
+      'Closed',
+      `Your complaint ${c.complaint_no} is closed. Thank you for choosing LUMOVIR.`
+    );
+  }
   logActivity(
     req.user!.name,
     req.user!.role,
@@ -998,11 +1032,22 @@ centreRouter.post('/complaints/:cid/happy-code/reset', centreOnly, (req: AuthReq
     return;
   }
   const nextCode = generateHappyCodeFor(c);
-  notifyCustomer(
-    c,
-    'Happy Code Reset',
-    `New 6-digit Happy Code for ${c.complaint_no}: ${nextCode}. Share only after satisfactory service.`
-  );
+  const custMobReset = c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
+  if (custMobReset) {
+    sendServiceCompletedHappyCodeSms({
+      mobile: custMobReset,
+      complaintId: c.id,
+      complaintNo: c.complaint_no,
+      happyCode: nextCode,
+      event: 'Happy Code Reset',
+    });
+  } else {
+    notifyCustomer(
+      c,
+      'Happy Code Reset',
+      `New 6-digit Happy Code for ${c.complaint_no}: ${nextCode}. Share only after satisfactory service.`
+    );
+  }
   logActivity(req.user!.name, req.user!.role, `Happy Code resent for ${c.complaint_no}`, 'complaint', c.id);
   res.json({ ok: true, message: 'New 6-digit Happy Code sent to customer SMS/WhatsApp' });
 });

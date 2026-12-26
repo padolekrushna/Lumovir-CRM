@@ -11,6 +11,14 @@ import {
   slaHoursForBand,
 } from '../logic.js';
 import { scheduleSupabaseSync } from '../db/supabaseSync.js';
+import {
+  consumeMobileOtpToken,
+  isFast2SmsConfigured,
+  isMobileOtpRequired,
+  requestMobileOtp,
+  verifyMobileOtpCode,
+  type MobileOtpPurpose,
+} from '../fast2sms.js';
 import { resolveIndianPincode } from '../pincodeService.js';
 import { extractUploadedFiles, extractUploadedMediaList } from '../uploads.js';
 import {
@@ -38,9 +46,81 @@ publicRouter.get('/crm-guide.pdf', async (_req, res, next) => {
   }
 });
 
+// ---------- Public Mobile OTP Verification (Fast2SMS DLT) ----------
+function parseOtpPurpose(raw: unknown): MobileOtpPurpose | null {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'warranty' || s === 'complaint') return s;
+  return null;
+}
+
+publicRouter.get('/otp/status', (_req, res) => {
+  res.json({
+    configured: isFast2SmsConfigured(),
+    otp_required: isMobileOtpRequired(),
+    expires_in_seconds: 300,
+    cooldown_seconds: 60,
+  });
+});
+
+publicRouter.post('/otp/send', async (req, res) => {
+  const purpose = parseOtpPurpose(req.body?.purpose);
+  if (!purpose) {
+    res.status(400).json({ detail: 'purpose must be warranty or complaint' });
+    return;
+  }
+  const result = await requestMobileOtp({
+    mobile: String(req.body?.mobile || ''),
+    purpose,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ detail: result.detail || 'Could not send OTP' });
+    return;
+  }
+  res.json({
+    ok: true,
+    message: '6-digit verification OTP sent via SMS.',
+    expires_in_seconds: result.expires_in_seconds,
+    cooldown_seconds: result.cooldown_seconds,
+  });
+});
+
+publicRouter.post('/otp/verify', (req, res) => {
+  const purpose = parseOtpPurpose(req.body?.purpose);
+  if (!purpose) {
+    res.status(400).json({ detail: 'purpose must be warranty or complaint' });
+    return;
+  }
+  const result = verifyMobileOtpCode({
+    mobile: String(req.body?.mobile || ''),
+    purpose,
+    otp: String(req.body?.otp || ''),
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ detail: result.detail || 'Invalid OTP' });
+    return;
+  }
+  res.json({
+    ok: true,
+    mobile: result.mobile,
+    token: result.token,
+    message: 'Mobile number verified.',
+  });
+});
+
 publicRouter.post('/warranty/register', upload.any(), async (req, res, next) => {
   try {
     const b = req.body || {};
+    if (isMobileOtpRequired()) {
+      const check = consumeMobileOtpToken({
+        token: b.mobile_otp_token,
+        mobile: b.mobile,
+        purpose: 'warranty',
+      });
+      if (!check.ok) {
+        res.status(403).json({ detail: check.detail || 'Mobile OTP verification required' });
+        return;
+      }
+    }
     if (b.pin_code && !b.taluka) {
       await resolveIndianPincode(b.pin_code, { onResolved: () => scheduleSupabaseSync() });
     }
@@ -115,6 +195,17 @@ publicRouter.get('/warranty/certificate/:serialFile', async (req, res, next) => 
 publicRouter.post('/complaint/register', upload.any(), async (req, res, next) => {
   try {
     const b = req.body || {};
+    if (isMobileOtpRequired()) {
+      const check = consumeMobileOtpToken({
+        token: b.mobile_otp_token,
+        mobile: b.mobile,
+        purpose: 'complaint',
+      });
+      if (!check.ok) {
+        res.status(403).json({ detail: check.detail || 'Mobile OTP verification required' });
+        return;
+      }
+    }
     if (b.pin_code && !b.taluka) {
       await resolveIndianPincode(b.pin_code, { onResolved: () => scheduleSupabaseSync() });
     }

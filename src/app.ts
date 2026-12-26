@@ -138,6 +138,35 @@ export function createApp() {
   app.use('/api/v1', purchaseSalesRouter);
   app.use('/api/v1', ownerRouter);
 
+  // Fast2SMS delivery status webhook (optional FAST2SMS_WEBHOOK_SECRET validation)
+  app.post('/api/v1/webhooks/fast2sms', async (req: Request, res: Response) => {
+    try {
+      const { getFast2SmsConfig } = await import('./fast2sms.js');
+      const { db } = await import('./store.js');
+      const secret = getFast2SmsConfig().webhookSecret;
+      if (secret) {
+        const provided = String(req.headers['x-webhook-secret'] || req.query.secret || '').trim();
+        const a = Buffer.from(provided);
+        const b = Buffer.from(secret);
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+          res.status(401).json({ detail: 'Invalid webhook secret' });
+          return;
+        }
+      }
+      const body = req.body || {};
+      const reqId = String(body.request_id || body.requestId || body.id || '').trim();
+      const rawStatus = String(body.status || body.event || '').trim().toLowerCase();
+      const allowed = new Set(['sent', 'delivered', 'read', 'failed', 'received']);
+      if (reqId && allowed.has(rawStatus)) {
+        const match = db.notifications.find((n) => n.message && n.message.includes(`[ref:${reqId}]`));
+        if (match) match.status = rawStatus;
+      }
+      res.json({ ok: true });
+    } catch {
+      res.status(200).json({ ok: true });
+    }
+  });
+
   // Cloud sync status & on-demand sync for multi-device parity
   app.get('/api/v1/sync/status', async (_req, res) => {
     try {

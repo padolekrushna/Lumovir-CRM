@@ -2,6 +2,14 @@ import crypto from 'node:crypto';
 import { hashOtp, verifyOtpHash } from './auth.js';
 import { recordStockLedger, recordWarehouseTransfer } from './erpLedger.js';
 import {
+  sendComplaintClosedAlert,
+  sendComplaintRegisteredAlerts,
+  sendServiceCentreAssignedAlert,
+  sendServiceCompletedHappyCodeSms,
+  sendSparePartReplacedAlert,
+  sendWarrantyRegisteredAlerts,
+} from './fast2sms.js';
+import {
   db,
   formatMfgYymmdd,
   formatSerialNo,
@@ -294,6 +302,13 @@ export function doWarrantyRegister(
   };
   db.warranties.push(warranty);
   serial.status = 'registered';
+  sendWarrantyRegisteredAlerts({
+    mobile: customer.mobile,
+    productName: product?.name || 'LUMOVIR Appliance',
+    modelName: model?.name || model?.code || '-',
+    serialNo,
+    expiryDate: expiry,
+  });
   logActivity(
     customer.name,
     'customer',
@@ -692,11 +707,29 @@ export function registerComplaint(params: {
     });
   }
 
-  notifyCustomer(
-    complaint,
-    'Registered',
-    `Your complaint ${complaint.complaint_no} is registered with LUMOVIR.`
-  );
+  const custMobile = complaint.alternate_mobile || db.customers.find((cu) => cu.id === complaint.customer_id)?.mobile;
+  if (custMobile) {
+    sendComplaintRegisteredAlerts({
+      mobile: custMobile,
+      complaintId: complaint.id,
+      complaintNo: complaint.complaint_no,
+    });
+    if (centreId) {
+      const assignedCentreName = db.centres.find((ce) => ce.id === centreId)?.name || null;
+      sendServiceCentreAssignedAlert({
+        mobile: custMobile,
+        complaintId: complaint.id,
+        complaintNo: complaint.complaint_no,
+        centreName: assignedCentreName,
+      });
+    }
+  } else {
+    notifyCustomer(
+      complaint,
+      'Registered',
+      `Your complaint ${complaint.complaint_no} is registered with LUMOVIR.`
+    );
+  }
   logActivity(
     actor,
     complaint.created_via === 'website' ? 'customer' : 'staff',
@@ -979,6 +1012,17 @@ export function usePartOnJob(
     created_at: nowIso(),
   });
   recomputePendingPaymentForComplaint(complaint);
+  const custMobileForPart =
+    complaint.alternate_mobile ||
+    db.customers.find((cu) => cu.id === complaint.customer_id)?.mobile;
+  if (custMobileForPart) {
+    sendSparePartReplacedAlert({
+      mobile: custMobileForPart,
+      complaintId: complaint.id,
+      complaintNo: complaint.complaint_no,
+      partNames: `${q}x ${part?.name || `Part #${partId}`}`,
+    });
+  }
 }
 
 export function generateHappyCodeFor(complaint: Complaint): string {
@@ -1097,11 +1141,24 @@ export function submitServiceReport(
   }
   recomputePendingPaymentForComplaint(complaint);
   const code = generateHappyCodeFor(complaint);
-  notifyCustomer(
-    complaint,
-    'Service Completed',
-    `Service completed for ${complaint.complaint_no}. Your 6-digit Happy Code is ${code}. Share only after satisfactory service.`
-  );
+  const custMobileForCode =
+    complaint.alternate_mobile ||
+    db.customers.find((cu) => cu.id === complaint.customer_id)?.mobile;
+  if (custMobileForCode) {
+    sendServiceCompletedHappyCodeSms({
+      mobile: custMobileForCode,
+      complaintId: complaint.id,
+      complaintNo: complaint.complaint_no,
+      happyCode: code,
+      event: 'Service Completed',
+    });
+  } else {
+    notifyCustomer(
+      complaint,
+      'Service Completed',
+      `Service completed for ${complaint.complaint_no}. Your 6-digit Happy Code is ${code}. Share only after satisfactory service.`
+    );
+  }
   logActivity(
     params.entered_by,
     params.entered_by_role,
@@ -1254,11 +1311,22 @@ export function verifyHappyCodeAndClose(
     });
   }
   const payment = createPaymentOnClosure(complaint);
-  notifyCustomer(
-    complaint,
-    'Closed',
-    `Your complaint ${complaint.complaint_no} is closed. Thank you for choosing LUMOVIR.`
-  );
+  const custMobileForClose =
+    complaint.alternate_mobile ||
+    db.customers.find((cu) => cu.id === complaint.customer_id)?.mobile;
+  if (custMobileForClose) {
+    sendComplaintClosedAlert({
+      mobile: custMobileForClose,
+      complaintId: complaint.id,
+      complaintNo: complaint.complaint_no,
+    });
+  } else {
+    notifyCustomer(
+      complaint,
+      'Closed',
+      `Your complaint ${complaint.complaint_no} is closed. Thank you for choosing LUMOVIR.`
+    );
+  }
   logActivity(
     actorName,
     actorRole,

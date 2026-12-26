@@ -45,6 +45,15 @@ import {
 import { recordStockLedger, recordWarehouseTransfer } from '../erpLedger.js';
 import { scheduleSupabaseSync } from '../db/supabaseSync.js';
 import { getEmailProviderStatus } from '../emailOtp.js';
+import {
+  getFast2SmsPublicStatus,
+  sendComplaintClosedAlert,
+  sendServiceCentreAssignedAlert,
+  sendServiceCompletedHappyCodeSms,
+  sendServiceInProgressAlert,
+  sendTechnicianAssignedAlert,
+  sendTestFast2SmsMessage,
+} from '../fast2sms.js';
 import { resolveManyIndianPincodes } from '../pincodeService.js';
 import {
   db,
@@ -1952,7 +1961,18 @@ ownerRouter.post('/complaints/:cid/assign-technician', staffRole, (req: AuthRequ
     actor_name: req.user!.name,
     created_at: nowIso(),
   });
-  notifyCustomer(c, 'Technician Assigned', `Technician ${tech.name} assigned to ${c.complaint_no}.`);
+  const custMobTech = c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
+  if (custMobTech) {
+    sendTechnicianAssignedAlert({
+      mobile: custMobTech,
+      complaintId: c.id,
+      complaintNo: c.complaint_no,
+      techName: tech.name,
+      techMobile: tech.mobile,
+    });
+  } else {
+    notifyCustomer(c, 'Technician Assigned', `Technician ${tech.name} assigned to ${c.complaint_no}.`);
+  }
   res.json(enrichComplaint(c));
 });
 
@@ -1984,6 +2004,14 @@ ownerRouter.post('/complaints/:cid/start', staffPlusTech, (req: AuthRequest, res
     actor_name: req.user!.name,
     created_at: nowIso(),
   });
+  const custMobStart = c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
+  if (custMobStart) {
+    sendServiceInProgressAlert({
+      mobile: custMobStart,
+      complaintId: c.id,
+      complaintNo: c.complaint_no,
+    });
+  }
   res.json(enrichComplaint(c));
 });
 
@@ -2052,14 +2080,26 @@ ownerRouter.post('/complaints/:cid/reassign', ownerOnly, (req: AuthRequest, res)
     }
     recomputePendingPaymentForComplaint(c);
   }
+  const assignedCentreName = db.centres.find((ce) => ce.id === c.centre_id)?.name || null;
   db.complaintEvents.push({
     id: nextId('complaint_events'),
     complaint_id: c.id,
     step: 'Centre Assigned',
-    note: `Assigned to ${db.centres.find((ce) => ce.id === c.centre_id)?.name || c.centre_id}${req.body?.reason && String(req.body.reason).trim() ? ` (${reasonText})` : ''}`,
+    note: `Assigned to ${assignedCentreName || c.centre_id}${req.body?.reason && String(req.body.reason).trim() ? ` (${reasonText})` : ''}`,
     actor_name: req.user!.name,
     created_at: nowIso(),
   });
+  if (c.centre_id) {
+    const custMobCtr = c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
+    if (custMobCtr) {
+      sendServiceCentreAssignedAlert({
+        mobile: custMobCtr,
+        complaintId: c.id,
+        complaintNo: c.complaint_no,
+        centreName: assignedCentreName,
+      });
+    }
+  }
   logActivity(
     req.user!.name,
     req.user!.role,
@@ -2255,11 +2295,22 @@ ownerRouter.post('/complaints/:cid/happy-code/reset', ownerOnly, (req: AuthReque
     return;
   }
   const nextCode = generateHappyCodeFor(c);
-  notifyCustomer(
-    c,
-    'Happy Code Reset',
-    `New 6-digit Happy Code for ${c.complaint_no}: ${nextCode}. Share only after satisfactory service.`
-  );
+  const custMobReset = c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
+  if (custMobReset) {
+    sendServiceCompletedHappyCodeSms({
+      mobile: custMobReset,
+      complaintId: c.id,
+      complaintNo: c.complaint_no,
+      happyCode: nextCode,
+      event: 'Happy Code Reset',
+    });
+  } else {
+    notifyCustomer(
+      c,
+      'Happy Code Reset',
+      `New 6-digit Happy Code for ${c.complaint_no}: ${nextCode}. Share only after satisfactory service.`
+    );
+  }
   logActivity(
     req.user!.name,
     req.user!.role,
@@ -2296,6 +2347,14 @@ ownerRouter.post('/complaints/:cid/happy-code/override', ownerOnly, (req: AuthRe
     created_at: nowIso(),
   });
   const payment = createPaymentOnClosure(c);
+  const custMobOv = c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
+  if (custMobOv) {
+    sendComplaintClosedAlert({
+      mobile: custMobOv,
+      complaintId: c.id,
+      complaintNo: c.complaint_no,
+    });
+  }
   logActivity(
     req.user!.name,
     req.user!.role,
@@ -2651,4 +2710,23 @@ ownerRouter.get('/notifications', staffRole, (req, res) => {
 ownerRouter.get('/notifications/log', staffRole, (req, res) => {
   const rows = [...db.notifications].sort((a, b) => b.id - a.id);
   res.json(paginate(rows, Number(req.query.page || 1), Number(req.query.page_size || 20)));
+});
+
+ownerRouter.get('/notifications/status', ownerOnly, (_req, res) => {
+  res.json(getFast2SmsPublicStatus());
+});
+
+ownerRouter.post('/notifications/test', ownerOnly, async (req: AuthRequest, res) => {
+  const channel = String(req.body?.channel || '').trim().toLowerCase() === 'sms' ? 'sms' : 'whatsapp';
+  const mobile = String(req.body?.mobile || '').trim();
+  const result = await sendTestFast2SmsMessage({ channel, mobile });
+  if (!result.ok) {
+    res.status(result.skipped ? 400 : 502).json({
+      ok: false,
+      detail: result.error || 'Could not send test message',
+      result,
+    });
+    return;
+  }
+  res.json({ ok: true, result });
 });
