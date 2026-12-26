@@ -128,7 +128,7 @@ test('Catalog & Spare Part edit endpoints update records and cascade series code
   });
 });
 
-test('6-step guided workflow: replacement approval skips Step 4, no-replacement deducts Good & conditional Defective, and Centre closes directly without Happy Code', async () => {
+test('6-step guided workflow: replacement approval skips Step 4, no-replacement deducts Good & conditional Defective, and Happy Code is mandatory to close', async () => {
   await withServer(async (baseUrl) => {
     const ownerToken = await loginStaff(baseUrl, 'owner', 'LUM-OWN-001', 'Owner@Lumovir2026');
     const sc1Token = await loginStaff(baseUrl, 'centre_admin', 'LUM-SC-001', 'AhilyaSC@2026');
@@ -178,7 +178,7 @@ test('6-step guided workflow: replacement approval skips Step 4, no-replacement 
       200
     );
 
-    // Override close before Step 5 must be rejected (409)
+    // Override close endpoint is completely removed (404)
     const earlyOverride = await apiJson(
       baseUrl,
       `/api/v1/centre/complaints/${cidRep}/happy-code/override`,
@@ -188,7 +188,7 @@ test('6-step guided workflow: replacement approval skips Step 4, no-replacement 
         body: JSON.stringify({ reason: 'Early close attempt' }),
       }
     );
-    assert.equal(earlyOverride.status, 409);
+    assert.equal(earlyOverride.status, 404);
 
     // Step 3: Submit Unit Replacement request
     const reqRep = await apiJson(baseUrl, '/api/v1/centre/replacements', {
@@ -232,8 +232,8 @@ test('6-step guided workflow: replacement approval skips Step 4, no-replacement 
     assert.equal(srRep.status, 200);
     assert.equal(srRep.body.complaint.status, 'service_completed');
 
-    // Step 6: Centre closes complaint directly WITHOUT Happy Code via override
-    const closeNoHc = await apiJson(
+    // Step 6: Override route is removed (404); must verify valid 6-digit Happy Code
+    const overrideRes = await apiJson(
       baseUrl,
       `/api/v1/centre/complaints/${cidRep}/happy-code/override`,
       {
@@ -242,10 +242,22 @@ test('6-step guided workflow: replacement approval skips Step 4, no-replacement 
         body: JSON.stringify({ reason: 'Customer phone unavailable' }),
       }
     );
-    assert.equal(closeNoHc.status, 200);
-    assert.equal(closeNoHc.body.closed, true);
-    assert.equal(closeNoHc.body.complaint.status, 'closed');
-    assert.ok(closeNoHc.body.payment, 'Closing without Happy Code should still generate payment');
+    assert.equal(overrideRes.status, 404);
+
+    const hcCode = db.plainHappyCodes.get(cidRep)!;
+    const closeWithHc = await apiJson(
+      baseUrl,
+      `/api/v1/centre/complaints/${cidRep}/happy-code`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sc1Token}` },
+        body: JSON.stringify({ code: hcCode }),
+      }
+    );
+    assert.equal(closeWithHc.status, 200);
+    assert.equal(closeWithHc.body.closed, true);
+    assert.equal(closeWithHc.body.complaint.status, 'closed');
+    assert.ok(closeWithHc.body.payment, 'Closing with Happy Code should generate payment');
 
     // Scenario B: Step 3 "No Replacement" -> Step 4 Spare Parts & Defective Checkbox
     const regPart = await apiJson(baseUrl, '/api/v1/public/complaint/register', {

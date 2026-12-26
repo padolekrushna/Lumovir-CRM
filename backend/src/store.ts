@@ -1544,6 +1544,8 @@ export function enrichComplaint(c: Complaint) {
     customer_name: cust?.name || null,
     customer_mobile: cust?.mobile || null,
     mobile: cust?.mobile || null,
+    happy_code_sent_to: c.alternate_mobile || cust?.mobile || null,
+    alternate_mobile_history: Array.isArray(c.alternate_mobile_history) ? c.alternate_mobile_history : [],
     centre_name: centre?.name || null,
     centre_mobile: centre?.mobile || null,
     centre_address: centre?.address || null,
@@ -1879,7 +1881,7 @@ export function seedDemoData(): { seeded: boolean; owner_totp_secret: string | n
     ['care_mobile', '+91 84211 57307'],
     ['whatsapp_number', '+91 84211 57307'],
     ['email', 'contact@lumovir.com'],
-    ['office_address', 'Viman Nagar, Pune, Maharashtra'],
+    ['office_address', 'Ahilyanagar'],
     ['enforce_seven_month_warranty_limit', 'true'],
   ]) {
     db.settings.set(key, { key, value, updated_by: 'Owner', updated_at: nowIso() });

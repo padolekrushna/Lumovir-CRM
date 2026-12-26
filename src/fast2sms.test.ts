@@ -73,6 +73,15 @@ async function apiJson(
   return { status: res.status, body };
 }
 
+async function loginStaff(baseUrl: string, identifier: string, password: string): Promise<string> {
+  const res = await apiJson(baseUrl, '/api/v1/auth/staff/login', {
+    method: 'POST',
+    body: JSON.stringify({ identifier, password }),
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  return String(res.body.access_token);
+}
+
 test('normalizeIndianMobile and cleanTemplateVar sanitize inputs safely', () => {
   assert.equal(normalizeIndianMobile('+91 98765-43210'), '9876543210');
   assert.equal(normalizeIndianMobile('09876543210'), '9876543210');
@@ -300,3 +309,116 @@ test('Warranty & Complaint lifecycle steps fire exact Fast2SMS WhatsApp and DLT 
     assert.ok(db.notifications.some((n) => n.status === 'delivered'));
   });
 });
+
+test('Happy Code alternate mobile is strictly Owner-only and override closure routes are removed', async () => {
+  await withServer(async (baseUrl, calls) => {
+    const ownerToken = await loginStaff(baseUrl, 'LUM-OWN-001', 'Owner@Lumovir2026');
+    const sc1Token = await loginStaff(baseUrl, 'LUM-SC-001', 'AhilyaSC@2026');
+    const ownerAuth = { Authorization: `Bearer ${ownerToken}` };
+    const sc1Auth = { Authorization: `Bearer ${sc1Token}` };
+
+    const comp = db.complaints.find((c) => c.centre_id === 1 && c.status === 'in_progress')!;
+    assert.ok(comp, 'Expected an in_progress complaint for centre 1');
+    const cid = comp.id;
+
+    // 1. Both override closure endpoints must be removed (404)
+    assert.equal(
+      (await apiJson(baseUrl, `/api/v1/centre/complaints/${cid}/happy-code/override`, {
+        method: 'POST', headers: sc1Auth, body: JSON.stringify({ reason: 'test' }),
+      })).status,
+      404
+    );
+    assert.equal(
+      (await apiJson(baseUrl, `/api/v1/complaints/${cid}/happy-code/override`, {
+        method: 'POST', headers: ownerAuth, body: JSON.stringify({ reason: 'test' }),
+      })).status,
+      404
+    );
+
+    // 2. Centre & Technician alternate-mobile endpoints must be removed (404)
+    assert.equal(
+      (await apiJson(baseUrl, `/api/v1/centre/complaints/${cid}/alternate-mobile`, {
+        method: 'POST', headers: sc1Auth, body: JSON.stringify({ alternate_mobile: '9876543210' }),
+      })).status,
+      404
+    );
+    assert.equal(
+      (await apiJson(baseUrl, `/api/v1/technician/jobs/${cid}/alternate-mobile`, {
+        method: 'POST', headers: sc1Auth, body: JSON.stringify({ alternate_mobile: '9876543210' }),
+      })).status,
+      404
+    );
+
+    // Complete Step 3/4 so Step 5 service-report is allowed
+    assert.equal(
+      (await apiJson(baseUrl, `/api/v1/centre/complaints/${cid}/replacement-decision`, {
+        method: 'POST', headers: sc1Auth, body: JSON.stringify({ needed: false, note: 'Repairable' }),
+      })).status,
+      200
+    );
+    assert.equal(
+      (await apiJson(baseUrl, `/api/v1/centre/complaints/${cid}/no-spare`, {
+        method: 'POST', headers: sc1Auth, body: JSON.stringify({ reason: 'Lead resoldered' }),
+      })).status,
+      200
+    );
+
+    // 3. Centre passing happy_code_mobile in service-report must NOT alter alternate_mobile
+    const srRes = await apiJson(baseUrl, `/api/v1/centre/complaints/${cid}/service-report`, {
+      method: 'POST',
+      headers: sc1Auth,
+      body: JSON.stringify({
+        problem_found: 'Loose lead',
+        work_done: 'Soldered lead',
+        happy_code_mobile: '9123456789',
+      }),
+    });
+    assert.equal(srRes.status, 200, JSON.stringify(srRes.body));
+    assert.equal(comp.alternate_mobile, null, 'Centre service-report must ignore happy_code_mobile');
+
+    // 4. Centre passing happy_code_mobile in happy-code/reset must be forbidden (403)
+    const scResetAlt = await apiJson(baseUrl, `/api/v1/centre/complaints/${cid}/happy-code/reset`, {
+      method: 'POST',
+      headers: sc1Auth,
+      body: JSON.stringify({ happy_code_mobile: '9123456789' }),
+    });
+    assert.equal(scResetAlt.status, 403);
+    assert.equal(comp.alternate_mobile, null);
+
+    // 5. Centre cannot call Owner alternate-mobile endpoint (403)
+    const scOwnerAlt = await apiJson(baseUrl, `/api/v1/complaints/${cid}/alternate-mobile`, {
+      method: 'POST',
+      headers: sc1Auth,
+      body: JSON.stringify({ happy_code_mobile: '9123456789' }),
+    });
+    assert.equal(scOwnerAlt.status, 403);
+
+    // 6. Owner sets alternative mobile & sends Happy Code SMS
+    calls.length = 0;
+    const ownerAltRes = await apiJson(baseUrl, `/api/v1/complaints/${cid}/alternate-mobile`, {
+      method: 'POST',
+      headers: ownerAuth,
+      body: JSON.stringify({ happy_code_mobile: '9123456789', send_happy_code: true }),
+    });
+    assert.equal(ownerAltRes.status, 200, JSON.stringify(ownerAltRes.body));
+    assert.equal(ownerAltRes.body.happy_code_sent_to, '9123456789');
+    assert.equal(comp.alternate_mobile, '9123456789');
+    assert.ok(comp.alternate_mobile_history && comp.alternate_mobile_history.length === 1);
+    assert.equal(ownerAltRes.body.complaint.happy_code_sent_to, '9123456789');
+
+    await new Promise((r) => setTimeout(r, 60));
+    const altSms = calls.filter((c) => c.url.includes('/dev/bulkV2') && String(c.body.numbers).includes('9123456789'));
+    assert.ok(altSms.length >= 1, 'Happy Code SMS must be sent to owner-supplied alternate mobile');
+
+    // 7. Service Centre closes the complaint using the new Happy Code sent to the alternate number
+    const altCode = db.plainHappyCodes.get(cid)!;
+    const closeRes = await apiJson(baseUrl, `/api/v1/centre/complaints/${cid}/happy-code`, {
+      method: 'POST',
+      headers: sc1Auth,
+      body: JSON.stringify({ code: altCode }),
+    });
+    assert.equal(closeRes.status, 200, JSON.stringify(closeRes.body));
+    assert.equal(closeRes.body.complaint.status, 'closed');
+  });
+});
+

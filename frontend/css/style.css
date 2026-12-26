@@ -742,9 +742,9 @@ td .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .timeline .t-title { font-weight: 700; font-size: 13.5px; }
 .timeline .t-date { font-size: 12px; color: var(--muted); }
 
-.kv { display: grid; grid-template-columns: 165px 1fr; gap: 6px 14px; font-size: 13.5px; }
+.kv { display: grid; grid-template-columns: 145px minmax(0, 1fr); gap: 6px 12px; font-size: 13.5px; }
 .kv dt { color: var(--muted); font-weight: 600; }
-.kv dd { margin: 0; }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 
 .modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.52); z-index: 100; display: flex; align-items: flex-start; justify-content: center; padding: 34px 16px; overflow-y: auto; }
 .modal { background: #FFFFFF; border-radius: 10px; max-width: 650px; width: 100%; padding: 22px; box-shadow: 0 20px 60px rgba(15, 23, 42, 0.28); }

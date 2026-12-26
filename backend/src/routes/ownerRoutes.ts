@@ -51,7 +51,6 @@ import {
   getFast2SmsPublicStatus,
   isMobileOtpRequired,
   requestMobileOtp,
-  sendComplaintClosedAlert,
   sendServiceCentreAssignedAlert,
   sendServiceCompletedHappyCodeSms,
   sendServiceInProgressAlert,
@@ -2423,50 +2422,52 @@ ownerRouter.post('/complaints/:cid/happy-code/reset', ownerOnly, (req: AuthReque
   }
 });
 
-ownerRouter.post('/complaints/:cid/happy-code/override', ownerOnly, (req: AuthRequest, res) => {
-  const err = requireReason(req.body?.reason);
-  if (err) {
-    res.status(400).json({ detail: err });
-    return;
-  }
-  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
-  if (!c) {
-    res.status(404).json({ detail: 'Complaint not found' });
-    return;
-  }
-  if (c.status === 'closed' || c.status === 'cancelled') {
-    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
-    return;
-  }
-  c.status = 'closed';
-  c.closed_at = nowIso();
-  db.complaintEvents.push({
-    id: nextId('complaint_events'),
-    complaint_id: c.id,
-    step: 'Closed',
-    note: `Owner emergency override: ${req.body.reason}`,
-    actor_name: req.user!.name,
-    created_at: nowIso(),
-  });
-  const payment = createPaymentOnClosure(c);
-  const custMobOv = c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
-  if (custMobOv) {
-    sendComplaintClosedAlert({
-      mobile: custMobOv,
-      complaintId: c.id,
-      complaintNo: c.complaint_no,
+ownerRouter.post('/complaints/:cid/alternate-mobile', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+    if (!c) {
+      res.status(404).json({ detail: 'Complaint not found' });
+      return;
+    }
+    if (c.status === 'closed' || c.status === 'cancelled') {
+      res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+      return;
+    }
+    const rawMob = req.body?.happy_code_mobile ?? req.body?.alternate_mobile ?? '';
+    if (!String(rawMob).trim()) {
+      res.status(400).json({ detail: 'Enter a valid 10-digit Indian mobile number' });
+      return;
+    }
+    const updatedMobile = applyAlternateMobileIfProvided(c, rawMob, req.user!.name);
+    const shouldSend = req.body?.send_happy_code !== false;
+    if (shouldSend && updatedMobile) {
+      const nextCode = generateHappyCodeFor(c);
+      sendServiceCompletedHappyCodeSms({
+        mobile: updatedMobile,
+        complaintId: c.id,
+        complaintNo: c.complaint_no,
+        happyCode: nextCode,
+        event: 'Happy Code Reset',
+      });
+    }
+    logActivity(
+      req.user!.name,
+      req.user!.role,
+      `Owner set Happy Code alternate mobile for ${c.complaint_no} to ${updatedMobile || 'registered mobile'}${shouldSend ? ' and sent Happy Code' : ''}`,
+      'complaint',
+      c.id
+    );
+    res.json({
+      ok: true,
+      happy_code_sent_to: updatedMobile || c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile || null,
+      complaint: enrichComplaint(c),
+      message: shouldSend && updatedMobile
+        ? `Happy Code sent to ${updatedMobile}`
+        : `Happy Code mobile updated to ${updatedMobile}`,
     });
+  } catch (e) {
+    next(e);
   }
-  logActivity(
-    req.user!.name,
-    req.user!.role,
-    `Happy Code override — complaint ${c.complaint_no} closed`,
-    'complaint',
-    c.id,
-    null,
-    String(req.body.reason)
-  );
-  res.json({ complaint: enrichComplaint(c), payment });
 });
 
 // ---------- Replacements ----------

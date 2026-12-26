@@ -1126,11 +1126,14 @@ export function submitServiceReport(
   if (complaint.status === 'closed' || complaint.status === 'cancelled') {
     throw new HttpError(409, 'Complaint is already closed/cancelled');
   }
-  const happyCodeMobileOverride = applyAlternateMobileIfProvided(
-    complaint,
-    params.happy_code_mobile,
-    params.entered_by
-  );
+  const happyCodeMobileOverride =
+    params.entered_by_role === 'owner'
+      ? applyAlternateMobileIfProvided(
+          complaint,
+          params.happy_code_mobile,
+          params.entered_by
+        )
+      : null;
   if (params.no_spare_reason && String(params.no_spare_reason).trim()) {
     complaint.no_spare_reason = String(params.no_spare_reason).trim();
   }

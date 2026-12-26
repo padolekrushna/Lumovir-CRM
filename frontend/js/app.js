@@ -14,7 +14,7 @@
 
   var STATE = {
     authStatus: null,
-    contact: { care_mobile: '+91 84211 57307', email: 'contact@lumovir.com', office_address: 'Viman Nagar, Pune, Maharashtra' },
+    contact: { care_mobile: '+91 84211 57307', email: 'contact@lumovir.com', office_address: 'Ahilyanagar' },
     dashFilters: { period: 'monthly', product_id: '', centre_id: '', district: '', date_from: '', date_to: '' },
     stockTab: 'centre',
     userTab: 'staff',
@@ -628,7 +628,7 @@
       '</div></div></header>' +
       '<main class="container" role="main">' + innerHtml + '</main>' +
       '<footer class="pub-footer"><div class="pub-footer-inner">' +
-      '<div><b>LUMOVIR Home Appliances</b><br><span class="small">' + esc(STATE.contact.office_address || 'Pune, Maharashtra') + '</span></div>' +
+      '<div><b>LUMOVIR Home Appliances</b><br><span class="small">' + esc(STATE.contact.office_address || 'Ahilyanagar') + '</span></div>' +
       '<div class="small">Customer Care: <b id="f-care">' + esc(STATE.contact.care_mobile || '+91 84211 57307') + '</b> · Email: <b id="f-email">' + esc(STATE.contact.email || 'contact@lumovir.com') + '</b></div>' +
       '<div class="footer-links">' +
       '<a href="#/warranty">Warranty Registration</a>' +
@@ -1937,7 +1937,7 @@
         ownerHeader = renderFlowGuide('How Branch Repairs Update Stock & Balance', 'Follow the 6 steps inside any complaint to keep stock & earnings synced', [
           ['Step 1-3: Assign & Inspect', 'Assign a technician, start site visit, and choose Full Replacement (waits for Owner) or repair with spare parts.'],
           ['Step 4: Spares & Damaged Parts', 'Using a spare part cuts Centre/Tech Good stock by qty and adds Damaged stock back to Centre when collected.'],
-          ['Step 5-6: Report & Close', 'Save the service report and verify Happy Code (or click Close Without Happy Code) to credit your Centre Balance.']
+          ['Step 5-6: Report & Close', 'Save the service report and verify the mandatory 6-digit Happy Code to close and credit your Centre Balance.']
         ]);
       }
 
@@ -2219,6 +2219,7 @@
           '<dt>Target Time &amp; Fee</dt><dd class="tnum"><b>' + esc(c.sla_hours || ((c.distance_band === 'outside' || c.distance_band === 'far') ? 72 : 48)) + 'h</b> (' + esc(c.distance_band || 'local') + ' · Rs.' + esc(c.fee_amount || ((c.distance_band === 'outside' || c.distance_band === 'far') ? 300 : 180)) + ') · Due ' + fmtDT(c.sla_deadline) + (c.sla_overdue ? ' ' + badge('Overdue', 'red') : '') + '</dd>' +
           '<dt>Product / Serial</dt><dd>' + esc(c.product_name + ' — ' + c.model_name) + ' (<span class="mono">' + esc(c.serial_no) + '</span>)</dd>' +
           '<dt>Customer</dt><dd>' + esc(c.customer_name) + ' · ' + esc(c.customer_mobile) + (c.alternate_mobile ? ' (Alt: <b>' + esc(c.alternate_mobile) + '</b>)' : '') + '</dd>' +
+          '<dt>Happy Code SMS To</dt><dd><b>' + esc(c.happy_code_sent_to || c.alternate_mobile || c.customer_mobile || '—') + '</b>' + (c.alternate_mobile ? ' ' + badge('Alternate (Owner Set)', 'amber') : ' ' + badge('Registered Mobile', 'gray')) + '</dd>' +
           '<dt>Service Address</dt><dd>' + esc(visitAddr) + (c.taluka && visitAddr.toLowerCase().indexOf(String(c.taluka).toLowerCase()) === -1 ? ' · Taluka ' + esc(c.taluka) : '') + (c.pin_code && visitAddr.indexOf(c.pin_code) === -1 ? ' · PIN ' + esc(c.pin_code) : '') + '</dd>' +
           '<dt>Service Centre</dt><dd>' + esc(c.centre_name || 'Unassigned') + ' · Tech: <b>' + esc(c.technician_name || 'Unassigned') + '</b></dd>' +
           '<dt>Problem &amp; Proofs</dt><dd>' + esc(c.problem_text || '') +
@@ -2295,8 +2296,8 @@
               (canAssignUnmapped ? '' : ' disabled aria-disabled="true" title="First save Update Target Time & Fee to unlock centre assignment" style="opacity:0.5;cursor:not-allowed"') +
               '>' + (canAssignUnmapped ? 'Assign Unmapped Centre' : 'Assign Unmapped Centre (Set Target Time &amp; Fee First)') + '</button>';
           }
-          if (c.status === 'service_completed') {
-            html += '<button type="button" class="btn danger small" id="cd-hc-override">Emergency Override Close</button>';
+          if (!isClosedOrCancelled) {
+            html += '<button type="button" class="btn amber small" id="cd-alt-hc">Alt. Mobile / Send Happy Code</button>';
           }
           if (c.status === 'closed') {
             html += '<button type="button" class="btn danger small" id="cd-reopen">Reopen Complaint</button>';
@@ -2610,9 +2611,9 @@
                 }, 'Saving…');
               };
             } else if (activeStep === 5) {
-              var srDefaultMob = c.alternate_mobile || c.customer_mobile || '';
+              var srDefaultMob = c.happy_code_sent_to || c.alternate_mobile || c.customer_mobile || '';
               stepBody.innerHTML =
-                '<div class="small muted mb">Step 5: Enter the field service report on behalf of the technician. Submitting this saves completion and advances to Step 6 (Close / Happy Code).</div>' +
+                '<div class="small muted mb">Step 5: Enter the field service report on behalf of the technician. Submitting this saves completion and advances to Step 6 (Mandatory Happy Code Verification).</div>' +
                 '<div class="form-row"><div class="field"><label for="sr-pf">Problem Found *</label><input id="sr-pf" type="text" value="' + esc(c.service_report ? c.service_report.problem_found : (repApproved ? 'Unrepairable unit — approved for full replacement' : '')) + '" placeholder="e.g. Burnt capacitor or faulty motor coil"></div>' +
                 '<div class="field"><label for="sr-wd">Work Done *</label><input id="sr-wd" type="text" value="' + esc(c.service_report ? c.service_report.work_done : (repApproved ? ('Replaced unit with new serial ' + (rep.new_serial_no || '')) : '')) + '" placeholder="e.g. Replaced capacitor, tested running speed"></div></div>' +
                 '<div class="form-row">' +
@@ -2621,7 +2622,7 @@
                   return '<option value="' + p.part_id + '">' + esc((p.part_code ? p.part_code + ' ' : '') + p.part_name + ' (Avail: ' + p.total_avail + ')') + '</option>';
                 }).join('') + '</select></div>' : '') +
                 '<div class="field"><label for="sr-rem">Technician Remarks</label><input id="sr-rem" type="text" value="' + esc(c.service_report ? (c.service_report.remarks || '') : '') + '" placeholder="Verified operation at customer site"></div></div>' +
-                '<div class="form-row"><div class="field"><label for="sr-hcm">Happy Code Mobile (SMS, Optional)</label><input id="sr-hcm" type="tel" value="' + esc(c.alternate_mobile || '') + '" placeholder="' + esc(srDefaultMob ? 'Default: ' + srDefaultMob : '10-digit mobile for Happy Code SMS') + '"><div class="sub">Leave blank to send the Happy Code SMS to ' + esc(srDefaultMob || 'the registered mobile') + '.</div></div></div>' +
+                '<div class="small muted mb">Happy Code SMS will be sent to <b>' + esc(srDefaultMob || 'the registered mobile') + '</b>. If the customer cannot access that number, contact the Owner to set an alternative mobile number.</div>' +
                 '<button type="button" class="btn small" id="sr-go">Submit Service Report &rarr; Step 6</button>';
               var srGo = stepBody.querySelector('#sr-go');
               srGo.onclick = function () {
@@ -2635,13 +2636,10 @@
                     }
                     var partEl = stepBody.querySelector('#sr-part');
                     var pid = partEl ? partEl.value : '';
-                    var hcmEl = stepBody.querySelector('#sr-hcm');
-                    var hcm = hcmEl ? hcmEl.value.trim() : '';
                     var srRes = await Api.post('/api/v1/centre/complaints/' + cid + '/service-report', {
                       problem_found: pf,
                       work_done: wd,
                       remarks: stepBody.querySelector('#sr-rem').value.trim(),
-                      happy_code_mobile: hcm || undefined,
                       no_spare_reason: (!c.part_usages || !c.part_usages.length) && !pid ? (c.no_spare_reason || 'Repaired without spare part replacement') : undefined,
                       parts: pid ? [{ part_id: Number(pid), qty: 1, collect_defective: true, submit_defective_to_centre: true }] : []
                     });
@@ -2653,27 +2651,27 @@
                 }, 'Submitting Report…');
               };
             } else if (activeStep === 6) {
-              var hcActiveMob = c.alternate_mobile || c.customer_mobile || '';
+              var hcActiveMob = c.happy_code_sent_to || c.alternate_mobile || c.customer_mobile || '';
               stepBody.innerHTML =
-                '<div class="callout" style="margin-top:0">Step 6: Verify the customer\'s 6-digit Happy Code (' + (c.happy_code_attempts || 0) + '/3 attempts used), OR use <b>Close Without Happy Code</b> below if a Happy Code is unavailable.' +
-                (hcActiveMob ? '<div class="small" style="margin-top:4px">Current Happy Code SMS number: <b>' + esc(hcActiveMob) + '</b></div>' : '') + '</div>' +
-                '<div class="form-row"><div class="field"><label for="hc-v">Customer 6-Digit Happy Code</label><input id="hc-v" type="text" maxlength="6" placeholder="e.g. 482916"></div>' +
-                '<div class="field"><label for="hc-mob">Resend Happy Code to Mobile (Optional)</label><input id="hc-mob" type="tel" value="' + esc(c.alternate_mobile || '') + '" placeholder="' + esc(hcActiveMob ? 'Default: ' + hcActiveMob : '10-digit alternate mobile') + '"></div></div>' +
-                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">' +
+                '<div class="callout" style="margin-top:0">Step 6: <b>Happy Code verification is mandatory</b> to close this complaint (' + (c.happy_code_attempts || 0) + '/3 attempts used).' +
+                (hcActiveMob ? '<div class="small" style="margin-top:4px">Happy Code SMS number: <b>' + esc(hcActiveMob) + '</b>' + (c.alternate_mobile ? ' ' + badge('Alternate (Owner Set)', 'amber') : '') + '</div>' : '') +
+                '<div class="small muted" style="margin-top:4px">If the customer cannot access this mobile number, contact the <b>Owner</b> to send the Happy Code to an alternative number.</div></div>' +
+                '<div class="form-row"><div class="field"><label for="hc-v">Customer 6-Digit Happy Code *</label><input id="hc-v" type="text" inputmode="numeric" maxlength="6" placeholder="e.g. 482916"></div>' +
+                '<div class="field" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap">' +
                 '<button type="button" class="btn amber small" id="hc-go">Verify Happy Code &amp; Close Job</button>' +
                 '<button type="button" class="btn ghost small" id="hc-res">Resend Code</button>' +
-                '</div>' +
-                '<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">' +
-                '<div class="small strong mb">Close Without Happy Code (Override)</div>' +
-                '<div class="form-row"><div class="field"><label for="hc-ov-r">Closure Note / Reason (Optional)</label><input id="hc-ov-r" type="text" placeholder="Customer confirmed closure offline / Happy Code unavailable"></div>' +
-                '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn danger small" id="hc-ov-go">Close Without Happy Code</button></div></div>' +
-                '</div>';
+                '</div></div>';
               var hcGo = stepBody.querySelector('#hc-go');
               hcGo.onclick = function () {
                 runWithButtonLock(hcGo, async function () {
                   try {
+                    var hcCode = stepBody.querySelector('#hc-v').value.trim();
+                    if (!/^\d{6}$/.test(hcCode)) {
+                      showAlert(msg, 'Enter the 6-digit Happy Code received by the customer to close this complaint.', 'error');
+                      return;
+                    }
                     await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code', {
-                      code: stepBody.querySelector('#hc-v').value.trim()
+                      code: hcCode
                     });
                     await afterStepSuccess('Happy Code verified — Complaint closed & Centre Balance updated!');
                   } catch (e) { showAlert(msg, e.message, 'error'); }
@@ -2683,31 +2681,13 @@
               hcRes.onclick = function () {
                 runWithButtonLock(hcRes, async function () {
                   try {
-                    var hcMobEl = stepBody.querySelector('#hc-mob');
-                    var hcMob = hcMobEl ? hcMobEl.value.trim() : '';
-                    var res = await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code/reset', {
-                      happy_code_mobile: hcMob || undefined
-                    });
+                    var res = await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code/reset', {});
                     var resMsg = (res && res.happy_code_sent_to)
                       ? ('New 6-digit Happy Code sent to ' + res.happy_code_sent_to)
                       : 'New 6-digit Happy Code sent to customer';
                     await afterStepSuccess(resMsg, 6);
                   } catch (e) { showAlert(msg, e.message, 'error'); }
                 }, 'Resending Code…');
-              };
-              var hcOvGo = stepBody.querySelector('#hc-ov-go');
-              hcOvGo.onclick = function () {
-                runWithButtonLock(hcOvGo, async function () {
-                  try {
-                    var ovReason = stepBody.querySelector('#hc-ov-r').value.trim() || 'Direct closure without Happy Code by Service Centre';
-                    await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code/override', {
-                      reason: ovReason,
-                      problem_found: c.service_report ? c.service_report.problem_found : (c.problem_text || 'Inspection completed'),
-                      work_done: c.service_report ? c.service_report.work_done : ovReason
-                    });
-                    await afterStepSuccess('Complaint closed directly without Happy Code — Centre Balance updated!');
-                  } catch (e) { showAlert(msg, e.message, 'error'); }
-                }, 'Closing Complaint…');
               };
             }
           }
@@ -2789,18 +2769,36 @@
             if (bReassign && canAssignUnmapped) bReassign.onclick();
           }
 
-          var bHcO = modalBodyStart.querySelector('#cd-hc-override');
-          if (bHcO) bHcO.onclick = function () {
-            sub.innerHTML = '<div class="form-row"><div class="field"><label>Compulsory Override Reason *</label><input id="ho-r" type="text" placeholder="Customer phone unavailable after verbal confirmation"></div>' +
-              '<div class="field" style="display:flex;align-items:flex-end"><button type="button" class="btn danger small" id="ho-go">Confirm Override Close</button></div></div>';
-            var hoGo = sub.querySelector('#ho-go');
-            hoGo.onclick = function () {
-              runWithButtonLock(hoGo, async function () {
+          var bAltHc = modalBodyStart.querySelector('#cd-alt-hc');
+          if (bAltHc) bAltHc.onclick = function () {
+            var hist = Array.isArray(c.alternate_mobile_history) ? c.alternate_mobile_history : [];
+            var histHtml = hist.length
+              ? '<div class="small muted" style="margin-top:8px"><b>Alternate Number History:</b> ' +
+                hist.map(function (h) { return esc(h.mobile) + ' (by ' + esc(h.set_by) + ', ' + fmtDT(h.created_at) + ')'; }).join(' · ') +
+                '</div>'
+              : '';
+            sub.innerHTML =
+              '<div class="callout" style="margin-top:0"><b>Owner Only — Alternative Mobile for Happy Code</b>' +
+              '<div class="small" style="margin-top:4px">Original registered mobile (<b>' + esc(c.customer_mobile || '—') + '</b>) stays unchanged. Sending generates a fresh 6-digit Happy Code SMS to the number below so the Service Centre can close the complaint once the customer shares that code.</div></div>' +
+              '<div class="form-row"><div class="field"><label for="alt-mob">Alternative 10-Digit Mobile Number *</label><input id="alt-mob" type="tel" maxlength="13" value="' + esc(c.alternate_mobile || '') + '" placeholder="e.g. 9876543210"></div>' +
+              '<div class="field" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap"><button type="button" class="btn amber small" id="alt-mob-go">Send Happy Code to Number</button></div></div>' +
+              histHtml;
+            var altGo = sub.querySelector('#alt-mob-go');
+            altGo.onclick = function () {
+              runWithButtonLock(altGo, async function () {
                 try {
-                  await Api.post('/api/v1/complaints/' + cid + '/happy-code/override', { reason: sub.querySelector('#ho-r').value });
-                  await afterStepSuccess('Complaint closed via Owner override');
+                  var mobVal = sub.querySelector('#alt-mob').value.trim();
+                  if (!mobVal) {
+                    showAlert(msg, 'Enter a valid 10-digit mobile number to send the Happy Code.', 'error');
+                    return;
+                  }
+                  var res = await Api.post('/api/v1/complaints/' + cid + '/alternate-mobile', {
+                    happy_code_mobile: mobVal,
+                    send_happy_code: true
+                  });
+                  await afterStepSuccess(res.message || ('Happy Code sent to ' + (res.happy_code_sent_to || mobVal)));
                 } catch (e) { showAlert(msg, e.message, 'error'); }
-              }, 'Closing Complaint…');
+              }, 'Sending Happy Code…');
             };
           };
 

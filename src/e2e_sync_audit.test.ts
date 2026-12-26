@@ -54,7 +54,7 @@ async function loginStaff(
   return res.body.access_token as string;
 }
 
-test('End-to-end cross-panel database synchronization audit: Debit Note partial status, Centre Stock preservation across reconcile, Replacement decision + Happy Code override, Defective Return & Centre Balance', async () => {
+test('End-to-end cross-panel database synchronization audit: Debit Note partial status, Centre Stock preservation across reconcile, Replacement decision + Mandatory Happy Code closure, Defective Return & Centre Balance', async () => {
   await withServer(async (baseUrl) => {
     const ownerToken = await loginStaff(baseUrl, 'owner', 'LUM-OWN-001', 'Owner@Lumovir2026');
     const sc1Token = await loginStaff(baseUrl, 'centre_admin', 'LUM-SC-001', 'AhilyaSC@2026');
@@ -219,7 +219,7 @@ test('End-to-end cross-panel database synchronization audit: Debit Note partial 
     assert.equal(csRow.good_qty, goodBeforeRepair - 1);
     assert.equal(csRow.defective_qty, defBeforeRepair + 1);
 
-    // Step 5 -> Direct Closure without Happy Code (/happy-code/override)
+    // Step 5 -> Mandatory Happy Code closure (/happy-code/override is removed)
     const sc = await apiJson(baseUrl, `/api/v1/centre/complaints/${cid}/service-report`, {
       method: 'POST',
       headers: sc1Auth,
@@ -231,10 +231,19 @@ test('End-to-end cross-panel database synchronization audit: Debit Note partial 
     });
     assert.equal(sc.status, 200);
 
-    const closeRes = await apiJson(baseUrl, `/api/v1/centre/complaints/${cid}/happy-code/override`, {
+    const overrideGone = await apiJson(baseUrl, `/api/v1/centre/complaints/${cid}/happy-code/override`, {
       method: 'POST',
       headers: sc1Auth,
-      body: JSON.stringify({ reason: 'Customer phone battery died at handover' }),
+      body: JSON.stringify({ reason: 'Should be rejected' }),
+    });
+    assert.equal(overrideGone.status, 404);
+
+    const happyCode = db.plainHappyCodes.get(cid)!;
+    assert.ok(happyCode, 'Happy Code must be generated on service report submission');
+    const closeRes = await apiJson(baseUrl, `/api/v1/centre/complaints/${cid}/happy-code`, {
+      method: 'POST',
+      headers: sc1Auth,
+      body: JSON.stringify({ code: happyCode }),
     });
     assert.equal(closeRes.status, 200);
     assert.equal(closeRes.body.closed, true);

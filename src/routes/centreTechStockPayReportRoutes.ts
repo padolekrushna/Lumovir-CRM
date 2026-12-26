@@ -11,7 +11,6 @@ import {
 import { simpleTablePdfBuffer, toXlsxBuffer } from '../exports.js';
 import {
   adjustWarehouseStock,
-  applyAlternateMobileIfProvided,
   assignPinsToCentre,
   centreRating,
   centreReturnDefectiveToOwner,
@@ -44,7 +43,6 @@ import { recordWarehouseTransfer } from '../erpLedger.js';
 import {
   consumeMobileOtpToken,
   isMobileOtpRequired,
-  sendComplaintClosedAlert,
   sendServiceCompletedHappyCodeSms,
   sendServiceInProgressAlert,
   sendTechnicianAssignedAlert,
@@ -840,7 +838,6 @@ centreRouter.post('/complaints/:cid/service-report', centreOnly, (req: AuthReque
       entered_by_role: 'centre_admin',
       technician_id: b.technician_id ? Number(b.technician_id) : c.technician_id,
       no_spare_reason: b.no_spare_reason ? String(b.no_spare_reason).trim() : c.no_spare_reason,
-      happy_code_mobile: b.happy_code_mobile || b.alternate_mobile || null,
       parts: b.parts,
     });
     const sentTo = complaint.alternate_mobile || db.customers.find((cu) => cu.id === complaint.customer_id)?.mobile || null;
@@ -961,80 +958,6 @@ centreRouter.post('/complaints/:cid/happy-code', centreOnly, (req: AuthRequest, 
   }
 });
 
-centreRouter.post('/complaints/:cid/happy-code/override', centreOnly, (req: AuthRequest, res) => {
-  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
-  if (!c) {
-    res.status(404).json({ detail: 'Complaint not found' });
-    return;
-  }
-  const err = assertCentreAccess(req.user!, c.centre_id);
-  if (err) {
-    res.status(403).json({ detail: err });
-    return;
-  }
-  if (c.status === 'closed' || c.status === 'cancelled') {
-    res.status(409).json({ detail: `Complaint is already ${c.status}` });
-    return;
-  }
-  const hasSr = db.serviceReports.some((r) => r.complaint_id === c.id);
-  const hasInlineSr = Boolean(req.body?.problem_found && req.body?.work_done);
-  if (!hasSr && !hasInlineSr && c.status !== 'service_completed') {
-    res.status(409).json({
-      detail: 'Submit the Service Report (Step 5) before closing the complaint',
-    });
-    return;
-  }
-  if (!hasSr && hasInlineSr) {
-    db.serviceReports.push({
-      id: nextId('service_reports'),
-      complaint_id: c.id,
-      problem_found: String(req.body.problem_found).trim(),
-      work_done: String(req.body.work_done).trim(),
-      remarks: req.body?.remarks || 'Direct close without Happy Code',
-      completion_datetime: nowIso(),
-      entered_by: req.user!.name,
-      entered_by_role: 'centre_admin',
-      created_at: nowIso(),
-    });
-  }
-  const reason = String(req.body?.reason || '').trim() || 'Direct closure without Happy Code by Service Centre';
-  c.status = 'closed';
-  c.closed_at = nowIso();
-  db.complaintEvents.push({
-    id: nextId('complaint_events'),
-    complaint_id: c.id,
-    step: 'Closed',
-    note: `Direct close without Happy Code: ${reason}`,
-    actor_name: req.user!.name,
-    created_at: nowIso(),
-  });
-  const payment = createPaymentOnClosure(c);
-  const custMobClose = c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
-  if (custMobClose) {
-    sendComplaintClosedAlert({
-      mobile: custMobClose,
-      complaintId: c.id,
-      complaintNo: c.complaint_no,
-    });
-  } else {
-    notifyCustomer(
-      c,
-      'Closed',
-      `Your complaint ${c.complaint_no} is closed. Thank you for choosing LUMOVIR.`
-    );
-  }
-  logActivity(
-    req.user!.name,
-    req.user!.role,
-    `Complaint ${c.complaint_no} closed directly without Happy Code (${reason})`,
-    'complaint',
-    c.id,
-    null,
-    reason
-  );
-  res.json({ complaint: enrichComplaint(c), payment, closed: true });
-});
-
 centreRouter.post('/complaints/:cid/happy-code/reset', centreOnly, (req: AuthRequest, res, next) => {
   try {
     const c = db.complaints.find((x) => x.id === Number(req.params.cid));
@@ -1052,14 +975,17 @@ centreRouter.post('/complaints/:cid/happy-code/reset', centreOnly, (req: AuthReq
       return;
     }
     const b = req.body || {};
-    const overrideMobile = applyAlternateMobileIfProvided(
-      c,
-      b.happy_code_mobile || b.alternate_mobile || null,
-      req.user!.name
-    );
+    if (
+      String(b.happy_code_mobile ?? '').trim() ||
+      String(b.alternate_mobile ?? '').trim()
+    ) {
+      res.status(403).json({
+        detail: 'Only the Owner can set or change an alternative mobile number for the Happy Code.',
+      });
+      return;
+    }
     const nextCode = generateHappyCodeFor(c);
     const custMobReset =
-      overrideMobile ||
       c.alternate_mobile ||
       db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
     if (custMobReset) {
@@ -1095,36 +1021,6 @@ centreRouter.post('/complaints/:cid/happy-code/reset', centreOnly, (req: AuthReq
   } catch (e) {
     next(e);
   }
-});
-
-centreRouter.post('/complaints/:cid/alternate-mobile', centreOnly, (req: AuthRequest, res) => {
-  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
-  if (!c) {
-    res.status(404).json({ detail: 'Complaint not found' });
-    return;
-  }
-  const err = assertCentreAccess(req.user!, c.centre_id);
-  if (err) {
-    res.status(403).json({ detail: err });
-    return;
-  }
-  const mobile = String(req.body?.alternate_mobile || '').trim();
-  if (!mobile) {
-    res.status(400).json({ detail: 'alternate_mobile is required' });
-    return;
-  }
-  c.alternate_mobile = mobile;
-  if (!Array.isArray(c.alternate_mobile_history)) c.alternate_mobile_history = [];
-  c.alternate_mobile_history.push({ mobile, set_by: req.user!.name, created_at: nowIso() });
-  db.complaintEvents.push({
-    id: nextId('complaint_events'),
-    complaint_id: c.id,
-    step: 'Alternate Mobile',
-    note: `Alternate mobile logged: ${mobile}`,
-    actor_name: req.user!.name,
-    created_at: nowIso(),
-  });
-  res.json(enrichComplaint(c));
 });
 
 centreRouter.post('/stock/request', centreOnly, (req: AuthRequest, res) => {
@@ -1624,7 +1520,6 @@ technicianRouter.post('/jobs/:cid/service-report', techOnly, (req: AuthRequest, 
       entered_by: req.user!.name,
       entered_by_role: 'technician',
       technician_id: req.user!.id,
-      happy_code_mobile: b.happy_code_mobile || b.alternate_mobile || null,
       parts: b.parts,
     });
     res.json({
@@ -1712,36 +1607,6 @@ technicianRouter.post('/jobs/:cid/happy-code', techOnly, (req: AuthRequest, res,
   } catch (err) {
     next(err);
   }
-});
-
-technicianRouter.post('/jobs/:cid/alternate-mobile', techOnly, (req: AuthRequest, res) => {
-  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
-  if (!c) {
-    res.status(404).json({ detail: 'Job not found' });
-    return;
-  }
-  const err = assertComplaintAccess(req.user!, c);
-  if (err) {
-    res.status(403).json({ detail: err });
-    return;
-  }
-  const mobile = req.body?.alternate_mobile;
-  if (!mobile) {
-    res.status(400).json({ detail: 'alternate_mobile is required' });
-    return;
-  }
-  c.alternate_mobile = String(mobile);
-  if (!Array.isArray(c.alternate_mobile_history)) c.alternate_mobile_history = [];
-  c.alternate_mobile_history.push({ mobile: c.alternate_mobile, set_by: req.user!.name, created_at: nowIso() });
-  db.complaintEvents.push({
-    id: nextId('complaint_events'),
-    complaint_id: c.id,
-    step: 'Alternate Mobile',
-    note: `Alternate mobile set: ${mobile} (original mobile unchanged)`,
-    actor_name: req.user!.name,
-    created_at: nowIso(),
-  });
-  res.json(enrichComplaint(c));
 });
 
 // ---------- Stock Router ----------

@@ -104,36 +104,49 @@ test('multi-spare deduction in Step 4 and seamless Step 5/6 direct closure', asy
   assert.equal(comp.status, 'service_completed');
   assert.ok(db.serviceReports.some((r) => r.complaint_id === comp.id));
 
-  // Test Case C: Step 6 - Close without Happy Code (Override)
-  const closeRes = await apiJson(`/api/v1/centre/complaints/${comp.id}/happy-code/override`, {
+  // Test Case C: Step 6 - Override close is removed (404); valid 6-digit Happy Code is mandatory
+  const overrideRemoved = await apiJson(`/api/v1/centre/complaints/${comp.id}/happy-code/override`, {
     method: 'POST',
     headers: centreHeaders,
     body: JSON.stringify({
       reason: 'Customer verified in-person without SMS Happy Code',
     }),
   });
-  assert.equal(closeRes.status, 200, 'Override closure should succeed');
+  assert.equal(overrideRemoved.status, 404, 'Override endpoint must be removed');
+
+  const compCode = db.plainHappyCodes.get(comp.id)!;
+  assert.ok(compCode, 'Happy Code must exist after Step 5 service report');
+  const closeRes = await apiJson(`/api/v1/centre/complaints/${comp.id}/happy-code`, {
+    method: 'POST',
+    headers: centreHeaders,
+    body: JSON.stringify({ code: compCode }),
+  });
+  assert.equal(closeRes.status, 200, 'Closing with valid Happy Code should succeed');
   assert.equal(closeRes.body.closed, true);
   assert.equal(comp.status, 'closed');
   assert.ok(comp.closed_at);
 
-  // Test Case D: Fresh in_progress complaint without pre-logged parts -> direct override close never blocks
+  // Test Case D: Closing before Step 5 Service Report must be rejected (409)
   const comp2 = db.complaints.find((c) => c.centre_id === 1 && c.status === 'centre_assigned')!;
   comp2.status = 'in_progress';
 
-  const directCloseRes = await apiJson(`/api/v1/centre/complaints/${comp2.id}/happy-code/override`, {
+  const earlyCloseRes = await apiJson(`/api/v1/centre/complaints/${comp2.id}/happy-code`, {
+    method: 'POST',
+    headers: centreHeaders,
+    body: JSON.stringify({ code: '123456' }),
+  });
+  assert.equal(earlyCloseRes.status, 409, 'Closing without Step 5 service report must be blocked');
+
+  const directOverrideGone = await apiJson(`/api/v1/centre/complaints/${comp2.id}/happy-code/override`, {
     method: 'POST',
     headers: centreHeaders,
     body: JSON.stringify({
-      reason: 'Direct close on walk-in repair',
+      reason: 'Direct close attempt',
       problem_found: 'Terminal wiring disconnected',
       work_done: 'Reconnected and re-insulated terminals',
     }),
   });
-  assert.equal(directCloseRes.status, 200, 'Direct override closure on in_progress complaint should succeed without error');
-  assert.equal(directCloseRes.body.closed, true);
-  assert.equal(comp2.status, 'closed');
-  assert.ok(db.serviceReports.some((r) => r.complaint_id === comp2.id), 'Service report auto-persisted on direct close');
+  assert.equal(directOverrideGone.status, 404, 'Direct override endpoint must be removed');
 
   if (server) {
     server.close();

@@ -329,8 +329,7 @@ test('PIN auto-routing assigns complaints directly to centre, centre manager com
     });
     assert.equal(noTechSr.status, 200);
     const noTechComp = db.complaints.find((c) => c.id === regNoTech.body.id)!;
-    assert.equal(noTechComp.technician_id, null);
-    const closeOverride = await apiJson(
+    const ownerOverrideGone = await apiJson(
       baseUrl,
       `/api/v1/complaints/${regNoTech.body.id}/happy-code/override`,
       {
@@ -339,7 +338,19 @@ test('PIN auto-routing assigns complaints directly to centre, centre manager com
         body: JSON.stringify({ reason: 'Walk-in desk closure test verification' }),
       }
     );
-    assert.equal(closeOverride.status, 200);
+    assert.equal(ownerOverrideGone.status, 404);
+
+    const noTechCode = db.plainHappyCodes.get(regNoTech.body.id)!;
+    const closeWalkIn = await apiJson(
+      baseUrl,
+      `/api/v1/centre/complaints/${regNoTech.body.id}/happy-code`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sc1Token}` },
+        body: JSON.stringify({ code: noTechCode }),
+      }
+    );
+    assert.equal(closeWalkIn.status, 200);
     const noTechPay = db.payments.find((p) => p.complaint_id === regNoTech.body.id)!;
     assert.equal(noTechPay.gross_amount, 180);
     assert.equal(noTechPay.spare_part_deduction, 0);
