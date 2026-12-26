@@ -1290,19 +1290,24 @@ export function nextSerial(model: ProductModel, series: string, mfgDate: string 
   return candidate;
 }
 
-export function nextComplaintNo(productCode?: string | null, registeredAt?: string | null): string {
+export function nextComplaintNo(
+  rangeCode?: string | null,
+  modelCode?: string | null,
+  registeredAt?: string | null
+): string {
   db.complaintSeq += 1;
-  const cleanProd =
-    String(productCode || 'GEN')
+  const cleanRange =
+    String(rangeCode || 'GEN')
       .trim()
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, '') || 'GEN';
-  const dateRaw = registeredAt ? String(registeredAt).trim() : todayIso();
-  const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateRaw);
-  const datePart = ymdMatch
-    ? `${ymdMatch[1]}${ymdMatch[2]}${ymdMatch[3]}`
-    : todayIso().replace(/-/g, '');
-  return `LUM/CRM/${cleanProd}/${datePart}-${String(db.complaintSeq).padStart(4, '0')}`;
+  const cleanModel =
+    String(modelCode || 'GEN')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '') || 'GEN';
+  const yymmdd = formatMfgYymmdd(registeredAt);
+  return `LUM-CMP-${cleanRange}-${cleanModel}-${yymmdd}-${String(db.complaintSeq).padStart(4, '0')}`;
 }
 
 export function nextChallanNo(): string {

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { db, nextId, nowIso } from './store.js';
 
 export type Fast2SmsChannel = 'whatsapp' | 'sms';
-export type MobileOtpPurpose = 'warranty' | 'complaint';
+export type MobileOtpPurpose = 'warranty' | 'complaint' | 'technician' | 'centre' | 'staff' | 'dealer';
 
 export interface Fast2SmsSendResult {
   ok: boolean;

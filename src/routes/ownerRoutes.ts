@@ -10,6 +10,7 @@ import {
 import { toXlsxBuffer } from '../exports.js';
 import {
   adjustWarehouseStock,
+  applyAlternateMobileIfProvided,
   assignPinsToCentre,
   buildOemSerialsRows,
   centreRating,
@@ -46,13 +47,18 @@ import { recordStockLedger, recordWarehouseTransfer } from '../erpLedger.js';
 import { scheduleSupabaseSync } from '../db/supabaseSync.js';
 import { getEmailProviderStatus } from '../emailOtp.js';
 import {
+  consumeMobileOtpToken,
   getFast2SmsPublicStatus,
+  isMobileOtpRequired,
+  requestMobileOtp,
   sendComplaintClosedAlert,
   sendServiceCentreAssignedAlert,
   sendServiceCompletedHappyCodeSms,
   sendServiceInProgressAlert,
   sendTechnicianAssignedAlert,
   sendTestFast2SmsMessage,
+  verifyMobileOtpCode,
+  type MobileOtpPurpose,
 } from '../fast2sms.js';
 import { resolveManyIndianPincodes } from '../pincodeService.js';
 import {
@@ -82,6 +88,58 @@ function requireReason(reason: unknown, field = 'reason'): string | null {
   }
   return null;
 }
+
+// ---------- Authenticated Staff SMS OTP Verification (Technicians, Centres, Staff) ----------
+function parseStaffOtpPurpose(raw: unknown): MobileOtpPurpose | null {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'technician' || s === 'centre' || s === 'staff' || s === 'dealer') return s;
+  return null;
+}
+
+ownerRouter.post('/otp/send', staffRole, async (req: AuthRequest, res) => {
+  const purpose = parseStaffOtpPurpose(req.body?.purpose);
+  if (!purpose) {
+    res.status(400).json({ detail: 'purpose must be technician, centre, staff, or dealer' });
+    return;
+  }
+  const result = await requestMobileOtp({
+    mobile: String(req.body?.mobile || ''),
+    purpose,
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ detail: result.detail || 'Could not send OTP' });
+    return;
+  }
+  res.json({
+    ok: true,
+    message: '6-digit verification OTP sent via SMS.',
+    expires_in_seconds: result.expires_in_seconds,
+    cooldown_seconds: result.cooldown_seconds,
+  });
+});
+
+ownerRouter.post('/otp/verify', staffRole, (req: AuthRequest, res) => {
+  const purpose = parseStaffOtpPurpose(req.body?.purpose);
+  if (!purpose) {
+    res.status(400).json({ detail: 'purpose must be technician, centre, staff, or dealer' });
+    return;
+  }
+  const result = verifyMobileOtpCode({
+    mobile: String(req.body?.mobile || ''),
+    purpose,
+    otp: String(req.body?.otp || ''),
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ detail: result.detail || 'Invalid OTP' });
+    return;
+  }
+  res.json({
+    ok: true,
+    mobile: result.mobile,
+    token: result.token,
+    message: 'Mobile number verified.',
+  });
+});
 
 // ---------- Dashboard / Alerts / SLA ----------
 ownerRouter.get('/dashboard/owner', ownerOnly, (req, res) => {
@@ -1070,6 +1128,18 @@ ownerRouter.post('/users', ownerOnly, (req: AuthRequest, res) => {
     res.status(400).json({ detail: 'Please select an assigned Service Centre for this role' });
     return;
   }
+  const mobileTrimmed = b.mobile ? String(b.mobile).trim() : '';
+  if (mobileTrimmed && isMobileOtpRequired()) {
+    const check = consumeMobileOtpToken({
+      token: b.mobile_otp_token,
+      mobile: mobileTrimmed,
+      purpose: 'staff',
+    });
+    if (!check.ok) {
+      res.status(403).json({ detail: check.detail || 'Mobile OTP verification required' });
+      return;
+    }
+  }
   const u = {
     id: nextId('staff_users'),
     user_code: userCode,
@@ -1331,6 +1401,18 @@ ownerRouter.post('/centres', ownerOnly, async (req: AuthRequest, res, next) => {
       }
       if (db.staffUsers.some((u) => u.user_code.toLowerCase() === adminUserCode.toLowerCase())) {
         res.status(409).json({ detail: 'That Centre Admin User ID already exists' });
+        return;
+      }
+    }
+
+    if (adminMobile && isMobileOtpRequired()) {
+      const check = consumeMobileOtpToken({
+        token: b.mobile_otp_token,
+        mobile: adminMobile,
+        purpose: 'centre',
+      });
+      if (!check.ok) {
+        res.status(403).json({ detail: check.detail || 'Centre mobile OTP verification required' });
         return;
       }
     }
@@ -2284,41 +2366,61 @@ ownerRouter.post(
   }
 );
 
-ownerRouter.post('/complaints/:cid/happy-code/reset', ownerOnly, (req: AuthRequest, res) => {
-  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
-  if (!c) {
-    res.status(404).json({ detail: 'Complaint not found' });
-    return;
-  }
-  if (c.status === 'closed' || c.status === 'cancelled') {
-    res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
-    return;
-  }
-  const nextCode = generateHappyCodeFor(c);
-  const custMobReset = c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
-  if (custMobReset) {
-    sendServiceCompletedHappyCodeSms({
-      mobile: custMobReset,
-      complaintId: c.id,
-      complaintNo: c.complaint_no,
-      happyCode: nextCode,
-      event: 'Happy Code Reset',
-    });
-  } else {
-    notifyCustomer(
+ownerRouter.post('/complaints/:cid/happy-code/reset', ownerOnly, (req: AuthRequest, res, next) => {
+  try {
+    const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+    if (!c) {
+      res.status(404).json({ detail: 'Complaint not found' });
+      return;
+    }
+    if (c.status === 'closed' || c.status === 'cancelled') {
+      res.status(409).json({ detail: `Complaint is already ${c.status}. All actions are locked.` });
+      return;
+    }
+    const b = req.body || {};
+    const overrideMobile = applyAlternateMobileIfProvided(
       c,
-      'Happy Code Reset',
-      `New 6-digit Happy Code for ${c.complaint_no}: ${nextCode}. Share only after satisfactory service.`
+      b.happy_code_mobile || b.alternate_mobile || null,
+      req.user!.name
     );
+    const nextCode = generateHappyCodeFor(c);
+    const custMobReset =
+      overrideMobile ||
+      c.alternate_mobile ||
+      db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
+    if (custMobReset) {
+      sendServiceCompletedHappyCodeSms({
+        mobile: custMobReset,
+        complaintId: c.id,
+        complaintNo: c.complaint_no,
+        happyCode: nextCode,
+        event: 'Happy Code Reset',
+      });
+    } else {
+      notifyCustomer(
+        c,
+        'Happy Code Reset',
+        `New 6-digit Happy Code for ${c.complaint_no}: ${nextCode}. Share only after satisfactory service.`
+      );
+    }
+    logActivity(
+      req.user!.name,
+      req.user!.role,
+      `Happy Code reset for ${c.complaint_no}${custMobReset ? ` to ${custMobReset}` : ''}`,
+      'complaint',
+      c.id
+    );
+    res.json({
+      ok: true,
+      happy_code_sent_to: custMobReset || null,
+      complaint: enrichComplaint(c),
+      message: custMobReset
+        ? `Happy Code reset — new code sent to ${custMobReset}`
+        : 'Happy Code reset — new code sent to customer SMS/WhatsApp',
+    });
+  } catch (e) {
+    next(e);
   }
-  logActivity(
-    req.user!.name,
-    req.user!.role,
-    `Happy Code reset for ${c.complaint_no}`,
-    'complaint',
-    c.id
-  );
-  res.json({ ok: true, message: 'Happy Code reset — new code sent to customer SMS/WhatsApp' });
 });
 
 ownerRouter.post('/complaints/:cid/happy-code/override', ownerOnly, (req: AuthRequest, res) => {

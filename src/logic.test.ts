@@ -627,7 +627,7 @@ test('7-month warranty registration window & Owner toggle + serial/check verific
   }
 });
 
-test('LUM/CRM complaint ID format, date range filters, SLA/fee band endpoint, PIN validation, and serial batch listing', async () => {
+test('LUM-CMP complaint ID format, date range filters, SLA/fee band endpoint, PIN validation, and serial batch listing', async () => {
   seedDemoData();
   const app = createApp();
   const server = http.createServer(app);
@@ -635,7 +635,7 @@ test('LUM/CRM complaint ID format, date range filters, SLA/fee band endpoint, PI
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
   try {
-    // 1. Register new complaint -> generates LUM/CRM/<PRODUCT_CODE>/<YYYYMMDD>-<SEQ> and 48h local SLA
+    // 1. Register new complaint -> generates LUM-CMP-<RANGE>-<MODEL>-<YYMMDD>-<SEQ> and 48h local SLA
     const bcfModel = db.models.find((m) => m.code === 'BCF')!;
     const isoSerialNo = 'LUM-PR-BCF-261125-0901';
     db.serials.push({
@@ -660,7 +660,7 @@ test('LUM/CRM complaint ID format, date range filters, SLA/fee band endpoint, PI
       pin_code: '414001',
       problem_text: 'Noise from motor housing',
     });
-    assert.match(created.complaint_no, /^LUM\/CRM\/CF\/\d{8}-\d{4,}$/);
+    assert.match(created.complaint_no, /^LUM-CMP-PR-BCF-\d{6}-\d{4,}$/);
     assert.equal(created.sla_hours, 48);
 
     // 2. Public PIN lookup returns found: true + country: India for valid PIN, and found: false for unknown PIN

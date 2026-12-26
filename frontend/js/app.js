@@ -904,23 +904,28 @@
     };
   }
 
-  function buildMobileOtpHtml(prefix) {
+  function buildMobileOtpHtml(prefix, label) {
+    var heading = label || 'Mobile Verification (SMS OTP)';
     return '<div id="' + prefix + '-otp-wrap" style="margin:6px 0 12px;padding:10px 12px;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px">' +
       '<input type="hidden" id="' + prefix + '-otp-token" name="mobile_otp_token" value="">' +
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
-      '<span class="small" style="font-weight:600;color:#0F172A">Mobile Verification (SMS OTP)</span>' +
+      '<span class="small" style="font-weight:600;color:#0F172A">' + esc(heading) + '</span>' +
       '<span id="' + prefix + '-otp-badge"></span>' +
       '</div>' +
       '<div id="' + prefix + '-otp-controls" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">' +
       '<button type="button" class="btn secondary small" id="' + prefix + '-otp-send">Send OTP</button>' +
-      '<input id="' + prefix + '-otp-code" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit OTP" style="display:none;width:170px;letter-spacing:1px;font-family:monospace;padding:7px 10px">' +
+      '<input id="' + prefix + '-otp-code" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit OTP" aria-label="6-digit OTP" style="display:none;width:170px;letter-spacing:1px;font-family:monospace;padding:7px 10px">' +
       '<button type="button" class="btn small" id="' + prefix + '-otp-verify" style="display:none">Verify OTP</button>' +
       '</div>' +
       '<div id="' + prefix + '-otp-msg" class="small" style="margin-top:6px;color:#475569">Checking SMS OTP service status…</div>' +
       '</div>';
   }
 
-  function bindPublicMobileOtp(prefix, mobileInputId, purpose) {
+  function bindPublicMobileOtp(prefix, mobileInputId, purpose, opts) {
+    var isStaff = Boolean(opts && opts.staff);
+    var optionalWhenEmpty = Boolean(opts && opts.optionalWhenEmpty);
+    var sendPath = isStaff ? '/api/v1/otp/send' : '/api/v1/public/otp/send';
+    var verifyPath = isStaff ? '/api/v1/otp/verify' : '/api/v1/public/otp/verify';
     var wrap = document.getElementById(prefix + '-otp-wrap');
     var mobEl = document.getElementById(mobileInputId);
     var tokenEl = document.getElementById(prefix + '-otp-token');
@@ -941,7 +946,7 @@
     function resetVerification(msg) {
       if (tokenEl) tokenEl.value = '';
       state.verifiedMobile = '';
-      if (badgeEl) badgeEl.innerHTML = state.required ? badge('Required', 'amber') : '';
+      if (badgeEl) badgeEl.innerHTML = state.required ? badge(optionalWhenEmpty ? 'Required if Mobile Entered' : 'Required', 'amber') : '';
       if (controlsEl) controlsEl.style.display = 'flex';
       if (msg !== undefined) setMsg(msg, '');
     }
@@ -954,6 +959,10 @@
         sendBtn.textContent = 'Resend (' + state.cooldown + 's)';
       }
       state.timer = setInterval(function () {
+        if (wrap && !document.body.contains(wrap)) {
+          clearInterval(state.timer);
+          return;
+        }
         state.cooldown -= 1;
         if (state.cooldown <= 0) {
           clearInterval(state.timer);
@@ -976,12 +985,12 @@
     if (sendBtn) {
       sendBtn.onclick = async function () {
         var mobile = mobEl ? mobEl.value.trim() : '';
-        if (!mobile) { setMsg('Enter your 10-digit mobile number first.', 'error'); return; }
+        if (!mobile) { setMsg('Enter the 10-digit mobile number first.', 'error'); return; }
         sendBtn.disabled = true;
         sendBtn.textContent = 'Sending…';
         setMsg('', '');
         try {
-          var r = await Api.post('/api/v1/public/otp/send', { mobile: mobile, purpose: purpose });
+          var r = await Api.post(sendPath, { mobile: mobile, purpose: purpose });
           if (codeEl) { codeEl.style.display = ''; codeEl.value = ''; codeEl.focus(); }
           if (verifyBtn) verifyBtn.style.display = '';
           setMsg(r.message || '6-digit OTP sent via SMS (valid for 5 minutes).', 'success');
@@ -1002,7 +1011,7 @@
         verifyBtn.disabled = true;
         verifyBtn.textContent = 'Verifying…';
         try {
-          var r = await Api.post('/api/v1/public/otp/verify', { mobile: mobile, purpose: purpose, otp: otp });
+          var r = await Api.post(verifyPath, { mobile: mobile, purpose: purpose, otp: otp });
           if (tokenEl) tokenEl.value = r.token || '';
           state.verifiedMobile = r.mobile || String(mobile).replace(/\D+/g, '').slice(-10);
           clearInterval(state.timer);
@@ -1021,8 +1030,12 @@
     Api.get('/api/v1/public/otp/status').then(function (st) {
       if (st && st.otp_required) {
         state.required = true;
-        if (badgeEl && !state.verifiedMobile) badgeEl.innerHTML = badge('Required', 'amber');
-        if (!state.verifiedMobile) setMsg('Enter your 10-digit mobile number above and click Send OTP.', '');
+        if (badgeEl && !state.verifiedMobile) badgeEl.innerHTML = badge(optionalWhenEmpty ? 'Required if Mobile Entered' : 'Required', 'amber');
+        if (!state.verifiedMobile) {
+          setMsg(isStaff
+            ? 'Enter the 10-digit mobile number above and click Send OTP to verify.'
+            : 'Enter your 10-digit mobile number above and click Send OTP.', '');
+        }
       } else {
         state.required = false;
         if (badgeEl) badgeEl.innerHTML = badge('Pending Key Setup', 'grey');
@@ -1034,12 +1047,17 @@
     });
 
     return {
+      getToken: function () { return tokenEl ? tokenEl.value : ''; },
       isBlocked: function () {
         if (!state.required) return false;
+        var mobileVal = mobEl ? mobEl.value.trim() : '';
+        if (optionalWhenEmpty && !mobileVal) return false;
         var hasTok = Boolean(tokenEl && tokenEl.value);
         if (!hasTok) {
           if (wrap) { wrap.style.display = 'block'; wrap.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-          setMsg('Please click Send OTP and verify your mobile number before submitting.', 'error');
+          setMsg(isStaff
+            ? 'Please click Send OTP and verify this mobile number before saving.'
+            : 'Please click Send OTP and verify your mobile number before submitting.', 'error');
           return true;
         }
         return false;
@@ -1546,7 +1564,7 @@
       '<button type="button" class="' + (activeTab === 'warranty' ? 'active' : '') + '" data-tk-tab="warranty" role="tab" aria-selected="' + (activeTab === 'warranty' ? 'true' : 'false') + '">Warranty Status</button>' +
       '</div></div>' +
       '<div id="tk-comp-pane" style="' + (activeTab === 'complaint' ? '' : 'display:none') + '">' +
-      '<div class="form-row"><div class="field"><label for="t-no">Complaint Number *</label><input id="t-no" type="text" value="' + esc(params.no || '') + '" placeholder="e.g. LUM-CMP-2027-00148"></div>' +
+      '<div class="form-row"><div class="field"><label for="t-no">Complaint Number *</label><input id="t-no" type="text" value="' + esc(params.no || '') + '" placeholder="e.g. LUM-CMP-PR-BCF-261225-0001"></div>' +
       '<div class="field"><label for="t-mob">Mobile (optional verification)</label><input id="t-mob" type="tel" value="' + esc(params.mobile || '') + '" placeholder="10-digit mobile"></div></div>' +
       '<button type="button" class="btn" id="t-btn">Check Complaint Status</button>' +
       '<div id="t-out" class="mt"></div>' +
@@ -2592,6 +2610,7 @@
                 }, 'Saving…');
               };
             } else if (activeStep === 5) {
+              var srDefaultMob = c.alternate_mobile || c.customer_mobile || '';
               stepBody.innerHTML =
                 '<div class="small muted mb">Step 5: Enter the field service report on behalf of the technician. Submitting this saves completion and advances to Step 6 (Close / Happy Code).</div>' +
                 '<div class="form-row"><div class="field"><label for="sr-pf">Problem Found *</label><input id="sr-pf" type="text" value="' + esc(c.service_report ? c.service_report.problem_found : (repApproved ? 'Unrepairable unit — approved for full replacement' : '')) + '" placeholder="e.g. Burnt capacitor or faulty motor coil"></div>' +
@@ -2602,6 +2621,7 @@
                   return '<option value="' + p.part_id + '">' + esc((p.part_code ? p.part_code + ' ' : '') + p.part_name + ' (Avail: ' + p.total_avail + ')') + '</option>';
                 }).join('') + '</select></div>' : '') +
                 '<div class="field"><label for="sr-rem">Technician Remarks</label><input id="sr-rem" type="text" value="' + esc(c.service_report ? (c.service_report.remarks || '') : '') + '" placeholder="Verified operation at customer site"></div></div>' +
+                '<div class="form-row"><div class="field"><label for="sr-hcm">Happy Code Mobile (SMS, Optional)</label><input id="sr-hcm" type="tel" value="' + esc(c.alternate_mobile || '') + '" placeholder="' + esc(srDefaultMob ? 'Default: ' + srDefaultMob : '10-digit mobile for Happy Code SMS') + '"><div class="sub">Leave blank to send the Happy Code SMS to ' + esc(srDefaultMob || 'the registered mobile') + '.</div></div></div>' +
                 '<button type="button" class="btn small" id="sr-go">Submit Service Report &rarr; Step 6</button>';
               var srGo = stepBody.querySelector('#sr-go');
               srGo.onclick = function () {
@@ -2615,25 +2635,34 @@
                     }
                     var partEl = stepBody.querySelector('#sr-part');
                     var pid = partEl ? partEl.value : '';
-                    await Api.post('/api/v1/centre/complaints/' + cid + '/service-report', {
+                    var hcmEl = stepBody.querySelector('#sr-hcm');
+                    var hcm = hcmEl ? hcmEl.value.trim() : '';
+                    var srRes = await Api.post('/api/v1/centre/complaints/' + cid + '/service-report', {
                       problem_found: pf,
                       work_done: wd,
                       remarks: stepBody.querySelector('#sr-rem').value.trim(),
+                      happy_code_mobile: hcm || undefined,
                       no_spare_reason: (!c.part_usages || !c.part_usages.length) && !pid ? (c.no_spare_reason || 'Repaired without spare part replacement') : undefined,
                       parts: pid ? [{ part_id: Number(pid), qty: 1, collect_defective: true, submit_defective_to_centre: true }] : []
                     });
-                    await afterStepSuccess('Service report saved — ready to close in Step 6', 6);
+                    var srMsg = (srRes && srRes.happy_code_sent_to)
+                      ? ('Service report saved — Happy Code sent to ' + srRes.happy_code_sent_to + ' (Step 6)')
+                      : 'Service report saved — ready to close in Step 6';
+                    await afterStepSuccess(srMsg, 6);
                   } catch (e) { showAlert(msg, e.message, 'error'); }
                 }, 'Submitting Report…');
               };
             } else if (activeStep === 6) {
+              var hcActiveMob = c.alternate_mobile || c.customer_mobile || '';
               stepBody.innerHTML =
-                '<div class="callout" style="margin-top:0">Step 6: Verify the customer\'s 6-digit Happy Code (' + (c.happy_code_attempts || 0) + '/3 attempts used), OR use <b>Close Without Happy Code</b> below if a Happy Code is unavailable.</div>' +
+                '<div class="callout" style="margin-top:0">Step 6: Verify the customer\'s 6-digit Happy Code (' + (c.happy_code_attempts || 0) + '/3 attempts used), OR use <b>Close Without Happy Code</b> below if a Happy Code is unavailable.' +
+                (hcActiveMob ? '<div class="small" style="margin-top:4px">Current Happy Code SMS number: <b>' + esc(hcActiveMob) + '</b></div>' : '') + '</div>' +
                 '<div class="form-row"><div class="field"><label for="hc-v">Customer 6-Digit Happy Code</label><input id="hc-v" type="text" maxlength="6" placeholder="e.g. 482916"></div>' +
-                '<div class="field" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap">' +
+                '<div class="field"><label for="hc-mob">Resend Happy Code to Mobile (Optional)</label><input id="hc-mob" type="tel" value="' + esc(c.alternate_mobile || '') + '" placeholder="' + esc(hcActiveMob ? 'Default: ' + hcActiveMob : '10-digit alternate mobile') + '"></div></div>' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">' +
                 '<button type="button" class="btn amber small" id="hc-go">Verify Happy Code &amp; Close Job</button>' +
                 '<button type="button" class="btn ghost small" id="hc-res">Resend Code</button>' +
-                '</div></div>' +
+                '</div>' +
                 '<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">' +
                 '<div class="small strong mb">Close Without Happy Code (Override)</div>' +
                 '<div class="form-row"><div class="field"><label for="hc-ov-r">Closure Note / Reason (Optional)</label><input id="hc-ov-r" type="text" placeholder="Customer confirmed closure offline / Happy Code unavailable"></div>' +
@@ -2654,8 +2683,15 @@
               hcRes.onclick = function () {
                 runWithButtonLock(hcRes, async function () {
                   try {
-                    await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code/reset', {});
-                    await afterStepSuccess('New 6-digit Happy Code sent to customer', 6);
+                    var hcMobEl = stepBody.querySelector('#hc-mob');
+                    var hcMob = hcMobEl ? hcMobEl.value.trim() : '';
+                    var res = await Api.post('/api/v1/centre/complaints/' + cid + '/happy-code/reset', {
+                      happy_code_mobile: hcMob || undefined
+                    });
+                    var resMsg = (res && res.happy_code_sent_to)
+                      ? ('New 6-digit Happy Code sent to ' + res.happy_code_sent_to)
+                      : 'New 6-digit Happy Code sent to customer';
+                    await afterStepSuccess(resMsg, 6);
                   } catch (e) { showAlert(msg, e.message, 'error'); }
                 }, 'Resending Code…');
               };
@@ -4242,17 +4278,21 @@
       var m = openModal('Assign Centre Manager / Field Tech — ' + centreName,
         '<div class="form-row"><div class="field"><label>Full Name *</label><input id="cc-n" placeholder="e.g. Branch Manager"></div><div class="field"><label>User ID (Optional)</label><input id="cc-uc" placeholder="Auto-generated if blank"></div></div>' +
         '<div class="form-row"><div class="field"><label>Email ID *</label><input id="cc-e" type="email"></div><div class="field"><label>Mobile *</label><input id="cc-m" type="tel"></div></div>' +
+        buildMobileOtpHtml('cc', 'Staff Mobile Verification (SMS OTP)') +
         '<div class="form-row"><div class="field"><label>Role *</label><select id="cc-r"><option value="centre_admin">Service Centre Manager (Portal Login)</option><option value="technician">Branch Technician (Field Roster Only)</option></select></div>' +
         '<div class="field"><label>Password (min 6 chars) *</label><input id="cc-pw" type="password"></div></div>' +
         '<div class="modal-actions"><button type="button" class="btn" id="cc-go">Save &amp; Assign to Centre</button></div>'
       );
+      var ccOtp = bindPublicMobileOtp('cc', 'cc-m', 'staff', { staff: true, optionalWhenEmpty: true });
       m.querySelector('#cc-go').onclick = async function () {
+        if (ccOtp.isBlocked()) return;
         try {
           var created = await Api.post('/api/v1/users', {
             name: m.querySelector('#cc-n').value,
             user_code: m.querySelector('#cc-uc').value.trim() || undefined,
             email: m.querySelector('#cc-e').value,
             mobile: m.querySelector('#cc-m').value,
+            mobile_otp_token: ccOtp.getToken() || undefined,
             role: m.querySelector('#cc-r').value,
             centre_id: Number(centreId),
             password: m.querySelector('#cc-pw').value
@@ -4557,7 +4597,8 @@
           '<div class="form-row"><div class="field"><label>Centre Name *</label><input id="nc-n" placeholder="e.g. Nagpur Service Centre"></div><div class="field"><label>Centre PIN Code</label><input id="nc-p" maxlength="6" placeholder="440001"></div></div>' +
           '<div class="form-row cols-4" style="grid-template-columns:repeat(4,1fr)"><div class="field"><label>City *</label><input id="nc-c"></div><div class="field"><label>Taluka</label><input id="nc-tal" placeholder="Auto-filled"></div><div class="field"><label>District</label><input id="nc-d"></div><div class="field"><label>State</label><input id="nc-st" value="Maharashtra"></div></div>' +
           '<div class="small muted mb" id="nc-pin-note"></div>' +
-          '<div class="form-row"><div class="field"><label>Centre Mobile</label><input id="nc-m"></div><div class="field"><label>PIN Distance Band</label><select id="nc-band"><option value="local">Local (48h / Rs.180)</option><option value="outside">Outside (72h / Rs.300)</option><option value="far">Far (72h / Rs.300)</option></select></div></div>' +
+          '<div class="form-row"><div class="field"><label>Centre Mobile</label><input id="nc-m" type="tel"></div><div class="field"><label>PIN Distance Band</label><select id="nc-band"><option value="local">Local (48h / Rs.180)</option><option value="outside">Outside (72h / Rs.300)</option><option value="far">Far (72h / Rs.300)</option></select></div></div>' +
+          buildMobileOtpHtml('nc', 'Centre Mobile Verification (SMS OTP)') +
           '<div class="field"><label>Initial Serviceable PIN(s) (Optional)</label><input id="nc-pins" placeholder="e.g. 440001, 440002"></div>' +
           '<div class="mb" id="nc-pins-note"></div>' +
           '<fieldset><legend>Centre Manager Login Credentials</legend>' +
@@ -4573,7 +4614,9 @@
           state: m.querySelector('#nc-st')
         }, m.querySelector('#nc-pin-note'));
         bindMultiPinPreview(m.querySelector('#nc-pins'), m.querySelector('#nc-pins-note'));
+        var ncOtp = bindPublicMobileOtp('nc', 'nc-m', 'centre', { staff: true, optionalWhenEmpty: true });
         m.querySelector('#nc-go').onclick = async function () {
+          if (ncOtp.isBlocked()) return;
           try {
             var created = await Api.post('/api/v1/centres', {
               name: m.querySelector('#nc-n').value,
@@ -4584,6 +4627,7 @@
               pin_codes: m.querySelector('#nc-pins').value.trim(),
               distance_band: m.querySelector('#nc-band').value,
               mobile: m.querySelector('#nc-m').value,
+              mobile_otp_token: ncOtp.getToken() || undefined,
               admin_name: m.querySelector('#nc-an').value.trim(),
               admin_user_code: m.querySelector('#nc-auc').value.trim(),
               admin_email: m.querySelector('#nc-ae').value.trim(),
@@ -4677,19 +4721,23 @@
         var m = openModal('Create Service Centre Manager or Branch Technician',
           '<div class="form-row"><div class="field"><label>Full Name *</label><input id="nu-n"></div><div class="field"><label>User ID (Optional)</label><input id="nu-uc" placeholder="Auto e.g. LUM-SC-003"></div></div>' +
           '<div class="form-row"><div class="field"><label>Email ID *</label><input id="nu-e" type="email"></div><div class="field"><label>Mobile *</label><input id="nu-m" type="tel"></div></div>' +
+          buildMobileOtpHtml('nu', 'Staff Mobile Verification (SMS OTP)') +
           '<div class="form-row cols-3"><div class="field"><label>Role *</label><select id="nu-r"><option value="centre_admin">Service Centre Manager (Portal Login)</option><option value="technician">Branch Technician (Team List Only)</option></select></div>' +
           '<div class="field"><label>Service Centre *</label><select id="nu-c"><option value="">Global / None</option>' + centres.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name) + '</option>'; }).join('') + '</select></div>' +
           '<div class="field"><label>Password (min 6 chars) *</label><input id="nu-pw" type="password"></div></div>' +
           '<div class="form-row"><div class="field"><label>Specialization (Optional)</label><input id="nu-sp" placeholder="e.g. Ceiling Fans & Brushless Motors"></div><div class="field"><label>Joining Date (Optional)</label><input id="nu-jd" type="date"></div></div>' +
           '<div class="modal-actions"><button type="button" class="btn" id="nu-go">Save Account</button></div>'
         );
+        var nuOtp = bindPublicMobileOtp('nu', 'nu-m', 'staff', { staff: true, optionalWhenEmpty: true });
         m.querySelector('#nu-go').onclick = async function () {
+          if (nuOtp.isBlocked()) return;
           try {
             var created = await Api.post('/api/v1/users', {
               name: m.querySelector('#nu-n').value,
               user_code: m.querySelector('#nu-uc').value.trim() || undefined,
               email: m.querySelector('#nu-e').value,
               mobile: m.querySelector('#nu-m').value,
+              mobile_otp_token: nuOtp.getToken() || undefined,
               role: m.querySelector('#nu-r').value,
               centre_id: m.querySelector('#nu-c').value || null,
               specialization: m.querySelector('#nu-sp').value.trim() || undefined,
@@ -5624,15 +5672,19 @@
         body.querySelector('#ct-add').onclick = function () {
           var m = openModal('Add Branch Field Technician',
             '<div class="form-row"><div class="field"><label>Technician Name *</label><input id="ctn"></div><div class="field"><label>Mobile Number *</label><input id="ctm" type="tel"></div></div>' +
+            buildMobileOtpHtml('ct', 'Technician Mobile Verification (SMS OTP)') +
             '<div class="form-row"><div class="field"><label>Specialization</label><input id="ctn-spec" placeholder="e.g. Ceiling Fans & Brushless Motors"></div><div class="field"><label>Joining Date</label><input id="ctn-join" type="date" value="' + new Date().toISOString().slice(0, 10) + '"></div></div>' +
             '<div class="form-row"><div class="field"><label>Email ID (Optional)</label><input id="cte" type="email" placeholder="Auto-generated if blank"></div><div class="field"><label>Reference Password (min 6 chars) *</label><input id="ctpw" type="password"></div></div>' +
             '<div class="modal-actions"><button type="button" class="btn" id="ct-go">Add Technician to Team List</button></div>'
           );
+          var ctOtp = bindPublicMobileOtp('ct', 'ctm', 'technician', { staff: true });
           m.querySelector('#ct-go').onclick = async function () {
+            if (ctOtp.isBlocked()) return;
             try {
               await Api.post('/api/v1/centre/technicians', {
                 name: m.querySelector('#ctn').value,
                 mobile: m.querySelector('#ctm').value,
+                mobile_otp_token: ctOtp.getToken() || undefined,
                 specialization: m.querySelector('#ctn-spec').value.trim() || undefined,
                 joining_date: m.querySelector('#ctn-join').value || undefined,
                 email: m.querySelector('#cte').value.trim() || undefined,

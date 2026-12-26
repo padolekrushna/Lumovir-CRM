@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { hashOtp, verifyOtpHash } from './auth.js';
 import { recordStockLedger, recordWarehouseTransfer } from './erpLedger.js';
 import {
+  normalizeIndianMobile,
   sendComplaintClosedAlert,
   sendComplaintRegisteredAlerts,
   sendServiceCentreAssignedAlert,
@@ -637,9 +638,14 @@ export function registerComplaint(params: {
   const now = Date.now();
   const createdIso = new Date(now).toISOString();
   const hours = slaHoursForBand(band);
+  const range = model?.range_id
+    ? db.ranges.find((r) => r.id === model.range_id) || null
+    : null;
+  const rangeCode = serial.series || range?.code || 'GEN';
+  const modelCode = model?.code || product?.code || 'GEN';
   const complaint: Complaint = {
     id: nextId('complaints'),
-    complaint_no: nextComplaintNo(product?.code, createdIso),
+    complaint_no: nextComplaintNo(rangeCode, modelCode, createdIso),
     serial_id: serial.id,
     warranty_id: warranty.id,
     customer_id: customer.id,
@@ -1058,6 +1064,45 @@ export function verifyHappyCode(complaint: Complaint, code: string): { ok: boole
   return { ok: false, msg: `Wrong Happy Code (${complaint.happy_code_attempts}/3 attempts)` };
 }
 
+export function applyAlternateMobileIfProvided(
+  complaint: Complaint,
+  rawMobile: unknown,
+  actorName: string
+): string | null {
+  const trimmed = String(rawMobile ?? '').trim();
+  if (!trimmed) return null;
+  const normalized = normalizeIndianMobile(trimmed);
+  if (!normalized) {
+    throw new HttpError(400, 'Enter a valid 10-digit Indian mobile number for Happy Code SMS');
+  }
+  const custMobile = db.customers.find((cu) => cu.id === complaint.customer_id)?.mobile;
+  const normalizedCust = normalizeIndianMobile(custMobile);
+  if (normalized !== normalizedCust && complaint.alternate_mobile !== normalized) {
+    complaint.alternate_mobile = normalized;
+    if (!Array.isArray(complaint.alternate_mobile_history)) complaint.alternate_mobile_history = [];
+    complaint.alternate_mobile_history.push({ mobile: normalized, set_by: actorName, created_at: nowIso() });
+    db.complaintEvents.push({
+      id: nextId('complaint_events'),
+      complaint_id: complaint.id,
+      step: 'Alternate Mobile',
+      note: `Happy Code alternate mobile set: ${normalized}`,
+      actor_name: actorName,
+      created_at: nowIso(),
+    });
+  } else if (normalized === normalizedCust && complaint.alternate_mobile) {
+    complaint.alternate_mobile = null;
+    db.complaintEvents.push({
+      id: nextId('complaint_events'),
+      complaint_id: complaint.id,
+      step: 'Alternate Mobile',
+      note: `Happy Code mobile switched back to registered number: ${normalized}`,
+      actor_name: actorName,
+      created_at: nowIso(),
+    });
+  }
+  return normalized;
+}
+
 export function submitServiceReport(
   complaint: Complaint,
   params: {
@@ -1069,6 +1114,7 @@ export function submitServiceReport(
     entered_by_role: string;
     technician_id?: number | null;
     no_spare_reason?: string | null;
+    happy_code_mobile?: string | null;
     parts?: Array<{
       part_id: number;
       qty?: number;
@@ -1080,6 +1126,11 @@ export function submitServiceReport(
   if (complaint.status === 'closed' || complaint.status === 'cancelled') {
     throw new HttpError(409, 'Complaint is already closed/cancelled');
   }
+  const happyCodeMobileOverride = applyAlternateMobileIfProvided(
+    complaint,
+    params.happy_code_mobile,
+    params.entered_by
+  );
   if (params.no_spare_reason && String(params.no_spare_reason).trim()) {
     complaint.no_spare_reason = String(params.no_spare_reason).trim();
   }
@@ -1142,6 +1193,7 @@ export function submitServiceReport(
   recomputePendingPaymentForComplaint(complaint);
   const code = generateHappyCodeFor(complaint);
   const custMobileForCode =
+    happyCodeMobileOverride ||
     complaint.alternate_mobile ||
     db.customers.find((cu) => cu.id === complaint.customer_id)?.mobile;
   if (custMobileForCode) {

@@ -11,6 +11,7 @@ import {
 import { simpleTablePdfBuffer, toXlsxBuffer } from '../exports.js';
 import {
   adjustWarehouseStock,
+  applyAlternateMobileIfProvided,
   assignPinsToCentre,
   centreRating,
   centreReturnDefectiveToOwner,
@@ -41,6 +42,8 @@ import {
 } from '../logic.js';
 import { recordWarehouseTransfer } from '../erpLedger.js';
 import {
+  consumeMobileOtpToken,
+  isMobileOtpRequired,
   sendComplaintClosedAlert,
   sendServiceCompletedHappyCodeSms,
   sendServiceInProgressAlert,
@@ -485,6 +488,17 @@ centreRouter.post('/technicians', centreOnly, (req: AuthRequest, res) => {
     res.status(400).json({ detail: 'Technician password must be at least 6 characters' });
     return;
   }
+  if (isMobileOtpRequired()) {
+    const check = consumeMobileOtpToken({
+      token: b.mobile_otp_token,
+      mobile,
+      purpose: 'technician',
+    });
+    if (!check.ok) {
+      res.status(403).json({ detail: check.detail || 'Technician mobile OTP verification required' });
+      return;
+    }
+  }
   const autoEmail = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '.')}.${mobile.slice(-4)}@lumovir.demo`;
   const email = String(b.email || autoEmail).trim().toLowerCase();
   if (db.staffUsers.some((u) => u.email.toLowerCase() === email)) {
@@ -826,12 +840,17 @@ centreRouter.post('/complaints/:cid/service-report', centreOnly, (req: AuthReque
       entered_by_role: 'centre_admin',
       technician_id: b.technician_id ? Number(b.technician_id) : c.technician_id,
       no_spare_reason: b.no_spare_reason ? String(b.no_spare_reason).trim() : c.no_spare_reason,
+      happy_code_mobile: b.happy_code_mobile || b.alternate_mobile || null,
       parts: b.parts,
     });
+    const sentTo = complaint.alternate_mobile || db.customers.find((cu) => cu.id === complaint.customer_id)?.mobile || null;
     res.json({
       complaint: enrichComplaint(complaint),
       happy_code_generated: true,
-      note: 'Happy Code sent to customer — enter customer 6-digit code to verify & close',
+      happy_code_sent_to: sentTo,
+      note: sentTo
+        ? `Happy Code sent to ${sentTo} — enter customer 6-digit code to verify & close`
+        : 'Happy Code sent to customer — enter customer 6-digit code to verify & close',
     });
   } catch (err) {
     next(err);
@@ -1016,40 +1035,66 @@ centreRouter.post('/complaints/:cid/happy-code/override', centreOnly, (req: Auth
   res.json({ complaint: enrichComplaint(c), payment, closed: true });
 });
 
-centreRouter.post('/complaints/:cid/happy-code/reset', centreOnly, (req: AuthRequest, res) => {
-  const c = db.complaints.find((x) => x.id === Number(req.params.cid));
-  if (!c) {
-    res.status(404).json({ detail: 'Complaint not found' });
-    return;
-  }
-  const err = assertCentreAccess(req.user!, c.centre_id);
-  if (err) {
-    res.status(403).json({ detail: err });
-    return;
-  }
-  if (c.status === 'closed' || c.status === 'cancelled') {
-    res.status(409).json({ detail: `Complaint is already ${c.status}` });
-    return;
-  }
-  const nextCode = generateHappyCodeFor(c);
-  const custMobReset = c.alternate_mobile || db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
-  if (custMobReset) {
-    sendServiceCompletedHappyCodeSms({
-      mobile: custMobReset,
-      complaintId: c.id,
-      complaintNo: c.complaint_no,
-      happyCode: nextCode,
-      event: 'Happy Code Reset',
-    });
-  } else {
-    notifyCustomer(
+centreRouter.post('/complaints/:cid/happy-code/reset', centreOnly, (req: AuthRequest, res, next) => {
+  try {
+    const c = db.complaints.find((x) => x.id === Number(req.params.cid));
+    if (!c) {
+      res.status(404).json({ detail: 'Complaint not found' });
+      return;
+    }
+    const err = assertCentreAccess(req.user!, c.centre_id);
+    if (err) {
+      res.status(403).json({ detail: err });
+      return;
+    }
+    if (c.status === 'closed' || c.status === 'cancelled') {
+      res.status(409).json({ detail: `Complaint is already ${c.status}` });
+      return;
+    }
+    const b = req.body || {};
+    const overrideMobile = applyAlternateMobileIfProvided(
       c,
-      'Happy Code Reset',
-      `New 6-digit Happy Code for ${c.complaint_no}: ${nextCode}. Share only after satisfactory service.`
+      b.happy_code_mobile || b.alternate_mobile || null,
+      req.user!.name
     );
+    const nextCode = generateHappyCodeFor(c);
+    const custMobReset =
+      overrideMobile ||
+      c.alternate_mobile ||
+      db.customers.find((cu) => cu.id === c.customer_id)?.mobile;
+    if (custMobReset) {
+      sendServiceCompletedHappyCodeSms({
+        mobile: custMobReset,
+        complaintId: c.id,
+        complaintNo: c.complaint_no,
+        happyCode: nextCode,
+        event: 'Happy Code Reset',
+      });
+    } else {
+      notifyCustomer(
+        c,
+        'Happy Code Reset',
+        `New 6-digit Happy Code for ${c.complaint_no}: ${nextCode}. Share only after satisfactory service.`
+      );
+    }
+    logActivity(
+      req.user!.name,
+      req.user!.role,
+      `Happy Code resent for ${c.complaint_no}${custMobReset ? ` to ${custMobReset}` : ''}`,
+      'complaint',
+      c.id
+    );
+    res.json({
+      ok: true,
+      happy_code_sent_to: custMobReset || null,
+      complaint: enrichComplaint(c),
+      message: custMobReset
+        ? `New 6-digit Happy Code sent to ${custMobReset}`
+        : 'New 6-digit Happy Code sent to customer SMS/WhatsApp',
+    });
+  } catch (e) {
+    next(e);
   }
-  logActivity(req.user!.name, req.user!.role, `Happy Code resent for ${c.complaint_no}`, 'complaint', c.id);
-  res.json({ ok: true, message: 'New 6-digit Happy Code sent to customer SMS/WhatsApp' });
 });
 
 centreRouter.post('/complaints/:cid/alternate-mobile', centreOnly, (req: AuthRequest, res) => {
@@ -1579,6 +1624,7 @@ technicianRouter.post('/jobs/:cid/service-report', techOnly, (req: AuthRequest, 
       entered_by: req.user!.name,
       entered_by_role: 'technician',
       technician_id: req.user!.id,
+      happy_code_mobile: b.happy_code_mobile || b.alternate_mobile || null,
       parts: b.parts,
     });
     res.json({
